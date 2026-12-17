@@ -9,7 +9,7 @@ noise of every unit. ``Truth`` answers every query exactly from them (Section
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Iterable, Mapping
+from collections.abc import Callable, Hashable, Iterable, Mapping
 from typing import Any
 
 import numpy as np
@@ -201,6 +201,51 @@ class Truth:
             else:
                 cols[arm] = self.ite(ITE(query.treatment, query.outcome, (arm, ctrl)))
         return pd.DataFrame(cols, index=self._index)
+
+    def policy_value(
+        self,
+        policy: Callable[[pd.DataFrame], Any],
+        treatment: str,
+        outcome: str,
+        scope: str = "superpopulation",
+        n_mc: int = 200_000,
+    ) -> float:
+        """True mean of ``outcome`` if every unit got the arm ``policy`` gives it.
+
+        ``policy`` maps a frame of the observed variables that the treatment
+        does not affect to arm labels. ``scope="sample"`` uses these units
+        (each with its own noise); ``"superpopulation"`` a fresh draw of
+        ``n_mc`` units.
+        """
+        g = self.scm.graph
+        if getattr(self.scm, "fixed_population", False) and scope != "sample":
+            raise ValueError("a network world is a fixed population; use scope='sample'")
+        keep = [v for v in self.scm.observed if v != treatment and v not in g.descendants(treatment)]
+        if scope == "sample":
+            values = {k: v[self._rows] for k, v in self._factual.items()}
+            frame = self.scm.to_frame(values, index=self._index, hidden=False)[keep]
+            arms = np.asarray(policy(frame), dtype=object)
+            codes = np.asarray(self.scm._encode(treatment, arms))
+            out = np.empty(len(codes))
+            for c in np.unique(codes):
+                m = codes == c
+                world = self._world({treatment: self.scm.decode(treatment, np.array([c]))[0]})
+                out[m] = world[outcome][self._rows][m]
+            return float(out.mean())
+        if scope != "superpopulation":
+            raise ValueError("scope is 'sample' or 'superpopulation'")
+        rng = np.random.default_rng([self._seed, 3])
+        noise = self.scm.sample_noise(n_mc, rng)
+        f = self.scm.evaluate(noise, np.random.default_rng([self._seed, 4]))
+        frame = self.scm.to_frame(f, hidden=False)[keep]
+        codes = np.asarray(self.scm._encode(treatment, np.asarray(policy(frame), dtype=object)))
+        out = np.empty(n_mc)
+        for c in np.unique(codes):
+            m = codes == c
+            label = self.scm.decode(treatment, np.array([c]))[0]
+            y = self.scm.do({treatment: label}).evaluate(noise, np.random.default_rng([self._seed, 4]))[outcome]
+            out[m] = y[m]
+        return float(out.mean())
 
     def counterfactual(self, query: Counterfactual) -> pd.DataFrame:
         """Each unit's outcome(s) under ``do``, with its own noise."""

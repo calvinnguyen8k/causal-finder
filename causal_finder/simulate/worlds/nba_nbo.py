@@ -17,6 +17,8 @@ optional hidden "intent" that drives both targeting and conversion.
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
+from scipy import special
 
 from ...core.random import RandomState
 from ..dataset import SimulatedDataset, simulate
@@ -29,20 +31,51 @@ VALUE = {"none": 0.0, "credit_card": 120.0, "personal_loan": 300.0, "savings_plu
 COST = {"none": 0.0, "credit_card": 15.0, "personal_loan": 25.0, "savings_plus": 5.0}
 
 
+def _arm_logits(age, inc, dig) -> list:
+    """Each offer's shift of the conversion log-odds, in OFFERS order."""
+    age, inc, dig = (np.asarray(v, dtype=float) for v in (age, inc, dig))
+    cc = 1.2 - 0.04 * (age - 30) + 0.5 * dig  # young, digital customers
+    pl = 0.9 - 0.8 * (inc - 3.2) ** 2  # middle incomes
+    sp = -0.3 + 0.9 * (inc - 3.2) + 0.02 * (age - 40)  # higher income, older
+    return [np.zeros_like(age), cc, pl, sp]
+
+
+def expected_outcomes(
+    covariates: pd.DataFrame,
+    outcome: str = "margin",
+    hidden_confounding: float = 0.0,
+    effect_scale: float = 1.0,
+) -> pd.DataFrame:
+    """Exact ``E[outcome(offer) | covariates]`` for every offer (columns: OFFERS).
+
+    ``covariates`` has ``age``, ``log_income``, ``digital`` and
+    ``products_held``. The hidden intent is independent of them, so it is
+    integrated out (Gauss-Hermite). Used for the true optimal policy and
+    true policy values; ``outcome`` is ``"margin"`` or ``"converted"``.
+    """
+    if outcome not in ("margin", "converted"):
+        raise ValueError("outcome is 'margin' or 'converted'")
+    hc = float(hidden_confounding)
+    age, inc = covariates["age"].to_numpy(float), covariates["log_income"].to_numpy(float)
+    dig, ph = covariates["digital"].to_numpy(float), covariates["products_held"].to_numpy(float)
+    base = 0.15 * ph + 0.3 * dig - 3.0
+    nodes, weights = np.polynomial.hermite_e.hermegauss(40) if hc else (np.zeros(1), np.ones(1))
+    weights = weights / weights.sum()
+    out = {}
+    for o, eff in zip(OFFERS, _arm_logits(age, inc, dig), strict=True):
+        eta = (effect_scale * eff + base)[:, None] + 0.9 * hc * nodes[None, :]
+        p = special.expit(eta) @ weights
+        out[o] = p * VALUE[o] - COST[o] if outcome == "margin" else p
+    return pd.DataFrame(out, index=covariates.index)
+
+
 def nba_scm(hidden_confounding: float = 0.0, randomized: bool = False, effect_scale: float = 1.0) -> SCM:
     hc = float(hidden_confounding)
-    code = {o: i for i, o in enumerate(OFFERS)}
 
     def uplift_logit(pa):
         o = np.asarray(pa["offer"], dtype=int)
-        age, inc, dig = pa["age"], pa["log_income"], pa["digital"]
-        cc = 1.2 - 0.04 * (age - 30) + 0.5 * dig  # young, digital customers
-        pl = 0.9 - 0.8 * (inc - 3.2) ** 2  # middle incomes
-        sp = -0.3 + 0.9 * (inc - 3.2) + 0.02 * (age - 40)  # higher income, older
-        eff = np.select(
-            [o == code["credit_card"], o == code["personal_loan"], o == code["savings_plus"]], [cc, pl, sp], default=0.0
-        )
-        return effect_scale * eff
+        logits = _arm_logits(pa["age"], pa["log_income"], pa["digital"])
+        return effect_scale * np.choose(o, logits)
 
     mechs = {
         "age": Custom(lambda pa, u: 20.0 + 50.0 * u, parents=(), noise=Uniform01()),
