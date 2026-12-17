@@ -235,7 +235,9 @@ the effect of being treated from the effect of treated neighbours. Designs
 (Bernoulli, cluster, two-stage saturation) are frozen once drawn; a
 design-based Hájek estimator and an exposure regression give each effect
 with standard errors that allow for dependence between neighbours, checked
-for coverage against simulated networks. See [docs/agents.md](docs/agents.md).
+for coverage against simulated networks. Agent dynamics over time keep the
+treatment frozen and give exact effects by rerunning each agent with its own
+treatment flipped. See [docs/agents.md](docs/agents.md).
 
 All worlds are synthetic. No real customer data, schemas or business details
 are used anywhere in this project.

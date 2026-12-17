@@ -13,6 +13,9 @@
   (``NetworkEffects`` queries): :class:`HajekExposure` (design-based) and
   :class:`ExposureRegression` (model-based), with standard errors that
   allow for dependence between neighbouring units.
+- Dynamics: :class:`NetworkDynamics` runs agent update rules over steps
+  with the treatment frozen, and computes exact effects even with
+  contagion; :func:`contagion_world` is a ready-made example.
 - Networks: re-exported from :mod:`causal_finder.simulate.networks`
   (all undirected).
 
@@ -29,6 +32,7 @@ from .designs import (
     ExposureTable,
     TwoStageSaturation,
 )
+from .dynamics import Context, NetworkDynamics, TreatmentWriteError, contagion_world
 from .estimators import ExposureRegression, HajekExposure, NetworkEffectsResult, dependency_matrix
 from .exposure import AnyTreatedNeighbour, ExposureMapping, FractionTreatedNeighbours, NeighbourCount
 
@@ -48,6 +52,10 @@ __all__ = [
     "ExposureRegression",
     "NetworkEffectsResult",
     "dependency_matrix",
+    "NetworkDynamics",
+    "Context",
+    "TreatmentWriteError",
+    "contagion_world",
     "erdos_renyi",
     "watts_strogatz",
     "barabasi_albert",
