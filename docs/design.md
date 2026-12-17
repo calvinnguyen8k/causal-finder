@@ -1,0 +1,1229 @@
+# causal-finder: architecture design
+
+*Find causes, measure effects, simulate what's next.*
+
+| | |
+|---|---|
+| Status | Accepted 2026-12-17. Decisions are recorded in [Section 12](#12-open-questions). |
+| Package | `pip install causal-finder`, `import causal_finder as cf` (the name is free on PyPI as of 2026-12-17) |
+| Python | 3.11 and later (3.10 reached end of life in October 2026) |
+| Licence | Apache-2.0 |
+
+## Contents
+
+1. [Summary](#1-summary)
+2. [Goals, non-goals and principles](#2-goals-non-goals-and-principles)
+3. [Core abstractions](#3-core-abstractions)
+4. [One interface: `fit` then `estimate`](#4-one-interface-fit-then-estimate)
+5. [Module layout](#5-module-layout)
+6. [Dependency policy](#6-dependency-policy)
+7. [What to take from causalsim](#7-what-to-take-from-causalsim)
+8. [Testing standard](#8-testing-standard)
+9. [Evaluation and benchmarks](#9-evaluation-and-benchmarks)
+10. [Campaign experiments: incremental effect and model effect](#10-campaign-experiments-incremental-effect-and-model-effect)
+11. [Roadmap](#11-roadmap)
+12. [Open questions](#12-open-questions)
+13. [Appendix: assumptions and failure modes by method family](#13-appendix-assumptions-and-failure-modes-by-method-family)
+14. [References](#14-references)
+
+---
+
+## 1. Summary
+
+causal-finder is a Python library that covers the whole causal workflow:
+simulate data whose causal truth is known, discover structure, estimate effects
+(ATE, CATE, ITE, uplift), answer unit-level counterfactuals, simulate scenarios
+forward in time, and simulate agents on networks. Validation (overlap,
+sensitivity, refutation, interval coverage) is part of every result, not a
+separate step the user may forget.
+
+The design rests on four decisions:
+
+1. **Truth travels with simulated data.** A `SimulatedDataset` carries the data,
+   the true graph, the structural causal model that made it, and the exogenous
+   noise of every unit. Any estimate the library makes can be scored against the
+   exact answer, including unit-level counterfactuals and spillover effects.
+2. **One interface.** Every method is `Method(config).fit(data).estimate(query)`.
+   The query is a typed estimand (`ATE`, `CATE`, `Counterfactual`, `Scenario`,
+   `NetworkEffects`, `Structure`), and the answer is always a `Result` with a
+   point estimate, uncertainty, diagnostics and the assumptions it rests on.
+3. **Small core, optional everything else.** The core depends on NumPy, SciPy,
+   pandas and scikit-learn only. Reference libraries (causal-learn, lingam,
+   EconML, DoWhy, CausalML) are test and benchmark dependencies, never runtime
+   ones.
+4. **causalsim is a source of tested parts, not a base.** Its discovery
+   algorithms, temporal SCM engine and a few diagnostics passed known-answer
+   audits and are worth porting. Its estimators, agent simulator and simulator
+   facade are rewritten, because they lack cross-fitting, typed results or a
+   correct treatment/spillover separation (Section 7).
+
+The main applications are next-best-action / next-best-offer (NBA/NBO) and
+churn in banking. They shape three requirements that are in scope from the
+first estimation release: **multi-valued treatments** (several offers, plus "no
+offer"), **churn as both a yes/no outcome and a time to churn** (with
+customers still active at the end of the window treated as censored), and
+**policy choice under
+budget and capacity constraints**. A fourth comes from how campaigns are
+run: **randomised holdouts crossed with the selection method** (rule versus
+model), where some holdout customers end up contacted anyway. Section 10 shows
+how the library separates the campaign's incremental effect from the model's
+effect on targeting, and how it handles that contamination. All banking
+examples use synthetic worlds only.
+
+---
+
+## 2. Goals, non-goals and principles
+
+### Goals
+
+- Every method can be checked against known truth on simulated data.
+- Results state their uncertainty and the assumptions that make them causal.
+- The same mental model across discovery, estimation, counterfactuals, futures
+  and agents.
+- Methods can be swapped when a benchmark shows a better one, without changing
+  user code beyond the constructor.
+
+### Non-goals (for now)
+
+- A GUI, an LLM chat layer or an MCP server. causalsim has these; they can be
+  a separate package later.
+- Marketing mix modelling and channel attribution. causalsim's marketing worlds
+  stay there (Section 7).
+- Distributed execution before the methods are correct (Spark and MLflow are
+  Phase 7).
+- Bayesian structure learning and deep causal models in the first releases.
+
+### Principles
+
+1. **No silent assumptions.** If a method needs causal sufficiency,
+   faithfulness, linearity, non-Gaussian noise, positivity or no interference,
+   the `Result` lists it, and says whether it was checked, can be checked, or
+   is untestable and covered only by sensitivity analysis.
+2. **Warn loudly, never clip quietly.** causalsim's audit found propensity
+   scores clipped without a word, intervals that could never include zero, and
+   a validator that called every effect robust. Diagnostics are first-class
+   objects and also raise Python warnings.
+3. **No evaluation on training data.** Unit-level metrics (Qini, AUUC, PEHE,
+   policy value) refuse rows the model was fitted on unless the caller passes
+   `allow_in_sample=True`, and then the result is marked as in-sample
+   (Section 3.7).
+4. **Cross-fitting by default** for any estimator with nuisance models.
+5. **No global random state.** Everything takes `random_state` (an int, a
+   `numpy.random.Generator` or `None`) and passes generators down.
+6. **"Better" needs evidence.** Documentation and release notes say a method
+   is better only when the benchmark harness shows it, over many seeds, with
+   intervals (Section 9).
+
+---
+
+## 3. Core abstractions
+
+```
+VariableSpec ─┐
+              ├─> CausalData ──────────────┐
+Graph ────────┤                            │
+              └─> SCM ──> SimulatedDataset ├─> Method.fit(data) ──> .estimate(Query) ──> Result
+                          (data + Truth)   │                                         (Uncertainty,
+Query (ATE, CATE, ITE, Counterfactual,  ───┘                                          Diagnostics,
+       Scenario, NetworkEffects, Structure)                                           Assumptions)
+```
+
+### 3.1 Variables and `CausalData`
+
+`VariableSpec(name, kind, levels=None, observed=True)` where `kind` is one of
+`continuous`, `binary`, `categorical`, `ordinal`, `count`, `time_to_event`.
+A `time_to_event` variable is a pair of columns, a duration and an event
+indicator (0 means censored), declared as
+`VariableSpec("churn", "time_to_event", duration="months_to_churn", event="churned")`.
+The same data can also expose a derived binary outcome ("churned within h
+months") so that both views of churn are available. Types matter: they
+choose conditional independence tests, scores, mechanisms and nuisance models,
+and decide whether a counterfactual is point-identified.
+
+`CausalData` wraps a `pandas.DataFrame` with roles and structure:
+
+```python
+data = cf.CausalData(
+    df,
+    treatment="offer",                 # may be multi-valued
+    outcome="churned",
+    covariates=["tenure", "balance", "segment"],
+    types={"offer": "categorical", "churned": "binary", "segment": "categorical"},
+    unit="customer_id",                # optional
+    time="month",                      # optional, for panels and sequences
+    network=adjacency,                 # optional, sparse matrix aligned with units
+)
+```
+
+It validates types and roles once, so methods do not each re-check. It carries a
+row fingerprint used for leakage checks (Section 3.7) and offers
+`split(...)`, `folds(k, stratify=..., group=...)` and `subset(...)`. It is
+immutable: methods never change the user's data.
+
+### 3.2 `Graph`
+
+One immutable `Graph` class with typed edge marks, plus views that validate a
+class of graph:
+
+| View | Edges allowed | Produced by |
+|---|---|---|
+| `DAG` | `->` | simulation, LiNGAM, NOTEARS, user |
+| `CPDAG` | `->`, `--` | PC, GES (Markov equivalence class) |
+| `ADMG` | `->`, `<->` | latent projection of a DAG with hidden confounders |
+| `PAG` | `->`, `<->`, `o->`, `o-o` | FCI (later phase) |
+| `TimeGraph` | `->` between `(variable, lag)` nodes | temporal SCMs, Granger, VARLiNGAM |
+
+Operations: `parents`, `children`, `ancestors`, `descendants`,
+`d_separated(x, y, given)`, `is_acyclic`, `to_cpdag()`, `latent_projection(hidden)`,
+`consistent_extensions()` (DAGs in a CPDAG), `backdoor_sets(t, y)`,
+`frontdoor_sets(t, y)`, `to_dict()`, `from_dict()`, `to_networkx()` (optional
+extra). NetworkX is not required for any of these.
+
+Using one class with marks, rather than causalsim's
+`{variable: [its causes]}` with "listed both ways means undirected", removes
+a source of ambiguity: an undirected edge is a different object from two
+directed edges, and a cycle can't be represented by accident.
+
+### 3.3 `SCM` and mechanisms
+
+An `SCM` is a `DAG` (or `TimeGraph`), a `VariableSpec` per node and a
+`Mechanism` per node. Exogenous noise is explicit and stored per unit, which is
+what makes exact counterfactual truth possible.
+
+| Mechanism | Form | Noise | Counterfactual in simulation |
+|---|---|---|---|
+| `Linear` | `sum(b_i * pa_i) + c` | Gaussian, uniform, Laplace, empirical | exact |
+| `Additive(f)` | `f(pa) + U` for any callable or sampled function | any | exact |
+| `Threshold(f)` | `1[f(pa) + U > 0]`, `U` logistic or Gaussian | latent | exact given the stored `U` |
+| `GumbelMax(f)` | `argmax_k f_k(pa) + G_k` | Gumbel per level | exact given the stored `G` |
+| `Poisson(f)` | inverse-CDF with stored uniform | uniform | exact given the stored uniform |
+| `Custom(fn)` | `fn(parents, noise, rng)` | user-defined | exact if `fn` is deterministic in `noise` |
+
+Supported in Phase 1:
+
+- **Mixed types** through the mechanisms above.
+- **Hidden confounders**: nodes with `observed=False`. The dataset drops them;
+  the truth keeps both the full DAG and its `ADMG` projection.
+- **Interventions**: `do` (hard), `shift` (add a constant or a function of the
+  current value), `stochastic` (draw from a policy, possibly depending on
+  covariates), and structural edits (remove or rewire an edge). Each returns a
+  new `SCM`; the original is never mutated.
+- **Time lags**: `TemporalSCM` unrolls lagged parents over a horizon (ported
+  from causalsim, Section 7).
+- **Network spillover**: `NetworkSCM` adds an adjacency matrix and exposure
+  functions, so a unit's outcome can depend on neighbours' treatments
+  (Section 3.6).
+
+Note on counterfactual truth for discrete variables: the observational
+distribution does not determine which noise model is "right" for a binary or
+categorical variable, so unit-level counterfactuals are a property of the chosen
+mechanism. The simulator's truth is exact for the model that generated the
+data; estimators working from data alone must return bounds unless an extra
+assumption (such as monotonicity) is stated (Section 4.4).
+
+### 3.4 `SimulatedDataset` and `Truth`
+
+```python
+ds = cf.simulate.worlds.churn(n=50_000, offers=["none", "fee_waiver", "rate_bump"],
+                              hidden_confounding=0.3, random_state=7)
+ds.data      # CausalData, observed columns only
+ds.graph     # true DAG over observed and hidden variables
+ds.scm       # the generating SCM
+ds.truth     # Truth object
+```
+
+`Truth` answers every query type exactly from the stored SCM and noise:
+
+- `truth.graph`, `truth.cpdag`, `truth.admg`
+- `truth.ate(query)`, `truth.cate(query, X)` (from the mechanism, not a
+  regression), `truth.ite(query)` (both potential outcomes per unit)
+- `truth.counterfactual(query)` (same noise, new intervention)
+- `truth.trajectory(scenario)` for temporal worlds
+- `truth.network_effects(query)` for direct, spillover and total effects
+
+Population estimands come in two flavours, and each `Truth` method says which it
+returns: the **sample** quantity (average over the units drawn) and the
+**superpopulation** quantity (analytic, or by a large separate Monte Carlo draw).
+Interval coverage is checked against the one the estimator targets.
+
+`ds.split(test_size=0.5, random_state=...)` returns two `SimulatedDataset`s
+whose truths are restricted to their own rows. This is how "never evaluate on
+training data" is made easy to follow.
+
+Generators in `cf.simulate.generators`: random DAGs (Erdős–Rényi, scale-free,
+layered/tiered), random SCMs with chosen type mix, noise families, effect sizes,
+non-linearity, confounding strength, overlap level, and number of hidden
+variables. Banking worlds in `cf.simulate.worlds` (NBA/NBO with several offers,
+churn with heterogeneous response, generated as event times with censoring so
+that both the yes/no and the time-to-churn views have exact truth) are fully
+synthetic and documented.
+
+### 3.5 Queries (estimands)
+
+A query says what is being asked, independent of how it is answered.
+
+| Query | Meaning |
+|---|---|
+| `Structure()` | the causal graph (default query for discoverers) |
+| `ATE(t, y, contrast=(a, b))` | `E[Y(a) - Y(b)]`; `ATT`, `ATC` variants |
+| `CATE(t, y, contrast, by=X)` | `E[Y(a) - Y(b) \| X]` |
+| `ITE(t, y, contrast)` | per-unit effect with a predictive interval |
+| `SurvivalEffect(t, y, contrast, horizon, measure)` | for time-to-event outcomes: difference in survival probability at `horizon`, or in restricted mean survival time up to `horizon`; `by=X` gives the conditional version |
+| `Uplift(t, y, arms)` | CATE for every arm against control, for ranking and targeting |
+| `Counterfactual(do, outcome, units, evidence)` | what would these units' outcome have been |
+| `Scenario(name, interventions over time)` | trajectory under a plan; contrasts between scenarios |
+| `Policy(arms, budget, capacity)` | the best assignment rule and its value |
+| `NetworkEffects(t, y, exposure, saturation)` | direct, spillover, total, overall effects |
+| `CampaignEffects(design)` | campaign effect per selection arm, model effect (interaction), ITT and CACE (Section 10) |
+
+Multi-valued treatments are supported from the first estimation release: every
+contrast names its two arms, and `Uplift` and `Policy` handle K arms.
+
+`cf.identify(graph, query)` returns an identification strategy (backdoor set,
+frontdoor, instrument) or raises `NotIdentified` with the open paths named.
+Estimators call it when given a graph. Without a graph, the user supplies the
+adjustment set and the result records the assumption "adjustment set asserted by
+user".
+
+### 3.6 Methods
+
+All methods share a base class (Section 4). The families:
+
+| Family | Base class | Examples |
+|---|---|---|
+| Discovery | `Discoverer` | `PC`, `GES`, `DirectLiNGAM`, `ICALiNGAM`, `VARLiNGAM`, `NOTEARS`, `Granger`, `BootstrapEnsemble` |
+| Effect estimation | `Estimator` | `DifferenceInMeans`, `RegressionAdjustment`, `IPW`, `AIPW`, `DML` (PLR, IRM), `Wald`, `TwoStageLS` (instrumental variables) |
+| Experiments | `Estimator` | `CampaignEstimator` for factorial campaign designs with non-compliance (Section 10) |
+| Heterogeneous effects | `CATEEstimator` | `SLearner`, `TLearner`, `XLearner`, `RLearner`, `DRLearner` |
+| Counterfactuals | `CounterfactualEngine` | `FittedSCM` (abduction, action, prediction), `PNSBounds` |
+| Futures | `ScenarioSimulator`, `PolicyLearner` | `TemporalSCM`-backed simulator, `DRPolicyLearner` |
+| Agents | `NetworkEstimator` | `HajekExposure`, `ExposureRegression` |
+
+Nuisance models (outcome regressions, propensity models) are any scikit-learn
+compatible estimator, cloned per fold. Defaults are chosen per variable type
+(for example, a gradient boosting classifier for a binary outcome), and the
+choice is recorded on the result.
+
+Agents get two kinds of object, kept apart on purpose:
+
+- a **design** (`Bernoulli`, `Cluster`, `TwoStageSaturation`) that assigns
+  treatment once and is then frozen, and
+- a **dynamics** model that updates outcomes and states. Dynamics can never
+  write to the treatment column. The simulator checks this invariant on every
+  step, so treatment cannot diffuse into the control group (the bug causalsim's
+  audit found).
+
+Exposure mappings (`OwnTreatment`, `FractionTreatedNeighbours`,
+`AnyTreatedNeighbour`, `Custom`) define which spillover is being estimated, and
+each estimator reports the probability of each exposure condition per unit under
+the design, which is the overlap diagnostic for networks.
+
+### 3.7 Results
+
+Every `estimate` returns a subclass of `Result`:
+
+```python
+@dataclass(frozen=True)
+class Result:
+    query: Query
+    method: str                      # e.g. "AIPW(outcome=GradientBoostingClassifier, folds=5)"
+    estimate: Any                    # float, array, Graph, trajectory frame...
+    uncertainty: Uncertainty | None  # None only with a diagnostic saying why
+    diagnostics: Diagnostics
+    assumptions: tuple[Assumption, ...]
+    provenance: Provenance           # seed, versions, data fingerprint, fit rows, runtime
+```
+
+- `Uncertainty`: `se`, `ci(level=0.95)`, `kind` (`influence-function`,
+  `bootstrap`, `analytic`, `posterior`, `conformal`), optional `draws`.
+- `Diagnostics`: a list of `Check(name, status, value, threshold, message)`
+  with `status` in `pass`, `warn`, `fail`, `not_run`. Examples: overlap
+  (extreme propensities, effective sample size per arm), covariate balance after
+  weighting, nuisance model fit on held-out folds, non-Gaussianity for LiNGAM,
+  convergence for NOTEARS, exposure probabilities for network estimators,
+  out-of-support flags for scenarios.
+- `Assumption(name, testable, status, note)`: for example
+  `("no unmeasured confounding", testable=False, status="see sensitivity")`.
+- `Provenance` records which rows were used to fit. Metric functions compare
+  it with the rows they evaluate on and raise `LeakageError` on overlap unless
+  `allow_in_sample=True`; then the metric is labelled in-sample.
+
+Subclasses add what their estimand needs: `GraphResult` (edge confidence from
+bootstrap, undirected edges), `EffectResult`, `CATEResult` (with
+`predict(X)`), `CounterfactualResult` (point or bounds per unit),
+`ScenarioResult` (trajectory draws, per-draw contrasts), `PolicyResult`
+(assignment rule, estimated value with interval), `NetworkEffectsResult`.
+
+All results have `summary()`, `to_frame()` and `to_dict()` (JSON-safe; this is
+what MLflow logging uses later), and `result.score(truth)` returns the
+evaluation metrics for that estimand (Section 9).
+
+---
+
+## 4. One interface: `fit` then `estimate`
+
+```python
+class CausalMethod(Protocol):
+    def fit(self, data: CausalData, /, *, graph: Graph | None = None) -> Self: ...
+    def estimate(self, query: Query | None = None) -> Result: ...
+```
+
+Rules:
+
+- The constructor holds configuration only and does no work (scikit-learn
+  convention; methods subclass `sklearn.base.BaseEstimator` for
+  `get_params`/`set_params`/`clone`).
+- `fit` learns from data: structure, nuisance models, mechanisms. Fitted state
+  ends in `_` (`self.graph_`, `self.nuisance_`).
+- `estimate` answers a query from the fitted state and does not refit. A query
+  the fitted state cannot answer (a different outcome, an arm never seen) raises
+  a clear error rather than refitting silently.
+- `fit_estimate(data, query)` is a convenience for the two together.
+- `query=None` means the method's natural default (`Structure()` for
+  discoverers, the ATE of the data's roles for estimators).
+
+### 4.1 Discovery
+
+```python
+res = cf.discovery.PC(alpha=0.01, ci_test="auto").fit(data).estimate()
+res.estimate                   # CPDAG
+res.diagnostics                # e.g. faithfulness near-violations, test counts
+cf.discovery.BootstrapEnsemble(cf.discovery.GES(), n=200).fit(data).estimate()
+```
+
+Background knowledge (`tiers`, required and forbidden edges) goes to the
+constructor, as in causalsim's `tiers`.
+
+### 4.2 Effect estimation
+
+```python
+est = cf.estimation.AIPW(outcome_model=HistGradientBoostingClassifier(),
+                         propensity_model=LogisticRegression(), n_folds=5)
+res = est.fit(data, graph=G).estimate(cf.ATE("offer", "churned",
+                                              contrast=("fee_waiver", "none")))
+res.estimate, res.uncertainty.ci(), res.diagnostics["overlap"]
+```
+
+### 4.3 Heterogeneous effects and uplift
+
+```python
+train, test = data.split(test_size=0.3, random_state=1)
+cate = cf.estimation.DRLearner(n_folds=5).fit(train).estimate(cf.Uplift("offer", "churned"))
+scores = cate.predict(test)                     # per unit, per arm, with intervals
+cf.evaluate.qini(scores, test)                  # held-out only
+```
+
+### 4.4 Counterfactuals
+
+```python
+cfe = cf.counterfactual.FittedSCM(graph=G, mechanisms="auto").fit(data)
+res = cfe.estimate(cf.Counterfactual(do={"offer": "fee_waiver"},
+                                     outcome="churned", units=data.index[:100]))
+```
+
+For additive-noise continuous variables the result is a point (abduction
+recovers each unit's noise). For a binary or categorical outcome the result is
+**bounds** (Tian–Pearl probability of necessity and sufficiency) unless the user
+asserts monotonicity or a noise model, which then appears in `assumptions`.
+
+### 4.5 Futures
+
+```python
+model = cf.futures.TemporalSCM(horizon=range(24), draws=2000, random_state=3)
+# ... declare equations, parameters, levers, or fit them from history
+sim = cf.futures.ScenarioSimulator(model).fit(history)
+res = sim.estimate(cf.Scenario("Retention push").at(3).set("outreach", ramp_to=0.4, over=3))
+res.contrast(baseline)          # per-draw differences, common random numbers
+cf.futures.backtest(sim, history, origins=[12, 15, 18])   # rolling origin
+```
+
+Scenario contrasts use the same parameter draws and noise in every scenario
+(common random numbers), so a difference is a causal contrast and not Monte
+Carlo noise.
+
+### 4.6 Policy optimisation (NBA/NBO)
+
+```python
+pol = cf.futures.DRPolicyLearner(cate_estimator=cf.estimation.DRLearner())
+res = pol.fit(train).estimate(cf.Policy(arms=offers, budget=100_000, cost=offer_cost,
+                                        capacity={"rate_bump": 5_000}))
+cf.evaluate.policy_value(res, test)       # doubly robust off-policy value, held-out
+```
+
+### 4.7 Agents and networks
+
+```python
+design = cf.agents.TwoStageSaturation(clusters=communities, saturations=[0.0, 0.3, 0.7])
+world = cf.simulate.NetworkSCM(network=G_social, design=design, ...)   # or real data
+res = cf.agents.HajekExposure(exposure=cf.agents.FractionTreatedNeighbours(bins=3)) \
+        .fit(data).estimate(cf.NetworkEffects("treated", "active"))
+res.estimate   # {"direct": ..., "spillover": ..., "total": ...} each with intervals
+```
+
+### 4.8 Summary table
+
+| Area | `fit` learns | `estimate` answers | Result |
+|---|---|---|---|
+| Discovery | graph | `Structure` | `GraphResult` |
+| Estimation | nuisance models (cross-fitted) | `ATE`, `ATT` | `EffectResult` |
+| CATE / uplift | nuisance + effect models | `CATE`, `ITE`, `Uplift` | `CATEResult` |
+| Counterfactuals | mechanisms + noise | `Counterfactual` | `CounterfactualResult` |
+| Futures | temporal mechanisms / parameters | `Scenario` | `ScenarioResult` |
+| Policy | CATE + value model | `Policy` | `PolicyResult` |
+| Agents | exposure model, design probabilities | `NetworkEffects` | `NetworkEffectsResult` |
+| Campaign experiments | design checks, group means, first stages | `CampaignEffects` | `CampaignResult` |
+
+---
+
+## 5. Module layout
+
+```
+causal_finder/
+  __init__.py            # public API re-exports, __version__
+  core/
+    variables.py         # VariableSpec, kinds
+    data.py              # CausalData, splitting, folds, fingerprints
+    graph.py             # Graph, DAG/CPDAG/ADMG/PAG views, TimeGraph, d-separation
+    identify.py          # backdoor / frontdoor / IV identification
+    query.py             # ATE, CATE, ITE, Uplift, Counterfactual, Scenario, Policy, NetworkEffects, Structure
+    result.py            # Result, Uncertainty, Diagnostics, Check, Assumption, Provenance
+    base.py              # CausalMethod, Discoverer, Estimator, ... base classes
+    crossfit.py          # fold assignment, nuisance cloning, out-of-fold predictions
+    random.py            # random_state handling
+    exceptions.py        # NotIdentified, LeakageError, CausalWarning family
+  simulate/
+    mechanisms.py        # Linear, Additive, Threshold, GumbelMax, Poisson, Custom
+    scm.py               # SCM: sample, do, shift, stochastic, structural edits
+    temporal.py          # TemporalSCM unrolling for simulation
+    network.py           # NetworkSCM, exposure functions
+    generators.py        # random graphs and SCMs
+    dataset.py           # SimulatedDataset, Truth
+    worlds/              # synthetic banking worlds: nba_nbo.py, churn.py, campaign_2x2.py
+  discovery/
+    ci_tests.py          # Fisher-z, G-squared, mixed (conditional Gaussian / regression LRT)
+    scores.py            # Gaussian BIC, BDeu, conditional-Gaussian BIC
+    pc.py  ges.py  lingam.py  notears.py  granger.py  ensemble.py
+  estimation/
+    ate.py               # DifferenceInMeans, RegressionAdjustment, IPW, AIPW
+    dml.py               # DML (PLR, IRM)
+    iv.py                # Wald, two-stage least squares, Anderson-Rubin intervals
+    survival.py          # Kaplan-Meier, discrete-time hazards, IPCW and augmented survival effects (Phase 3b)
+    cate.py              # S, T, X, R, DR learners
+    nuisance.py          # default model choice per variable kind
+  counterfactual/
+    fitted_scm.py        # abduction, action, prediction
+    bounds.py            # PNS bounds for discrete outcomes
+    conformal.py         # conformal ITE intervals
+  futures/
+    temporal_scm.py  mechanism_prior.py  structural.py  scenario.py   # ported
+    simulator.py         # ScenarioSimulator (fit from history or declared)
+    backtest.py          # rolling-origin backtest (ported, extended)
+    policy.py            # policy learning, constraints, off-policy value
+  experiments/
+    designs.py           # FactorialCampaign and other experiment designs
+    campaign.py          # CampaignEstimator: ITT, CACE, interaction, contamination checks
+  agents/
+    designs.py  exposure.py  dynamics.py  simulator.py  estimators.py
+  validate/
+    overlap.py  balance.py  sensitivity.py  refute.py  coverage.py  calibration.py
+  evaluate/
+    graph_metrics.py  effect_metrics.py  uplift_metrics.py  policy_metrics.py  benchmark.py
+  compat/                # optional: to/from causal-learn, DoWhy, EconML graphs and models
+  viz/                   # optional: plots
+benchmarks/              # benchmark configs and stored results per release
+tests/                   # see Section 8
+docs/
+```
+
+Import rules (checked in CI with a small test that parses imports):
+
+- `core` imports nothing else from the package.
+- `simulate`, `discovery`, `estimation`, `validate`, `evaluate` import only
+  `core` (and `estimation` may use `validate.overlap`).
+- `counterfactual`, `futures`, `agents`, `experiments` may import `core`, `simulate`,
+  `estimation`, `validate`.
+- `compat` and `viz` are never imported by anything else; importing them
+  without their extra raises an `ImportError` naming the extra to install.
+
+---
+
+## 6. Dependency policy
+
+### Core (always installed)
+
+| Package | Why |
+|---|---|
+| NumPy | arrays, random generators |
+| SciPy | statistical tests, optimisation (NOTEARS, GES scores), sparse networks |
+| pandas | `CausalData`, results as frames |
+| scikit-learn | nuisance models, `BaseEstimator`/`clone`, model selection |
+
+Version floors are set when the package is scaffolded, targeting NumPy 2.x and
+the scikit-learn releases current at that time.
+
+### Optional extras
+
+| Extra | Packages | Used for |
+|---|---|---|
+| `viz` | matplotlib, networkx | plots, graph drawing |
+| `boost` | lightgbm or xgboost (one, chosen in Phase 3) | faster nuisance models on large data |
+| `reference` | causal-learn, lingam, econml, dowhy, causalml | reference comparisons in tests and benchmarks only |
+| `spark` | pyspark | Phase 7: distributed folds, bootstrap and benchmarks |
+| `mlflow` | mlflow | Phase 7: logging results and benchmark runs |
+| `dev` | pytest, pytest-xdist, hypothesis, ruff, mypy | development |
+
+### Rules
+
+1. A new core dependency needs a written reason in the PR and in this
+   document. Default answer: no.
+2. An optional extra needs a stated reason and is imported lazily inside the
+   function that uses it.
+3. Reference libraries are never imported by library code (only by `tests/`,
+   `benchmarks/` and `compat/`).
+4. Licences: code may be ported only from permissively licensed sources
+   (Apache-2.0, MIT, BSD), with attribution. GPL code (for example tigramite,
+   GPL-3.0) can be used as an external benchmark but never copied or
+   translated; methods from it are implemented from the papers.
+5. As of 2026-12-17 the reference libraries' licences on PyPI: causal-learn
+   (MIT), lingam (MIT), EconML (MIT), DoWhy (MIT), CausalML (Apache-2.0).
+
+---
+
+## 7. What to take from causalsim
+
+causalsim (the fork at `calvinnguyen8k/causalsim` of PyCausalSim by Brian
+Curry / Vector1 Research, Apache-2.0, about 16k lines) went through two
+correctness audits in December 2026 with known-answer regression tests. Its
+benchmark shows the rewritten discovery methods recovering known graphs (for
+example, 10, 11 and 11 of 12 equivalence classes for PC, GES and hybrid, and 12
+of 12 graphs for DirectLiNGAM on non-Gaussian data). That evidence decides what
+is worth porting.
+
+### Port (keep the algorithm, adapt to the new types, keep the tests)
+
+| Component | causalsim location | Why port | What changes |
+|---|---|---|---|
+| PC-stable with separating sets and Meek rules 1–4 | `discovery/` | audited, benchmarked, matches theory on named graphs | returns `CPDAG`; CI tests pluggable for mixed types |
+| GES (BIC) with tiers | `discovery/` | audited, benchmarked | pluggable scores; `Graph` output |
+| DirectLiNGAM with Gaussianity warning | `discovery/` | 12/12 on benchmark | add ICA-LiNGAM and VARLiNGAM; compare with `lingam` |
+| Linear NOTEARS | `discovery/` | 11/12 on benchmark | convergence diagnostics on the result |
+| Dor–Tarsi consistent extension, `_cpdag_from_dag` | `discovery/`, `simulator.py` | correct and needed by `Graph.consistent_extensions` | moves to `core/graph.py` |
+| `TemporalSCM`, `Context`, lag parsing | `futures/temporal.py` | well designed: lagged parents, state nodes, pre-history checks | becomes the simulation and futures engine for time |
+| `MechanismPrior`, `SupportReport`, `OutOfSupport` | `futures/mechanism.py` | declared extrapolation that flags out-of-support use | results carry the flags as `Diagnostics` |
+| `StructuralIntervention`, `StructuralRule` | `futures/structural.py` | edge removal and rewiring as interventions, fixed in the audit | also used by `SCM` structural edits |
+| `Scenario`, `ramp`, `step` | `futures/scenario.py` | readable scenario definitions | becomes the `Scenario` query |
+| Rolling backtest with exact binomial calibration | `futures/backtest.py` | audited (MAPE with zeros, calibration with small n) | enforce no data after origin |
+| Overlap check (`check_overlap`, effective sample size) | `_overlap.py` | small, correct, matches principle 2 | returns a `Check` |
+| Cinelli–Hazlett robustness value and bounds | `validation/` | replaced a validator that never used the data | generalised beyond linear outcome models where possible |
+| Qini against random targeting, `auuc_random` | `uplift/` | fixed in the audit | moved to `evaluate/uplift_metrics.py`, multi-arm |
+| SHD with standard definition, `evaluate_graph` | `utils/` | fixed in the audit | extended with orientation precision/recall |
+| Known-answer benchmark and audit regression tests | `benchmarks/`, `tests/test_audit_regressions.py`, `tests/test_*known_truth*.py` | they encode the bugs already found | rewritten against the new API; every audit bug keeps a test |
+
+### Rewrite (keep the lessons, not the code)
+
+| Component | Why rewrite |
+|---|---|
+| `CausalSimulator` facade (`simulator.py`) | one 1,200-line class mixes discovery, fitting, intervention, validation and plotting; replaced by the `fit`/`estimate` methods and typed queries |
+| `StructuralCausalModel` (`models/`) | abduction is additive-noise only, no typed variables, noise not stored; replaced by `SCM` with mechanisms per type and stored noise, and `FittedSCM` with bounds for discrete outcomes |
+| `ExperimentAnalysis` estimators (`experiment.py`) | AIPW and IPW fit nuisance models on the same rows they evaluate (no cross-fitting) with fixed linear models; binary treatment only; replaced by cross-fitted AIPW/DML with any learner and K arms |
+| `UpliftModeler` (`uplift/`) | two-model, transformed outcome and X-learner without cross-fitting; binary treatment only; replaced by S/T/X/R/DR learners with cross-fitting and multi-arm uplift |
+| `AgentBasedSimulator` (`agents/`) | the audit found treatment drifting into the control group and direct and spillover effects mixed; the fix is a patch on an update rule. Rewritten around a frozen design, exposure mappings, dynamics that cannot write treatment, and truth computed from potential outcomes |
+| `simulate_data`, `create_example_data` (`utils/`) | replaced by `simulate.generators` and `SimulatedDataset` with full truth |
+| `results.py` | replaced by the typed `Result` hierarchy |
+| Adapters (`adapters/`) | replaced by `compat/` plus reference comparisons in tests |
+| `CausalEffectEstimator`, `bootstrap_effect` (`utils/`) | superseded by `estimation/` and `Uncertainty` |
+
+### Leave out
+
+| Component | Why |
+|---|---|
+| Marketing attribution (`attribution.py`) and marketing worlds, MMM grading, lift tests, loops (`futures/marketing.py`, `grading.py`, `loop.py`) | outside scope (marketing mix and channel attribution). They are among the methods NOTICE lists as first published in PyCausalSim, so leaving them out also keeps the attribution surface small |
+| `ai.py`, `chat.py`, `_planner.py`, `mcp_server.py` | LLM/chat layer, a non-goal for now |
+| `visualization/` | rebuilt later in `viz/` for the new result types; individual plots may be ported then |
+| Examples (Henry Hub, post-labour futures) | domain examples unrelated to banking; may return as docs examples later |
+
+### Licensing mechanics for ported code
+
+Apache-2.0 allows this, with conditions (Section 4 of the licence):
+
+1. Ported files keep the original copyright line and Apache header, and gain a
+   line such as `Modified for causal-finder, <year>: <what changed>`
+   (Section 4(b) requires modified files to say so).
+2. The repository's `NOTICE` reproduces the PyCausalSim NOTICE text and lists
+   which `causal_finder` modules derive from it (Section 4(d)).
+3. Ported files live in clearly named modules so the attribution is easy to
+   audit; a test checks that each of them carries the header and is listed in
+   `NOTICE` (causalsim already has a similar test).
+4. Trademarks: "PyCausalSim", "Papilon", "Vector1" and "Vector1 Research" are
+   used only to describe the origin of ported code, never in the package name,
+   tagline or marketing.
+
+---
+
+## 8. Testing standard
+
+Every method ships with all applicable layers below. A PR that adds a method
+without them is not merged.
+
+### 8.1 Layers
+
+| Layer | What | Runs |
+|---|---|---|
+| Unit | shapes, types, errors, edge cases, determinism under a fixed seed | every push, under a few minutes |
+| Known-truth, assumptions hold | the method recovers the truth on simulated data built to satisfy its assumptions | every push (small n), nightly (full) |
+| Known-truth, assumptions broken | the documented failure mode happens and the right diagnostic fires (for example LiNGAM on Gaussian data warns; IPW under poor overlap warns; ATE under a hidden confounder is biased and the sensitivity analysis says how much confounding would explain it) | every push |
+| Coverage | over R Monte Carlo replicates, the 95% interval covers the truth at a rate inside the exact binomial band (for R = 500, roughly 93% to 97%) | nightly, marked `slow` |
+| Reference comparison | same data, same folds, same settings as the reference library; agreement within a stated tolerance | nightly, `reference` extra |
+| Invariants (property-based) | properties that must hold for any input | every push |
+| Regression | every bug ever found, including all causalsim audit findings, keeps a test | every push |
+
+### 8.2 Tolerances
+
+Tolerances come from the estimator's own standard error or from theory, not from
+tuning until a test passes. A known-truth test asserts, for example, that
+`|estimate - truth| < 4 * se` on a fixed seed and checks the same over several
+seeds in the nightly run. Graph recovery tests assert exact equivalence-class
+recovery only where the sample size makes it near-certain, and otherwise assert
+SHD bounds.
+
+### 8.3 Invariants (examples)
+
+- `do(X = observed value)` returns each unit's observed outcome exactly
+  (counterfactual consistency).
+- An intervention on a non-ancestor of `Y` leaves `Y` unchanged for every unit.
+- d-separation in the true graph matches conditional independence in large
+  samples from the SCM.
+- In any agent simulation, the treatment vector after step *t* equals the
+  design's assignment.
+- With zero spillover in the generating model, the spillover interval covers
+  zero at the nominal rate.
+- Scenario contrasts are exactly zero when two scenarios are identical.
+- Rolling backtests never read data after the origin (checked by poisoning
+  post-origin rows with NaN).
+- Unit-level metrics raise `LeakageError` on fit rows.
+
+### 8.4 Reference comparisons
+
+| causal-finder | Reference | Agreement checked |
+|---|---|---|
+| `PC`, `GES` | causal-learn | same skeleton and orientations with the same test and alpha (PC); same CPDAG under the same score (GES) |
+| `DirectLiNGAM`, `ICALiNGAM`, `VARLiNGAM` | lingam | same causal order and adjacency within tolerance |
+| `NOTEARS` | causal-learn or gcastle (Apache-2.0) | SHD to truth comparable over seeds |
+| `Granger` | statsmodels | identical F-statistics on the same lags |
+| `AIPW`, `DML` | EconML (`LinearDML`, `DRLearner`), DoWhy | point estimate within one standard error when given identical folds and nuisance models |
+| `S/T/X/DR` learners | CausalML, EconML | CATE predictions correlated above a stated threshold, ATE within one standard error |
+| Qini, AUUC | CausalML | identical curves on identical scores |
+| refuters | DoWhy | same conclusions on the same refutation |
+| `FittedSCM` counterfactuals | DoWhy `gcm` | same counterfactual samples for additive noise models |
+| `TwoStageLS`, `CampaignEstimator` (CACE) | statsmodels or linearmodels, DoWhy IV estimator | identical point estimates and robust standard errors on identical data |
+
+Where a reference and causal-finder disagree, the known truth decides, and the
+disagreement is written up in the benchmark notes.
+
+### 8.5 Mechanics
+
+- pytest with markers `slow`, `reference`, `nightly`.
+- CI matrix: Python 3.11 to 3.14, Linux; macOS and Windows on a smaller set.
+- Coverage target for library code: 90% lines, but known-truth tests matter
+  more than the number.
+- All randomness seeded through `random_state`; tests never touch the global
+  NumPy state.
+
+---
+
+## 9. Evaluation and benchmarks
+
+`cf.evaluate` provides:
+
+| Area | Metrics |
+|---|---|
+| Graph | SHD (DAG and CPDAG versions), adjacency precision/recall/F1, orientation precision/recall/F1, SID (later) |
+| Effects | bias, RMSE, absolute relative error, interval coverage, interval width |
+| CATE / ITE | PEHE, CATE calibration (best linear predictor test, GATES), rank correlation with true CATE |
+| Uplift | Qini coefficient, AUUC, uplift at top k%, all against random targeting, multi-arm variants |
+| Policy | true policy value (simulation), regret against the true optimum, doubly robust estimated value with interval |
+| Scenarios | trajectory error against truth, interval coverage, backtest calibration |
+| Networks | bias and coverage for direct, spillover and total effects separately |
+| Cost | wall-clock runtime and peak memory |
+
+`cf.evaluate.Benchmark(worlds, methods, metrics, seeds)` runs every method on
+every world and seed, fits on one split and scores on the other, and returns a
+tidy frame. Benchmark configurations live in `benchmarks/`; results are stored
+per release in `benchmarks/results/` so releases can be compared, as causalsim
+does.
+
+A claim that method A is better than method B needs: the same worlds, the same
+seeds (paired), at least 50 seeds or a stated reason for fewer, the difference
+with a confidence interval, and the worlds where it fails. Worlds cover the
+regimes that matter for banking: binary outcomes with low base rates (churn),
+several treatment arms with unequal sizes (NBO), weak overlap, moderate hidden
+confounding and heterogeneous effects.
+
+---
+
+## 10. Campaign experiments: incremental effect and model effect
+
+This section covers a common banking campaign design and states what the
+library can and cannot conclude from it. It is the test case for "does
+causal-finder answer the business question", so it gets its own estimator,
+diagnostics and known-truth simulator.
+
+### 10.1 The design
+
+Two factors, each with two levels:
+
+| Group | How customers were selected (S) | Assigned to (Z) | Planned contact |
+|---|---|---|---|
+| B1 | random or rule | holdout | none |
+| B2 | random or rule | campaign | yes |
+| B3 | model | holdout | none |
+| B4 | model | campaign | yes |
+
+A third variable matters in practice: **D, whether the customer was actually
+contacted**. Planned and actual contact can differ in two ways:
+
+- **Contamination:** a holdout customer (B1 or B3) is contacted anyway, for
+  example because an operational list was built from the wrong file.
+- **Non-delivery:** a campaign customer (B2 or B4) is never reached (no valid
+  contact details, opted out, channel failure).
+
+The clean reading of the design rests on three assumptions:
+
+- **A1. Randomised holdout.** Within each selection arm, holdout versus
+  campaign was decided at random (with a known share), after selection.
+- **A2. Comparable arms.** The two selection arms draw from the same eligible
+  base over the same period. The cleanest version splits the eligible base at
+  random into a rule arm and a model arm first, and lets each arm select
+  within its share. If both methods instead pick from the whole base, a
+  customer can be selected by both, and the overlap has to be handled
+  explicitly (Section 10.7).
+- **A3. Same measurement.** The same outcome, window and definitions are used
+  in all four groups.
+
+The library checks what it can (holdout balance, holdout share, timing) and
+lists the rest on the result as assumptions.
+
+### 10.2 What each comparison answers
+
+| Comparison | Estimand | Question it answers | Causal? |
+|---|---|---|---|
+| B2 − B1 | campaign effect among rule-selected customers | how much did the campaign change the outcome for the customers the rule picked | yes, under A1 |
+| B4 − B3 | campaign effect among model-selected customers | the same for the customers the model picked | yes, under A1 |
+| (B4 − B3) − (B2 − B1) | **model effect on incrementality** (interaction) | does the model pick customers who respond more to the campaign | yes, under A1 and A2; it compares two targeting policies, not the effect of a customer trait |
+| B3 − B1 | difference in baseline between selected groups | does the model pick customers who would have converted (or churned) anyway | **no**: it describes who was picked, nothing was done to cause it |
+| B4 − B2 | difference between campaigned groups | mixes the baseline difference and the uplift difference | **no**, and misleading on its own |
+| volume × campaign effect, per arm | total incremental outcomes delivered by each policy at its volume and cost | which selection policy delivers more incremental outcome for the budget | yes, under A1 and A2 |
+
+The model effect is the interaction, not B4 − B2. A response or propensity model
+can make B4 look excellent by picking customers who were going to act anyway
+("sure things"): B4 is high, but so is B3, and the interaction is near zero.
+For churn, the sign flips (a good campaign lowers churn), and the model can
+even pick customers whom contact pushes towards leaving ("sleeping dogs"); the
+result reports signs and their meaning explicitly.
+
+**Evaluating the model's ranking.** If the B1/B2 arm is truly random, scoring
+those customers with the model and computing Qini and AUUC there is the
+cleanest held-out test of the model's uplift ranking, and the natural training
+data for the next uplift model. If that arm was chosen by a rule rather than at
+random, the evaluation only covers the rule's population, and the result says
+so.
+
+### 10.3 Contamination: holdouts who were contacted
+
+With contamination, assignment Z and contact D differ. Under the usual
+potential-outcomes framing (Angrist, Imbens and Rubin, 1996), customers fall
+into four types:
+
+| Type | Contacted if assigned to campaign | Contacted if assigned to holdout |
+|---|---|---|
+| Complier | yes | no |
+| Always-taker | yes | yes (these are the contaminated holdouts) |
+| Never-taker | no (these are the non-delivered) | no |
+| Defier | no | yes (assumed not to exist) |
+
+Estimands reported, per selection arm and for the interaction:
+
+- **ITT (intention to treat):** the effect of being assigned to the campaign
+  group, `E[Y | Z=1] − E[Y | Z=0]`. Valid under A1 whatever the contamination,
+  because assignment was random. It measures the campaign *as executed*,
+  leaks included, and is pulled towards zero by contamination and
+  non-delivery.
+- **CACE (complier average causal effect, also called LATE):** the effect of
+  contact on compliers, `ITT_Y / ITT_D`, estimated by two-stage least squares
+  with assignment as the instrument for contact. It needs A1 plus:
+  - *exclusion*: assignment affects the outcome only through contact (this
+    fails if, for example, the holdout flag also suppresses other
+    communications);
+  - *monotonicity*: no one is contacted *because* they were put in holdout;
+  - *relevance*: assignment clearly changes the contact rate.
+- **Not identified:** the effect of contact on always-takers, and so the
+  average effect of contact over everyone. The result says so; for binary
+  outcomes it can report Balke–Pearl bounds instead of a point.
+
+What the library does **not** do by default:
+
+- **Per-protocol** (drop contaminated holdouts) and **as-treated** (compare by
+  actual contact) analyses. Both are biased whenever contamination is not
+  random, for instance if the people added by mistake were high-value
+  customers. They are available only with an explicit `naive=True`, labelled
+  as sensitivity analyses, next to the ITT and CACE.
+
+For the model effect, the ITT interaction is the policy-relevant number (the
+two policies as executed). The CACE interaction compares compliers in two
+arms; if the arms have different contamination or non-delivery rates, their
+complier populations differ, and the result warns that the CACE interaction
+mixes the model's targeting with that difference.
+
+### 10.4 Diagnostics
+
+Each is a `Check` on the result (Section 3.7):
+
+| Check | What it measures | Why it matters |
+|---|---|---|
+| Contamination rate | `P(D=1 \| Z=0)` for B1 and B3, with intervals | the size of the problem; warns above a configurable threshold |
+| Non-delivery rate | `P(D=0 \| Z=1)` for B2 and B4 | the other kind of non-compliance |
+| Contamination gap | difference in contamination between B1 and B3 | biases the model effect on any scale other than ITT |
+| Who was contaminated | standardised mean differences in pre-period covariates and model scores between contaminated and clean holdouts | large differences mean contamination was not random, so per-protocol and as-treated numbers would be biased |
+| First-stage strength | `ITT_D` and its F statistic per arm | weak first stages make CACE unstable; Anderson–Rubin intervals are used instead |
+| Holdout balance | pre-period covariates by Z within each arm | tests A1 |
+| Sample ratio mismatch | observed vs planned holdout share (exact test) | a classic sign of an assignment bug |
+| Timing | contacts dated before assignment or outside the outcome window | contacts that cannot be part of the campaign |
+| Arm overlap | customers selected by both rule and model | needed to interpret the arm comparison under A2 |
+
+### 10.5 Uncertainty
+
+- Per-arm ITT: difference in means with heteroskedasticity-robust (HC2)
+  standard errors, or regression adjustment on pre-period covariates with
+  treatment-by-covariate interactions (Lin, 2013), which keeps the estimate
+  unbiased under randomisation and usually narrows the interval.
+- Interaction: the saturated regression `Y ~ S * Z` (plus centred covariates)
+  with robust standard errors, so the four group means and all contrasts come
+  from one fit with a joint covariance.
+- CACE and its interaction: two-stage least squares with `Z` and `S × Z` as
+  instruments for `D` and `S × D`, robust standard errors, Anderson–Rubin
+  intervals when the first stage is weak.
+- Binary outcomes: risk differences by default, relative lift by the delta
+  method; bootstrap as an option.
+- Repeated waves: standard errors clustered by wave or by customer when a
+  customer appears in more than one wave.
+
+### 10.6 Interface
+
+```python
+design = cf.experiments.FactorialCampaign(
+    selection="selection_arm",   # "rule" or "model"
+    assigned="group",            # holdout or campaign (Z)
+    contacted="contacted",       # what actually happened (D)
+    planned_holdout_share=0.1,
+)
+data = cf.CausalData(df, outcome="churned_90d", covariates=pre_period_cols, design=design)
+
+res = (cf.experiments.CampaignEstimator(estimands=("itt", "cace"), adjust="lin")
+         .fit(data)
+         .estimate(cf.CampaignEffects()))
+res.table()                          # campaign effect per arm, model effect, selection difference (labelled descriptive)
+res.diagnostics["contamination"]     # rates, gap, who was contaminated
+cf.evaluate.qini(model_scores, data.subset(selection="rule"))   # model ranking on the random arm
+```
+
+`CampaignEffects` joins the query table (Section 3.5), and `CampaignResult`
+the result types (Section 3.7). The design object generalises to more than
+two selection methods and more than two campaign arms (several offers).
+
+### 10.7 Known-truth simulator
+
+`cf.simulate.worlds.campaign_2x2(...)` generates the whole design with every
+quantity known:
+
+| Knob | Options |
+|---|---|
+| base and volumes | eligible base size, volume per selection arm, holdout share, how arms are formed (random split of the base, or overlapping picks) |
+| outcome | binary (churn or conversion) with a chosen base rate, or continuous |
+| response types | mix of persuadables, sure things, lost causes and sleeping dogs, set through the baseline and uplift functions |
+| model quality | the model score is a noisy mix of true uplift and baseline propensity, so one world can have a model that targets responders, one that targets sure things, and one no better than the rule |
+| contamination | rate per holdout group and mechanism: random, by model score, by a value covariate, by baseline propensity |
+| non-delivery | rate and mechanism |
+| failure knobs | exclusion violation (the holdout flag has its own effect), defiers, weak first stage, sample ratio mismatch |
+| heterogeneity | different effects for compliers and always-takers |
+
+`Truth` holds each customer's `Y(0)`, `Y(1)`, compliance type, `Z` and `D`, and
+gives the true ITT, CACE and contact effect per arm, the true interaction on
+each scale, and the true incremental total per policy.
+
+Known-truth tests (Phase 3):
+
+1. **No contamination:** ITT and CACE equal the true campaign effect in each
+   arm; intervals reach nominal coverage; the model effect matches truth.
+2. **Random contamination:** ITT is attenuated by the expected factor; CACE
+   recovers the true complier effect; per-protocol happens to be close, and the
+   "who was contaminated" check shows balance.
+3. **Targeted contamination** (high-value customers added to holdouts): ITT
+   and CACE stay valid; per-protocol and as-treated are biased by the amount
+   the simulator predicts; the imbalance check fires.
+4. **Sure-things model:** B4 − B2 is large, the true interaction is about zero,
+   and the library reports the interaction near zero with the B3 − B1
+   difference labelled as descriptive.
+5. **Contamination gap between arms:** the ITT interaction stays valid; the
+   CACE interaction warning fires.
+6. **Exclusion violation:** CACE is biased by the predicted amount; this is a
+   documented failure mode, and the assumption is listed as untestable.
+7. **Weak first stage:** Anderson–Rubin intervals keep coverage where Wald
+   intervals do not.
+8. **Sample ratio mismatch:** detected.
+
+Reference comparisons: two-stage least squares against statsmodels or
+linearmodels, and DoWhy's instrumental-variable estimator, on identical data.
+
+### 10.8 Questions about a real campaign
+
+To apply this to a real campaign, these need answers first (also in
+Section 12):
+
+- Were the rule and model arms formed by splitting the eligible base at
+  random, or did each method pick from the whole base?
+- Is the first arm random selection or a business rule? (Only a random arm
+  gives a clean evaluation of the model's ranking.)
+- Was holdout decided at random within each arm, and with what planned share?
+- Is actual contact recorded per customer, with dates, including for holdout
+  customers?
+- Is there a record of how the contaminated holdouts came to be contacted
+  (one list, one channel, one date)? It decides whether contamination looks
+  random or targeted.
+
+---
+
+## 11. Roadmap
+
+Each phase ends with a PR that meets its "done" list, a benchmark entry where
+applicable, and Calvin's review. Phases 4 to 6 depend on 1 to 3 but not on each
+other, so their order can change.
+
+### Phase 0: scaffolding
+
+Repository, `pyproject.toml`, CI, licence and `NOTICE`, docs skeleton, import
+rules test, contribution guide.
+
+Done when: `pip install -e .[dev]` works on Python 3.11 to 3.14; CI runs lint,
+type check and tests; the licence-header and NOTICE tests pass.
+
+### Phase 1: core and simulation
+
+`VariableSpec`, `CausalData`, `Graph` and views, `identify`, queries, `Result`
+types, `SCM` with all mechanisms, hidden confounders, `do`/`shift`/stochastic/
+structural interventions, `TemporalSCM` (ported), `NetworkSCM`,
+`SimulatedDataset`/`Truth`, generators, two banking worlds, graph metrics.
+
+Done when:
+- Monte Carlo `do()` effects match analytic truth in linear Gaussian SCMs within
+  4 standard errors across seeds.
+- d-separation matches large-sample conditional independence on random graphs.
+- Counterfactual consistency and non-ancestor invariants pass for every
+  mechanism.
+- Latent projection to an ADMG is correct on hand-built cases.
+- `identify` finds a valid backdoor set or raises `NotIdentified` on a suite of
+  textbook graphs (including M-bias and frontdoor cases).
+- The churn world gives exact truth for both the yes/no outcome at a horizon
+  and the time to churn (survival curves and restricted mean survival time
+  under each arm), with censoring.
+- The NBA/NBO and churn worlds generate data with full truth and are
+  documented.
+
+### Phase 2: discovery
+
+Port PC, GES, DirectLiNGAM, NOTEARS; add ICA-LiNGAM, VARLiNGAM, Granger, CI
+tests and scores for mixed types, bootstrap edge stability and ensembles.
+
+Done when:
+- causalsim's known-answer benchmark is reproduced with no regression.
+- PC and GES agree with causal-learn, and LiNGAM variants with lingam, on the
+  comparison suite.
+- A benchmark table (SHD, precision/recall, runtime) across sample sizes,
+  graph sizes, noise types and variable-type mixes is committed.
+- Failure modes (Gaussian noise for LiNGAM, hidden confounders for PC/GES,
+  non-linearity for linear methods) have tests and are documented.
+
+### Phase 3: estimation and validation
+
+`identify`-driven adjustment, `DifferenceInMeans`, `RegressionAdjustment`,
+`IPW`, `AIPW`, `DML` with cross-fitting and K arms; S/T/X/R/DR learners;
+uplift; validation (overlap, balance, Cinelli–Hazlett sensitivity, E-values,
+refuters, coverage harness, CATE calibration); effect and uplift metrics;
+instrumental variables (`Wald`, `TwoStageLS`, Anderson–Rubin intervals); the
+`experiments` module with `FactorialCampaign` and `CampaignEstimator`
+(Section 10) and the `campaign_2x2` world.
+
+Done when:
+- AIPW and DML intervals reach nominal coverage on at least three worlds where
+  their assumptions hold, including a binary low-base-rate outcome.
+- Poor overlap and hidden confounding worlds trigger the right diagnostics and
+  sensitivity output.
+- Agreement with EconML and CausalML on the comparison suite.
+- Uplift metrics refuse training rows; multi-arm uplift works on the NBO world.
+- All eight campaign known-truth tests in Section 10.7 pass, including the
+  failure-mode ones, and 2SLS agrees with the reference implementations.
+
+### Phase 3b: time-to-event outcomes (churn as time to churn)
+
+Kaplan–Meier and discrete-time hazard estimation with censoring;
+`SurvivalEffect` estimands (survival probability difference at a horizon,
+restricted mean survival time difference); inverse probability of censoring
+weighting and doubly robust (augmented) estimators with cross-fitting, where
+the censoring model is a nuisance model like any other; conditional effects
+through pseudo-observations or discrete-time learners; uplift ranking on
+restricted mean survival time. Implemented with the core dependencies
+(discrete-time hazards fitted with scikit-learn classifiers on person-period
+data); lifelines (MIT) is a reference library only. scikit-survival is
+GPL-3.0, so it is not used as a source.
+
+Done when:
+- On the churn world, survival-probability and restricted-mean differences
+  reach nominal coverage under independent censoring and under
+  covariate-dependent censoring (the latter only with the censoring model).
+- Ignoring censoring (treating censored customers as non-churners) shows the
+  bias the simulator predicts, as a documented failure-mode test.
+- Kaplan–Meier curves match lifelines exactly on identical data.
+- The yes/no and time-to-churn answers agree where they should (survival at
+  horizon h versus "churned within h" without censoring before h).
+
+### Phase 4: counterfactuals
+
+`FittedSCM` (abduction, action, prediction) with typed mechanisms, PNS bounds
+for discrete outcomes, conformal ITE intervals.
+
+Done when:
+- With correctly specified mechanisms, unit counterfactuals match the stored
+  truth within tolerance; with misspecified ones the error is reported, not
+  hidden.
+- PNS bounds contain the true value in every known-truth case and collapse to
+  the point value when monotonicity holds.
+- Conformal ITE intervals reach nominal coverage on held-out units.
+- Agreement with DoWhy `gcm` on additive noise models.
+
+### Phase 5: futures and policy
+
+Port `TemporalSCM` futures features, `MechanismPrior`, structural interventions,
+scenarios, backtest; add fitting temporal mechanisms from history; policy
+learning with budget and capacity constraints; off-policy evaluation.
+
+Done when:
+- Scenario contrasts use common random numbers and are exactly zero for
+  identical scenarios.
+- On simulated temporal worlds with an intervention after the origin, forecast
+  intervals reach nominal coverage of the true counterfactual trajectory.
+- Rolling backtests provably use only pre-origin data.
+- In the NBA world, the learned policy's regret against the true optimum is
+  reported with an interval, and the doubly robust value estimate covers the
+  true value at the nominal rate.
+
+### Phase 6: agents and networks
+
+Designs (Bernoulli, cluster, two-stage saturation), exposure mappings, dynamics
+with the treatment-freeze invariant, Hájek and regression exposure estimators,
+network overlap diagnostics.
+
+Done when:
+- In worlds with only direct effects, only spillover, and both, each effect is
+  recovered separately with nominal coverage.
+- Zero-spillover worlds give spillover intervals covering zero at the nominal
+  rate.
+- The treatment-freeze invariant holds in every simulation (property test).
+- causalsim's agent audit findings (treatment diffusion, conflated effects,
+  directed random graphs) each have a regression test.
+
+### Phase 7: scale and operations
+
+Execution backend for folds, bootstraps and benchmark loops (joblib by default,
+Spark as an extra), MLflow logging from `Result.to_dict()`, documentation site,
+first PyPI release.
+
+Done when:
+- Spark and local runs give the same results for the same seeds (within
+  floating-point tolerance).
+- Results and benchmark runs round-trip through MLflow.
+- The public API is documented and every documented example runs in CI.
+
+---
+
+## 12. Open questions
+
+### Decided (2026-12-17)
+
+- **Licence: Apache-2.0.** It matches the ported causalsim code and gives
+  users a patent grant.
+- **Churn: both views.** Churn is supported as a yes/no outcome at a horizon
+  and as time to churn with censoring. Simulation truth for both comes in
+  Phase 1; yes/no estimation in Phase 3; time-to-event estimation in Phase 3b.
+- **The rest of this document is accepted as proposed.** The questions below
+  stay open; until they are answered, the proposal's default applies.
+
+### Still open
+
+1. **First public release.** Open-source after Phase 3 (simulation, discovery,
+   estimation and validation working), or wait until Phase 7?
+2. **Latent-variable discovery.** FCI (returns a PAG under hidden
+   confounders) is listed as a later addition. Should it be part of Phase 2?
+3. **Fast nuisance models.** Is one of LightGBM or XGBoost acceptable as an
+   optional extra for large banking-scale data, and is there a preference?
+4. **Time-series discovery beyond Granger and VARLiNGAM.** PCMCI is common,
+   but its reference implementation (tigramite) is GPL-3.0, so it would be
+   implemented from the paper. Include it, and when?
+5. **Version floor.** Python 3.11+ is proposed. Do any target environments
+   (for example a Databricks runtime) need an older Python?
+6. **The B1–B4 campaign setup.** The five questions in Section 10.8 (how the
+   arms were formed, whether the first arm is random or a rule, holdout
+   randomisation, contact records, and how holdouts came to be contacted)
+   decide which estimates in Section 10 are valid for real campaigns.
+
+---
+
+## 13. Appendix: assumptions and failure modes by method family
+
+| Family | Identifying assumptions | Known failure modes | Diagnostics in the result |
+|---|---|---|---|
+| PC | causal Markov, faithfulness, causal sufficiency, correct CI test | hidden confounders create spurious edges or orientations; near-faithfulness violations flip orientations; errors propagate through Meek rules | number of tests, borderline p-values, bootstrap edge stability |
+| GES | as PC, plus a correctly specified score | non-Gaussian or non-linear data with a Gaussian score; local optima in finite samples | score improvements, stability |
+| LiNGAM family | linear, non-Gaussian noise, acyclic, no hidden confounders | Gaussian noise makes direction unidentified; non-linearity | normality tests on residuals, independence of residuals |
+| NOTEARS (linear) | linear SEM; comparable noise scales for orientation | scale dependence (standardising data changes the answer), threshold sensitivity | convergence, acyclicity residual, threshold sweep |
+| Granger | no hidden common causes, correct lag order, stationarity | instantaneous effects missed, confounding by unobserved series | lag selection criteria, stationarity tests |
+| Backdoor estimators (IPW, AIPW, DML) | conditional exchangeability given the adjustment set, positivity, consistency, no interference | unmeasured confounding; extreme propensities; adjusting for mediators or colliders | overlap, effective sample size, balance, sensitivity (robustness value, E-value) |
+| CATE learners | as above, plus enough data per region of covariates | over-smoothing; spurious heterogeneity; poor calibration | held-out calibration (BLP, GATES), Qini on held-out data |
+| Unit counterfactuals | a correctly specified SCM; for discrete outcomes an assumed noise model or monotonicity | point answers are not identified from data alone for discrete outcomes | bounds width, mechanism fit on held-out data |
+| Scenarios | the temporal SCM is correct; interventions inside or declared outside support | silent extrapolation; parameter uncertainty ignored | out-of-support flags, backtest calibration |
+| Survival effects | as backdoor estimators, plus non-informative censoring given covariates (or a correct censoring model) | informative censoring; treating censored customers as non-churners; horizon beyond follow-up | censoring rates by arm, censoring-weight range, events in each arm before the horizon |
+| Policy learning | as CATE, plus correct cost and constraint model | overfitting the value; optimising on noise | held-out doubly robust value with interval, regret in simulation |
+| Network estimators | the exposure mapping is correct; known design probabilities; partial interference or bounded dependence | wrong exposure mapping mixes direct and spillover effects; dense networks give few comparable units | exposure probabilities per unit, sensitivity to the exposure mapping |
+| Campaign ITT | randomised assignment within each selection arm; same measurement across groups | broken randomisation (sample ratio mismatch); for the model effect, arms not drawn from comparable bases | holdout balance, sample ratio test, arm overlap |
+| Instrumental variables (CACE) | randomised instrument, exclusion, monotonicity, relevance | exclusion fails if assignment does more than change contact; weak first stage; complier populations differ between arms | first-stage F, contamination and non-delivery rates, contamination gap, who was contaminated |
+
+---
+
+## 14. References
+
+- Andersen, P. K. and Pohar Perme, M. (2010). Pseudo-observations in survival analysis. *Statistical Methods in Medical Research*.
+- Anderson, T. W. and Rubin, H. (1949). Estimation of the parameters of a single equation in a complete system of stochastic equations. *Annals of Mathematical Statistics*.
+- Angrist, J., Imbens, G. and Rubin, D. (1996). Identification of causal effects using instrumental variables. *JASA*.
+- Aronow, P. M. and Samii, C. (2017). Estimating average causal effects under general interference. *Annals of Applied Statistics*.
+- Athey, S. and Wager, S. (2021). Policy learning with observational data. *Econometrica*.
+- Balke, A. and Pearl, J. (1997). Bounds on treatment effects from studies with imperfect compliance. *JASA*.
+- Chernozhukov, V. et al. (2018). Double/debiased machine learning for treatment and structural parameters. *Econometrics Journal*.
+- Chernozhukov, V., Demirer, M., Duflo, E. and Fernández-Val, I. Generic machine learning inference on heterogeneous treatment effects (BLP and GATES).
+- Chickering, D. M. (2002). Optimal structure identification with greedy search. *JMLR*.
+- Cinelli, C. and Hazlett, C. (2020). Making sense of sensitivity: extending omitted variable bias. *JRSS B*.
+- Colombo, D. and Maathuis, M. (2014). Order-independent constraint-based causal structure learning. *JMLR*.
+- Dudík, M., Langford, J. and Li, L. (2011). Doubly robust policy evaluation and learning. *ICML*.
+- Hudgens, M. and Halloran, M. E. (2008). Toward causal inference with interference. *JASA*.
+- Hyvärinen, A. et al. (2010). Estimation of a structural vector autoregression model using non-Gaussianity. *JMLR*.
+- Kennedy, E. H. (2023). Towards optimal doubly robust estimation of heterogeneous causal effects. *Electronic Journal of Statistics*.
+- Künzel, S. et al. (2019). Metalearners for estimating heterogeneous treatment effects using machine learning. *PNAS*.
+- Lei, L. and Candès, E. (2021). Conformal inference of counterfactuals and individual treatment effects. *JRSS B*.
+- Lin, W. (2013). Agnostic notes on regression adjustments to experimental data. *Annals of Applied Statistics*.
+- Nie, X. and Wager, S. (2021). Quasi-oracle estimation of heterogeneous treatment effects. *Biometrika*.
+- Pearl, J. (2009). *Causality*, 2nd edition.
+- Radcliffe, N. (2007). Using control groups to target on predicted lift (Qini).
+- Robins, J. and Finkelstein, D. (2000). Correcting for noncompliance and dependent censoring in an AIDS clinical trial with inverse probability of censoring weighted (IPCW) log-rank tests. *Biometrics*.
+- Royston, P. and Parmar, M. (2013). Restricted mean survival time: an alternative to the hazard ratio for the design and analysis of randomized trials with a time-to-event outcome. *BMC Medical Research Methodology*.
+- Shimizu, S. et al. (2011). DirectLiNGAM. *JMLR*.
+- Spirtes, P., Glymour, C. and Scheines, R. (2000). *Causation, Prediction, and Search*.
+- Tian, J. and Pearl, J. (2000). Probabilities of causation: bounds and identification. *Annals of Mathematics and Artificial Intelligence*.
+- VanderWeele, T. and Ding, P. (2017). Sensitivity analysis in observational research: the E-value. *Annals of Internal Medicine*.
+- Zheng, X. et al. (2018). DAGs with NO TEARS. *NeurIPS*.
