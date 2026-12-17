@@ -496,6 +496,15 @@ leave-one-cluster-out jackknife for cluster designs (the dependency-graph
 version was about 10% too narrow with 25 clusters). Network generators are
 in `cf.simulate.networks`. See docs/agents.md.
 
+As built in Phase 6 (part 2): `cf.agents.NetworkDynamics(adjacency, update,
+init, steps)` runs agent rules over time. The treatment is a read-only input
+fixed before step 0; a rule that returns it raises `TreatmentWriteError`
+(property-tested). Noise is keyed by seed, step and state name, so
+assignments of one population share it. True effects come from
+`network_effects`, which flips each agent's own treatment and reruns the
+dynamics, so it needs no exposure mapping. `contagion_world` shows the main
+failure mode: with contagion, 1-hop estimators underestimate spillover.
+
 ### 4.8 Summary table
 
 | Area | `fit` learns | `estimate` answers | Result |

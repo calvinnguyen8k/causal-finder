@@ -135,13 +135,84 @@ population.
   self-loops (a causalsim audit finding: "random" and "small-world" networks
   were directed). The grid takes any number of nodes. Watts–Strogatz without
   rewiring and the grid equal networkx's.
+- **Dynamics (tests/test_agent_dynamics.py):** a property test runs random
+  networks, batches and rules, including rules that try to return or write
+  the treatment, and the treatment never changes. The exact effects match
+  brute-force reruns on a 12-agent network with contagion, and match the
+  closed form without contagion.
+- **Coverage on dynamics:** without contagion (Watts–Strogatz, 1,000 agents,
+  Bernoulli 0.5, saturation 0.5 against 0.25), both estimators' 90%
+  intervals covered the exact effects 86–90% of the time in a 150-redraw
+  check; the slow test requires 82–97% over 200 redraws.
+- **Contagion (failure mode):** with `contagion=0.5` the direct effect is
+  still recovered, but spillover is underestimated by about 0.13 against a
+  true 0.59. In a 150-redraw check, 90% spillover intervals covered the
+  truth 53% of the time (Hájek) and 5% (regression).
+
+## Dynamics: agents that change over time
+
+`NetworkDynamics` runs agents on a network for a number of steps. Each step a
+rule you write, `update(ctx)`, returns new values of every state. The rule
+can read the states, the covariates, the treatment, neighbour averages
+(`ctx.neighbour_mean`) and per-agent noise (`ctx.noise(name)`).
+
+```python
+import numpy as np
+import causal_finder as cf
+from causal_finder.agents import Bernoulli, HajekExposure, NetworkDynamics, contagion_world, watts_strogatz
+
+adj = watts_strogatz(1000, k=4, p=0.1, random_state=0)
+world = contagion_world(adj, direct=1.0, spillover=1.0, contagion=0.0, random_state=1)
+
+design = Bernoulli(n=1000, p=0.5)
+treated = np.asarray(design.draw(5).treatment)
+data = world.data(treated, outcome="activity")  # final-step activity, with the network
+
+q = cf.NetworkEffects("treated", "activity", saturation=0.5, baseline=0.25)
+world.network_effects(q, n_draws=20)  # exact effects of this population
+HajekExposure(design).fit(data).estimate(q).table(0.9)
+
+
+# your own rule: read anything, write only the states
+def update(ctx):
+    a = ctx.state["spend"]
+    return {"spend": 0.7 * a + 0.3 * (ctx.covariates["x"] + ctx.treatment + ctx.neighbour_mean(ctx.treatment))
+            + 0.2 * ctx.noise("spend")}
+
+
+x = np.random.default_rng(0).normal(size=1000)
+custom = NetworkDynamics(adj, update, init={"spend": 0.0}, steps=10, covariates={"x": x})
+custom.run(treated)["spend"]  # final spend of every agent
+```
+
+- **Treatment freeze:** the treatment is assigned once, before step 0, and
+  never changes. The rule sees it as a read-only array, so writing to it
+  fails. Returning it as a state raises `TreatmentWriteError`. This closes
+  the causalsim audit finding where treatment spread into the control
+  group during a simulation.
+- **Common random numbers:** an agent's noise depends only on the seed, the
+  step and the state's name, so two assignments of the same population
+  differ only by the treatment. `run` also takes an `n x B` matrix and runs
+  `B` assignments at once with the same noise.
+- **Exact effects:** `network_effects(query)` gives the population's true
+  direct, spillover, total and overall effects at the final step. It draws
+  allocations, flips each agent's own treatment with the others held fixed,
+  and reruns the dynamics. It does not assume an exposure mapping, so it
+  stays correct when effects travel further than one hop.
+- **`contagion_world`:** a synthetic world in which activity moves toward a
+  target raised by the agent's own treatment (`direct`), the share of
+  treated neighbours (`spillover`) and, optionally, the neighbours' current
+  activity (`contagion`).
 
 ## Assumptions and failure modes
 
 - **Known design:** the treatment was assigned by the stated design. With
   observational network data these estimators do not apply.
 - **Exposure mapping:** interference runs only through the chosen mapping
-  (1-hop). Contagion breaks it.
+  (1-hop). Contagion breaks it: when outcomes spread from agent to agent,
+  effects reach beyond neighbours, and spillover is underestimated with
+  intervals that are too narrow (see the contagion check above). The
+  direct effect is less affected.
 - **Overlap:** the design produces the exposures the target allocation
   needs; see the checks.
 - **Fixed network:** the network is fixed and measured without error.
