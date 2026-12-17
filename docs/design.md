@@ -450,6 +450,13 @@ Scenario contrasts use the same parameter draws and noise in every scenario
 (common random numbers), so a difference is a causal contrast and not Monte
 Carlo noise.
 
+As built in Phase 5 (part 1): the declared engine is `cf.futures.TemporalSCM`
+(`run(scenario)`), the fitted one `cf.futures.ScenarioSimulator(time_graph)`
+(`fit(panel).estimate(scenario)`), both returning `ScenarioResult` with
+`contrast`; ramps are `cf.Ramp` values in a `Scenario` plan
+(`Scenario(...).at(3, outreach=cf.Ramp(0.4, over=3))`); the rolling backtest
+is `cf.futures.rolling_origin(simulator, data, origins)`. See docs/futures.md.
+
 ### 4.6 Policy optimisation (NBA/NBO)
 
 ```python

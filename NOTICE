@@ -19,7 +19,12 @@ Copyright 2025-2026 Brian Curry / Vector1 Research, https://vector1.ai):
   causal_finder/discovery/lingam.py
   causal_finder/discovery/notears.py
   causal_finder/evaluate/uplift_metrics.py (portions: cumulative uplift, Qini, AUUC)
+  causal_finder/futures/temporal.py
+  causal_finder/futures/mechanism.py
+  causal_finder/futures/structural.py
+  causal_finder/futures/backtest.py
   tests/test_discovery_known_truth.py
+  tests/test_futures_engine.py
   benchmarks/known_answers.py
 
 Each keeps its original copyright header and says how it was modified. The

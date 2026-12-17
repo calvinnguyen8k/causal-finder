@@ -188,6 +188,22 @@ probabilities of causation (did the offer cause this customer to stay?), and
 guarantee. Assumptions, checks against the truth and the comparison with
 DoWhy are in [docs/counterfactuals.md](docs/counterfactuals.md).
 
+## Scenarios over time
+
+```python
+sim = cf.futures.ScenarioSimulator(time_graph, horizon=12, draws=500).fit(history)  # panel: unit x month
+push = sim.estimate(cf.Scenario("Retention push").at(3, outreach=cf.Ramp(0.4, over=3)))
+push.contrast(sim.estimate()).mean("balance")  # effect per month, same draws in both scenarios
+cf.futures.rolling_origin(sim, history, origins=[18, 21, 24])  # refits on pre-origin rows only
+```
+
+Scenario forecasts from a temporal model fitted to history, or declared with
+equations, parameter priors and levers (`cf.futures.TemporalSCM`, ported from
+PyCausalSim's futures engine). Every scenario runs on the same parameter
+draws and noise, so contrasts are causal and identical scenarios differ by
+exactly zero; extrapolation is flagged; backtests refit on what was known at
+each origin. See [docs/futures.md](docs/futures.md).
+
 All worlds are synthetic. No real customer data, schemas or business details
 are used anywhere in this project.
 

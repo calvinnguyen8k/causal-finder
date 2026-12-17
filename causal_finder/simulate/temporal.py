@@ -7,9 +7,9 @@ steps back. Each unit's noise is drawn once for the whole horizon, so a
 scenario evaluated on the same noise is that unit's counterfactual
 trajectory. Values before step 0 come from ``init``.
 
-This engine is for simulation with exact truth. The scenario and prior
-machinery ported from causalsim (parameter uncertainty, declared
-extrapolation, backtests) arrives with futures in Phase 5.
+This engine is for simulation with exact truth. The scenario engine with
+parameter uncertainty, declared extrapolation and backtests is
+:mod:`causal_finder.futures`.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 
 from ..core.graph import TimeGraph
-from ..core.query import Scenario
+from ..core.query import Ramp, Scenario
 from ..core.random import RandomState, check_random_state
 from ..core.variables import VariableSpec
 from .mechanisms import Mechanism, parse_parent
@@ -78,7 +78,8 @@ class TemporalSCM:
         """Trajectories ``{node: array (n_steps, n)}`` under a scenario's interventions.
 
         A scenario sets ``variable = value`` at a step and every later step until
-        another value is given (``None`` releases it).
+        another value is given (``None`` releases it). A :class:`~causal_finder.core.query.Ramp`
+        moves each unit from its value at the step before to the target.
         """
         plan = scenario.plan if isinstance(scenario, Scenario) else (scenario or {})
         n, T = noise["n"], noise["n_steps"]
@@ -93,11 +94,18 @@ class TemporalSCM:
                     raise KeyError(f"{k} is not a variable of the model")
                 if v is None:
                     active.pop(k, None)
+                elif isinstance(v, Ramp):
+                    base = values[k][t - 1].copy() if t > 0 else noise["init"].get(k, np.zeros(n))
+                    active[k] = (v, t, base)
                 else:
                     active[k] = v
             for node in self._order:
                 if node in active:
-                    values[node][t] = np.broadcast_to(np.asarray(active[node], dtype=float), (n,))
+                    v = active[node]
+                    if isinstance(v, tuple):
+                        ramp, t0, base = v
+                        v = ramp.value(base, t - t0)
+                    values[node][t] = np.broadcast_to(np.asarray(v, dtype=float), (n,))
                     continue
                 m = self.mechanisms[node]
                 pa = {}

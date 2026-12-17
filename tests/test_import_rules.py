@@ -14,6 +14,7 @@ ALLOWED = {
     "validate": {"core", "validate"},
     "experiments": {"core", "estimation", "validate", "experiments"},
     "counterfactual": {"core", "simulate", "estimation", "validate", "counterfactual"},
+    "futures": {"core", "simulate", "estimation", "validate", "futures"},
 }
 CORE_DEPS = {"numpy", "scipy", "pandas", "sklearn"}
 

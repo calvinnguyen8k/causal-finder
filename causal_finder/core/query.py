@@ -13,6 +13,8 @@ from collections.abc import Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+import numpy as np
+
 Population = Literal["all", "treated", "control"]
 
 
@@ -231,10 +233,16 @@ class NetworkEffects(Query):
 
 @dataclass(frozen=True)
 class Scenario(Query):
-    """A named plan of interventions over time: ``{time: {variable: value}}``.
+    """A named plan of interventions over time: ``{step: {variable: value}}``.
 
-    Futures (Phase 5) extend this with ramps, steps and structural changes;
-    in Phase 1 it drives :class:`~causal_finder.simulate.temporal.TemporalSCM`.
+    A value holds from its step until the variable is given another value
+    (``None`` releases it back to its own mechanism). A value may be a
+    :class:`Ramp`, which moves the variable linearly from where it was at the
+    step before to ``to`` over ``over`` steps, then holds it there.
+
+    >>> s = Scenario("Retention push").at(3, outreach=Ramp(0.4, over=3)).at(12, outreach=None)
+    >>> s.variables()
+    ['outreach']
     """
 
     name: str
@@ -244,9 +252,44 @@ class Scenario(Query):
         return hash((self.name, tuple(sorted(self.plan))))
 
     def at(self, t: int, **values: Any) -> Scenario:
+        if not values:
+            raise ValueError("at() needs at least one variable=value")
         plan = {k: dict(v) for k, v in self.plan.items()}
-        plan.setdefault(t, {}).update(values)
+        plan.setdefault(int(t), {}).update(values)
         return Scenario(self.name, plan)
+
+    def variables(self) -> list:
+        return sorted({k for v in self.plan.values() for k in v}, key=str)
+
+    def without(self, variable: Hashable, name: str | None = None) -> Scenario:
+        """This scenario with one variable's interventions dropped."""
+        plan = {t: {k: v for k, v in vals.items() if k != variable} for t, vals in self.plan.items()}
+        return Scenario(name or f"{self.name} without {variable}", {t: v for t, v in plan.items() if v})
+
+    def __or__(self, other: Scenario) -> Scenario:
+        """Both plans; the right-hand side wins where both set a variable at the same step."""
+        plan = {k: dict(v) for k, v in self.plan.items()}
+        for t, vals in other.plan.items():
+            plan.setdefault(t, {}).update(vals)
+        return Scenario(f"{self.name} + {other.name}", plan)
+
+
+@dataclass(frozen=True)
+class Ramp:
+    """A scenario value that moves linearly to ``to`` over ``over`` steps, then holds."""
+
+    to: float
+    over: int = 1
+
+    def __post_init__(self) -> None:
+        if int(self.over) < 1:
+            raise ValueError("a ramp lasts at least one step")
+        object.__setattr__(self, "over", int(self.over))
+
+    def value(self, base: Any, k: int) -> Any:
+        """The value ``k`` steps after the ramp starts (``k = 0`` is its first step), from ``base``."""
+        frac = min(1.0, (k + 1) / self.over)
+        return np.asarray(base, dtype=float) + (self.to - np.asarray(base, dtype=float)) * frac
 
 
 @dataclass(frozen=True)

@@ -8,7 +8,7 @@
 True
 """
 
-from . import counterfactual, discovery, estimation, evaluate, experiments, simulate, validate
+from . import counterfactual, discovery, estimation, evaluate, experiments, futures, simulate, validate
 from ._version import __version__
 from .core import *  # noqa: F403
 from .core import __all__ as _core_all
@@ -22,5 +22,6 @@ __all__ = [
     "evaluate",
     "experiments",
     "counterfactual",
+    "futures",
     *_core_all,
 ]
