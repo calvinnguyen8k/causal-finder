@@ -176,3 +176,28 @@ def test_dr_learner_pointwise_interval_coverage():
     rates = np.mean(covered, axis=0)
     lo, hi = binomial_band(400)
     assert ((lo <= rates) & (rates <= hi)).all(), rates
+
+
+def test_sensitivity_bound_confidence_limits_cover_the_population_bounds():
+    """One-sided limits of the general bounds (Chernozhukov et al., 2022) at a fixed confounding strength.
+
+    The population bounds are the true ATE (2) plus and minus the half-width from one sample of
+    400,000 rows (that half-width varies by about 0.001 between seeds; the estimate itself by about
+    0.005, which is why the known ATE is used). Each of 400 replicates of 5,000 rows should put its
+    lower limit below the lower bound, and its upper limit above the upper bound, at about 95%.
+    """
+    kw = {"cf_y": 0.1, "cf_d": 0.1}
+    big = AIPW(outcome_model="linear", random_state=0).fit(confounded_binary(400_000, 1).data)
+    row = big.sensitivity(**kw).scenarios.iloc[0]
+    half = (row.estimate_upper - row.estimate_lower) / 2
+    pop_lower, pop_upper = 2.0 - half, 2.0 + half
+    reps = 400
+    lo_hit = hi_hit = 0
+    for r in range(reps):
+        ds = confounded_binary(5_000, 80_000 + r)
+        row = AIPW(outcome_model="linear", random_state=r).fit(ds.data).sensitivity(**kw).scenarios.iloc[0]
+        lo_hit += row.ci_lower <= pop_lower
+        hi_hit += row.ci_upper >= pop_upper
+    band = binomial_band(reps)
+    assert band[0] <= lo_hit / reps <= band[1], lo_hit / reps
+    assert band[0] <= hi_hit / reps <= band[1], hi_hit / reps

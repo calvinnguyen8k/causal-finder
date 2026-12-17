@@ -10,8 +10,8 @@ validation built into every result. The architecture is in
 
 **Status:** pre-alpha. Phase 1 (core types and simulation with known truth),
 Phase 2 (causal discovery), and from Phase 3 the average-effect estimators,
-the CATE learners and the uplift metrics are in place; sensitivity analysis,
-refuters, instrumental variables, campaign experiments and survival come next
+the CATE learners, the uplift metrics, sensitivity analysis and refuters are
+in place; instrumental variables, campaign experiments and survival come next
 (see the roadmap in the design doc).
 
 ## Install (development)
@@ -113,6 +113,21 @@ a linear final stage, Qini/AUUC/uplift-at-k, PEHE and policy value against the
 truth, and a calibration check (best linear predictor and sorted group effects).
 Details, failure modes and the comparisons with CausalML and EconML are in
 [docs/uplift.md](docs/uplift.md).
+
+## Sensitivity and refutation
+
+```python
+ds = cf.simulate.worlds.churn(n=20_000, random_state=0)
+est = AIPW(random_state=0).fit(ds.data, graph=ds.graph)
+s = est.sensitivity(cf.ATE("offer", "churned_6m", ("fee_waiver", "none")), benchmarks=["engagement"], data=ds.data)
+s.summary()  # robustness value: how strong a hidden confounder must be to explain the effect away
+cf.validate.refute(AIPW(random_state=0), ds.data, graph=ds.graph)  # placebo, random common cause, subsets
+```
+
+Omitted-variable bounds for AIPW and DML with any models (Chernozhukov et al.,
+2022), Cinelli–Hazlett sensitivity for linear regression, E-values, and four
+refuters. Each is checked against known truth and against DoubleML,
+PySensemakr or DoWhy; see [docs/sensitivity.md](docs/sensitivity.md).
 
 All worlds are synthetic. No real customer data, schemas or business details
 are used anywhere in this project.
