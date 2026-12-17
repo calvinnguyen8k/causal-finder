@@ -17,7 +17,18 @@ import pandas as pd
 
 from ..core.data import CausalData
 from ..core.graph import ADMG, DAG, PDAG
-from ..core.query import ATE, CATE, ITE, Counterfactual, NetworkEffects, Query, Structure, SurvivalEffect, Uplift
+from ..core.query import (
+    ATE,
+    CATE,
+    ITE,
+    Counterfactual,
+    NetworkEffects,
+    ProbabilityOfCausation,
+    Query,
+    Structure,
+    SurvivalEffect,
+    Uplift,
+)
 from ..core.random import RandomState, check_random_state
 from ..core.variables import VariableSpec, VarKind
 from .scm import SCM, Noise, Values
@@ -111,6 +122,8 @@ class Truth:
             return self.survival_effect(query)
         if isinstance(query, NetworkEffects):
             return self.network_effects(query)
+        if isinstance(query, ProbabilityOfCausation):
+            return self.probability_of_causation(query)
         raise TypeError(f"no truth for {type(query).__name__}")
 
     def ate(self, query: ATE, n_mc: int = 200_000) -> float:
@@ -201,6 +214,42 @@ class Truth:
                 raise KeyError("some units are not in this dataset")
             rows, index = rows[pos], index[pos]
         return pd.DataFrame({o: self.scm.decode(o, world[o][rows]) for o in query.outcomes}, index=index)
+
+    def probability_of_causation(self, query: ProbabilityOfCausation, n_mc: int = 200_000) -> float:
+        """PNS, PN or PS from both potential outcomes of each unit.
+
+        ``scope="sample"``: over these units. ``scope="superpopulation"``: over a
+        fresh draw of ``n_mc`` units.
+        """
+        t, y, (a, b) = query.treatment, query.outcome, query.contrast
+        v = query.outcome_value
+        if query.scope == "superpopulation":
+            if getattr(self.scm, "fixed_population", False):
+                raise ValueError("a network world is a fixed population; use scope='sample'")
+            rng = np.random.default_rng([self._seed, 3])
+            noise = self.scm.sample_noise(n_mc, rng)
+            factual = self.scm.evaluate(noise, rng)
+            y_a = self.scm.do({t: a}).evaluate(noise, rng)[y]
+            y_b = self.scm.do({t: b}).evaluate(noise, rng)[y]
+            tf, y_f = factual[t], factual[y]
+        else:
+            y_a = self._world({t: a})[y][self._rows]
+            y_b = self._world({t: b})[y][self._rows]
+            tf, y_f = self._factual[t][self._rows], self._factual[y][self._rows]
+        ya = np.asarray(self.scm.decode(y, y_a)) == v
+        yb = np.asarray(self.scm.decode(y, y_b)) == v
+        if query.measure == "pns":
+            return float(np.mean(ya & ~yb))
+        yf = np.asarray(self.scm.decode(y, y_f)) == v
+        if query.measure == "pn":
+            group = (tf == self._arm_codes(t, a)) & yf
+            if not group.any():
+                raise ValueError("no units were treated and had the outcome")
+            return float(np.mean(~yb[group]))
+        group = (tf == self._arm_codes(t, b)) & ~yf
+        if not group.any():
+            raise ValueError("no units had the reference arm and no outcome")
+        return float(np.mean(ya[group]))
 
     def survival_effect(self, query: SurvivalEffect) -> float:
         spec = self._specs.get(query.outcome)
