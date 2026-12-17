@@ -204,6 +204,24 @@ draws and noise, so contrasts are causal and identical scenarios differ by
 exactly zero; extrapolation is flagged; backtests refit on what was known at
 each origin. See [docs/futures.md](docs/futures.md).
 
+## Next best offer under a budget
+
+```python
+q = cf.Policy("offer", "margin", cost={"credit_card": 15, "personal_loan": 25, "savings_plus": 5},
+              budget_per_unit=6.0, max_share={"personal_loan": 0.10})
+res = cf.futures.DRPolicyLearner().fit(train).estimate(q)  # who gets which offer, within budget
+ev = cf.futures.evaluate_policies(test, {"learned": res})  # doubly robust value on held-out rows
+ev.difference("learned", "observed")                      # against what was actually done
+```
+
+Policies give each customer one offer (or none) to maximise the mean
+outcome within an average budget and per-offer limits, either from any CATE
+learner with exact constrained assignment or as a short, readable policy
+tree. Their values are estimated on held-out rows only, with intervals. In
+the next-best-offer world the regret against the true optimum and the
+coverage of the value intervals are measured; see
+[docs/policy.md](docs/policy.md).
+
 All worlds are synthetic. No real customer data, schemas or business details
 are used anywhere in this project.
 

@@ -293,6 +293,67 @@ class Ramp:
 
 
 @dataclass(frozen=True)
+class Policy(Query):
+    """The best rule for giving each unit one arm, and its value.
+
+    The objective is the mean ``outcome`` (use a net outcome such as margin
+    to trade value against cost). Constraints are per unit, so a rule learned
+    on one population carries to another of any size:
+
+    - ``cost``: cost of giving one unit each arm (arms left out cost 0);
+    - ``budget_per_unit``: the most the policy may spend per unit on average;
+    - ``max_share``: for some arms, the largest share of units that may get it
+      (for example a capacity of 5,000 offers in a list of 100,000 is 0.05).
+
+    ``arms`` limits the arms the policy may use (``None`` means all arms seen
+    in fitting); ``control`` is the arm effects are measured against and is
+    always allowed, so the constraints can always be met.
+
+    >>> q = Policy("offer", "margin", cost={"loan": 25.0}, budget_per_unit=5.0, max_share={"loan": 0.1})
+    >>> q.constrained
+    True
+    """
+
+    treatment: Hashable
+    outcome: Hashable
+    arms: tuple[Any, ...] | None = None
+    control: Any = None
+    cost: Mapping[Any, float] | None = None
+    budget_per_unit: float | None = None
+    max_share: Mapping[Any, float] | None = None
+
+    def __post_init__(self) -> None:
+        if self.arms is not None:
+            object.__setattr__(self, "arms", tuple(self.arms))
+            if not self.arms:
+                raise ValueError("arms= lists at least one arm (or is None for all arms)")
+        cost = dict(self.cost or {})
+        for arm, c in cost.items():
+            if not np.isfinite(c) or c < 0:
+                raise ValueError(f"cost of arm {arm!r} must be a finite non-negative number")
+        object.__setattr__(self, "cost", cost)
+        share = dict(self.max_share or {})
+        for arm, q in share.items():
+            if not 0.0 <= q <= 1.0:
+                raise ValueError(f"max_share of arm {arm!r} is a share between 0 and 1")
+        object.__setattr__(self, "max_share", share)
+        if self.budget_per_unit is not None:
+            if not np.isfinite(self.budget_per_unit) or self.budget_per_unit < 0:
+                raise ValueError("budget_per_unit must be a finite non-negative number")
+            if not cost:
+                raise ValueError("a budget needs cost= for the arms that spend it")
+        if self.control is not None and self.control in share:
+            raise ValueError("the control arm is always allowed; it cannot have a max_share")
+
+    def __hash__(self) -> int:  # dict fields
+        return hash((self.treatment, self.outcome, self.arms, self.control, self.budget_per_unit))
+
+    @property
+    def constrained(self) -> bool:
+        return self.budget_per_unit is not None or bool(self.max_share)
+
+
+@dataclass(frozen=True)
 class CampaignEffects(Query):
     """The effects a factorial campaign test answers (docs/design.md, Section 10).
 

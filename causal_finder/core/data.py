@@ -182,6 +182,20 @@ class CausalData:
         out._validate()
         return out
 
+    def with_roles(self, **roles: Any) -> CausalData:
+        """A copy with some roles changed, for example ``data.with_roles(outcome="margin")``.
+
+        Roles are ``treatment``, ``outcome``, ``covariates``, ``unit`` and ``time``.
+        """
+        bad = set(roles) - {"treatment", "outcome", "covariates", "unit", "time"}
+        if bad:
+            raise TypeError(f"unknown roles {sorted(bad)}")
+        out = self._with_frame(self._frame, self.network)
+        for role, value in roles.items():
+            setattr(out, role, tuple(value) if role == "covariates" else value)
+        out._validate()
+        return out
+
     def subset(self, rows: Any) -> CausalData:
         """Rows by label, by boolean mask or by position array."""
         if isinstance(rows, pd.Series | np.ndarray) and np.asarray(rows).dtype == bool:

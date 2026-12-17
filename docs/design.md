@@ -274,7 +274,7 @@ A query says what is being asked, independent of how it is answered.
 | `Counterfactual(do, outcome, units, evidence)` | what would these units' outcome have been |
 | `ProbabilityOfCausation(t, y, contrast, measure)` | probability of necessity and sufficiency (PNS), of necessity (PN) or of sufficiency (PS) for a binary outcome (added in Phase 4) |
 | `Scenario(name, interventions over time)` | trajectory under a plan; contrasts between scenarios |
-| `Policy(arms, budget, capacity)` | the best assignment rule and its value |
+| `Policy(arms, budget, capacity)` | the best assignment rule and its value (as built: `Policy(t, y, arms, cost, budget_per_unit, max_share)`, per-unit constraints) |
 | `NetworkEffects(t, y, exposure, saturation)` | direct, spillover, total, overall effects |
 | `CampaignEffects(design)` | campaign effect per selection arm, model effect (interaction), ITT and CACE (Section 10) |
 
@@ -464,6 +464,16 @@ pol = cf.futures.DRPolicyLearner(cate_estimator=cf.estimation.DRLearner())
 res = pol.fit(train).estimate(cf.Policy(arms=offers, budget=100_000, cost=offer_cost, capacity={"rate_bump": 5_000}))
 cf.evaluate.policy_value(res, test)  # doubly robust off-policy value, held-out
 ```
+
+As built in Phase 5 (part 2): constraints are per unit so a rule carries
+across populations: `cf.Policy("offer", "margin", cost=..., budget_per_unit=6.0,
+max_share={"personal_loan": 0.1})`. `cf.futures.DRPolicyLearner(cate_estimator)`
+solves the constraints exactly on the fitting rows (linear programme) and
+keeps the dual prices as a rule; `cf.futures.PolicyTree` is an exhaustive
+depth-1/2 tree on doubly robust scores (budget only). The off-policy value is
+`cf.futures.evaluate_policies(test, {...})` (it needs cross-fitted nuisance
+models, which `evaluate` may not import); `cf.evaluate.policy_value` stays the
+true value from potential outcomes. See docs/policy.md.
 
 ### 4.7 Agents and networks
 
