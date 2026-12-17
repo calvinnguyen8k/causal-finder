@@ -4,10 +4,10 @@
 
 | | |
 |---|---|
-| Status | Proposal, for review. No code is written until this is approved. |
+| Status | Accepted 2026-12-17. Decisions are recorded in [Section 12](#12-open-questions). |
 | Package | `pip install causal-finder`, `import causal_finder as cf` (the name is free on PyPI as of 2026-12-17) |
 | Python | 3.11 and later (3.10 reached end of life in October 2026) |
-| Licence | Proposed: Apache-2.0 (see [Open questions](#12-open-questions)) |
+| Licence | Apache-2.0 |
 
 ## Contents
 
@@ -60,7 +60,9 @@ The design rests on four decisions:
 The main applications are next-best-action / next-best-offer (NBA/NBO) and
 churn in banking. They shape three requirements that are in scope from the
 first estimation release: **multi-valued treatments** (several offers, plus "no
-offer"), **binary outcomes** (churned or not), and **policy choice under
+offer"), **churn as both a yes/no outcome and a time to churn** (with
+customers still active at the end of the window treated as censored), and
+**policy choice under
 budget and capacity constraints**. A fourth comes from how campaigns are
 run: **randomised holdouts crossed with the selection method** (rule versus
 model), where some holdout customers end up contacted anyway. Section 10 shows
@@ -129,7 +131,12 @@ Query (ATE, CATE, ITE, Counterfactual,  ───┘                            
 ### 3.1 Variables and `CausalData`
 
 `VariableSpec(name, kind, levels=None, observed=True)` where `kind` is one of
-`continuous`, `binary`, `categorical`, `ordinal`, `count`. Types matter: they
+`continuous`, `binary`, `categorical`, `ordinal`, `count`, `time_to_event`.
+A `time_to_event` variable is a pair of columns, a duration and an event
+indicator (0 means censored), declared as
+`VariableSpec("churn", "time_to_event", duration="months_to_churn", event="churned")`.
+The same data can also expose a derived binary outcome ("churned within h
+months") so that both views of churn are available. Types matter: they
 choose conditional independence tests, scores, mechanisms and nuisance models,
 and decide whether a counterfactual is point-identified.
 
@@ -247,7 +254,9 @@ Generators in `cf.simulate.generators`: random DAGs (Erdős–Rényi, scale-free
 layered/tiered), random SCMs with chosen type mix, noise families, effect sizes,
 non-linearity, confounding strength, overlap level, and number of hidden
 variables. Banking worlds in `cf.simulate.worlds` (NBA/NBO with several offers,
-churn with heterogeneous response) are fully synthetic and documented.
+churn with heterogeneous response, generated as event times with censoring so
+that both the yes/no and the time-to-churn views have exact truth) are fully
+synthetic and documented.
 
 ### 3.5 Queries (estimands)
 
@@ -259,6 +268,7 @@ A query says what is being asked, independent of how it is answered.
 | `ATE(t, y, contrast=(a, b))` | `E[Y(a) - Y(b)]`; `ATT`, `ATC` variants |
 | `CATE(t, y, contrast, by=X)` | `E[Y(a) - Y(b) \| X]` |
 | `ITE(t, y, contrast)` | per-unit effect with a predictive interval |
+| `SurvivalEffect(t, y, contrast, horizon, measure)` | for time-to-event outcomes: difference in survival probability at `horizon`, or in restricted mean survival time up to `horizon`; `by=X` gives the conditional version |
 | `Uplift(t, y, arms)` | CATE for every arm against control, for ranking and targeting |
 | `Counterfactual(do, outcome, units, evidence)` | what would these units' outcome have been |
 | `Scenario(name, interventions over time)` | trajectory under a plan; contrasts between scenarios |
@@ -497,6 +507,7 @@ causal_finder/
     ate.py               # DifferenceInMeans, RegressionAdjustment, IPW, AIPW
     dml.py               # DML (PLR, IRM)
     iv.py                # Wald, two-stage least squares, Anderson-Rubin intervals
+    survival.py          # Kaplan-Meier, discrete-time hazards, IPCW and augmented survival effects (Phase 3b)
     cate.py              # S, T, X, R, DR learners
     nuisance.py          # default model choice per variable kind
   counterfactual/
@@ -1011,6 +1022,9 @@ Done when:
 - Latent projection to an ADMG is correct on hand-built cases.
 - `identify` finds a valid backdoor set or raises `NotIdentified` on a suite of
   textbook graphs (including M-bias and frontdoor cases).
+- The churn world gives exact truth for both the yes/no outcome at a horizon
+  and the time to churn (survival curves and restricted mean survival time
+  under each arm), with censoring.
 - The NBA/NBO and churn worlds generate data with full truth and are
   documented.
 
@@ -1047,6 +1061,29 @@ Done when:
 - Uplift metrics refuse training rows; multi-arm uplift works on the NBO world.
 - All eight campaign known-truth tests in Section 10.7 pass, including the
   failure-mode ones, and 2SLS agrees with the reference implementations.
+
+### Phase 3b: time-to-event outcomes (churn as time to churn)
+
+Kaplan–Meier and discrete-time hazard estimation with censoring;
+`SurvivalEffect` estimands (survival probability difference at a horizon,
+restricted mean survival time difference); inverse probability of censoring
+weighting and doubly robust (augmented) estimators with cross-fitting, where
+the censoring model is a nuisance model like any other; conditional effects
+through pseudo-observations or discrete-time learners; uplift ranking on
+restricted mean survival time. Implemented with the core dependencies
+(discrete-time hazards fitted with scikit-learn classifiers on person-period
+data); lifelines (MIT) is a reference library only. scikit-survival is
+GPL-3.0, so it is not used as a source.
+
+Done when:
+- On the churn world, survival-probability and restricted-mean differences
+  reach nominal coverage under independent censoring and under
+  covariate-dependent censoring (the latter only with the censoring model).
+- Ignoring censoring (treating censored customers as non-churners) shows the
+  bias the simulator predicts, as a documented failure-mode test.
+- Kaplan–Meier curves match lifelines exactly on identical data.
+- The yes/no and time-to-churn answers agree where they should (survival at
+  horizon h versus "churned within h" without censoring before h).
 
 ### Phase 4: counterfactuals
 
@@ -1109,29 +1146,30 @@ Done when:
 
 ## 12. Open questions
 
-These change the design, so they are for Calvin to decide. The proposal's
-default is given for each.
+### Decided (2026-12-17)
 
-1. **Licence.** Apache-2.0 is proposed: it matches the ported causalsim code
-   and gives users a patent grant. MIT would also work with the ported files
-   kept under Apache-2.0, but mixing licences is harder to explain.
-2. **Churn as time-to-event.** Churn is often better modelled as time to
-   churn with censoring (customers still active at the end of the window).
-   The proposal treats churn as a binary outcome in Phases 1 to 3. Should
-   survival outcomes (restricted mean survival time effects, survival CATE)
-   be added, and in which phase?
-3. **First public release.** Open-source after Phase 3 (simulation, discovery,
+- **Licence: Apache-2.0.** It matches the ported causalsim code and gives
+  users a patent grant.
+- **Churn: both views.** Churn is supported as a yes/no outcome at a horizon
+  and as time to churn with censoring. Simulation truth for both comes in
+  Phase 1; yes/no estimation in Phase 3; time-to-event estimation in Phase 3b.
+- **The rest of this document is accepted as proposed.** The questions below
+  stay open; until they are answered, the proposal's default applies.
+
+### Still open
+
+1. **First public release.** Open-source after Phase 3 (simulation, discovery,
    estimation and validation working), or wait until Phase 7?
-4. **Latent-variable discovery.** FCI (returns a PAG under hidden
+2. **Latent-variable discovery.** FCI (returns a PAG under hidden
    confounders) is listed as a later addition. Should it be part of Phase 2?
-5. **Fast nuisance models.** Is one of LightGBM or XGBoost acceptable as an
+3. **Fast nuisance models.** Is one of LightGBM or XGBoost acceptable as an
    optional extra for large banking-scale data, and is there a preference?
-6. **Time-series discovery beyond Granger and VARLiNGAM.** PCMCI is common,
+4. **Time-series discovery beyond Granger and VARLiNGAM.** PCMCI is common,
    but its reference implementation (tigramite) is GPL-3.0, so it would be
    implemented from the paper. Include it, and when?
-7. **Version floor.** Python 3.11+ is proposed. Do any target environments
+5. **Version floor.** Python 3.11+ is proposed. Do any target environments
    (for example a Databricks runtime) need an older Python?
-8. **The B1–B4 campaign setup.** The five questions in Section 10.8 (how the
+6. **The B1–B4 campaign setup.** The five questions in Section 10.8 (how the
    arms were formed, whether the first arm is random or a rule, holdout
    randomisation, contact records, and how holdouts came to be contacted)
    decide which estimates in Section 10 are valid for real campaigns.
@@ -1151,6 +1189,7 @@ default is given for each.
 | CATE learners | as above, plus enough data per region of covariates | over-smoothing; spurious heterogeneity; poor calibration | held-out calibration (BLP, GATES), Qini on held-out data |
 | Unit counterfactuals | a correctly specified SCM; for discrete outcomes an assumed noise model or monotonicity | point answers are not identified from data alone for discrete outcomes | bounds width, mechanism fit on held-out data |
 | Scenarios | the temporal SCM is correct; interventions inside or declared outside support | silent extrapolation; parameter uncertainty ignored | out-of-support flags, backtest calibration |
+| Survival effects | as backdoor estimators, plus non-informative censoring given covariates (or a correct censoring model) | informative censoring; treating censored customers as non-churners; horizon beyond follow-up | censoring rates by arm, censoring-weight range, events in each arm before the horizon |
 | Policy learning | as CATE, plus correct cost and constraint model | overfitting the value; optimising on noise | held-out doubly robust value with interval, regret in simulation |
 | Network estimators | the exposure mapping is correct; known design probabilities; partial interference or bounded dependence | wrong exposure mapping mixes direct and spillover effects; dense networks give few comparable units | exposure probabilities per unit, sensitivity to the exposure mapping |
 | Campaign ITT | randomised assignment within each selection arm; same measurement across groups | broken randomisation (sample ratio mismatch); for the model effect, arms not drawn from comparable bases | holdout balance, sample ratio test, arm overlap |
@@ -1160,6 +1199,7 @@ default is given for each.
 
 ## 14. References
 
+- Andersen, P. K. and Pohar Perme, M. (2010). Pseudo-observations in survival analysis. *Statistical Methods in Medical Research*.
 - Anderson, T. W. and Rubin, H. (1949). Estimation of the parameters of a single equation in a complete system of stochastic equations. *Annals of Mathematical Statistics*.
 - Angrist, J., Imbens, G. and Rubin, D. (1996). Identification of causal effects using instrumental variables. *JASA*.
 - Aronow, P. M. and Samii, C. (2017). Estimating average causal effects under general interference. *Annals of Applied Statistics*.
@@ -1180,6 +1220,8 @@ default is given for each.
 - Nie, X. and Wager, S. (2021). Quasi-oracle estimation of heterogeneous treatment effects. *Biometrika*.
 - Pearl, J. (2009). *Causality*, 2nd edition.
 - Radcliffe, N. (2007). Using control groups to target on predicted lift (Qini).
+- Robins, J. and Finkelstein, D. (2000). Correcting for noncompliance and dependent censoring in an AIDS clinical trial with inverse probability of censoring weighted (IPCW) log-rank tests. *Biometrics*.
+- Royston, P. and Parmar, M. (2013). Restricted mean survival time: an alternative to the hazard ratio for the design and analysis of randomized trials with a time-to-event outcome. *BMC Medical Research Methodology*.
 - Shimizu, S. et al. (2011). DirectLiNGAM. *JMLR*.
 - Spirtes, P., Glymour, C. and Scheines, R. (2000). *Causation, Prediction, and Search*.
 - Tian, J. and Pearl, J. (2000). Probabilities of causation: bounds and identification. *Annals of Mathematics and Artificial Intelligence*.
