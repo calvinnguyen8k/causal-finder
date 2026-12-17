@@ -2,7 +2,7 @@
 # Copyright 2026 The causal-finder authors
 """Simulation with known truth: mechanisms, SCMs, temporal and network worlds."""
 
-from . import generators, worlds
+from . import generators, networks, worlds
 from .dataset import SimulatedDataset, Truth, simulate
 from .generators import linear_gaussian_scm, random_dag, random_scm
 from .mechanisms import (
@@ -34,6 +34,7 @@ __all__ = [
     "TemporalDataset",
     "NetworkSCM",
     "NeighbourMean",
+    "networks",
     "SimulatedDataset",
     "Truth",
     "simulate",
