@@ -36,7 +36,9 @@ def score(result: Result, truth) -> dict[str, Any]:
     true_value = truth.answer(result.query)
     if isinstance(result, GraphResult) or isinstance(result.estimate, Graph):
         target = true_value
-        if result.estimate.kind == "pdag" and target.kind == "dag":
+        represents = getattr(result, "represents", "graph")
+        wants_class = represents == "cpdag" or (represents == "graph" and result.estimate.kind == "pdag")
+        if wants_class and target.kind == "dag":
             target = target.to_cpdag()
         return graph_metrics(result.estimate, target)
     ci = result.ci() if result.uncertainty is not None else None

@@ -4,6 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = sorted((ROOT / "causal_finder").rglob("*.py"))
+DERIVED_CANDIDATES = SOURCES + sorted((ROOT / "tests").glob("*.py")) + sorted((ROOT / "benchmarks").glob("*.py"))
 
 
 def test_every_source_file_has_an_apache_header():
@@ -18,7 +19,7 @@ def test_every_source_file_has_an_apache_header():
 
 def test_ported_files_keep_their_attribution_and_are_listed_in_notice():
     notice = (ROOT / "NOTICE").read_text(encoding="utf-8")
-    for p in SOURCES:
+    for p in DERIVED_CANDIDATES:
         head = p.read_text(encoding="utf-8")[:1500]
         for origin in ("PyCausalSim", "pgmpy"):
             if f"Derived from {origin}" in head:

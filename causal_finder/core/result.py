@@ -265,9 +265,27 @@ class Result:
 
 @dataclass(frozen=True)
 class GraphResult(Result):
-    """A learned graph, with optional bootstrap edge frequencies."""
+    """A learned graph, with optional bootstrap edge frequencies.
+
+    ``represents`` says what the graph stands for, which decides what it is
+    scored against: ``"cpdag"`` (a Markov equivalence class, from PC or GES),
+    ``"dag"`` (one DAG, from LiNGAM or NOTEARS), ``"time"`` (a
+    :class:`TimeGraph`) or ``"graph"`` (anything else, such as an ensemble
+    vote that may not be a valid class).
+    """
 
     edge_confidence: dict | None = None
+    represents: str = "graph"
+
+    def to_dict(self) -> dict:
+        out = super().to_dict()
+        out["represents"] = self.represents
+        out["edge_confidence"] = (
+            None
+            if self.edge_confidence is None
+            else [[_jsonable(u), t, _jsonable(v), float(f)] for (u, t, v), f in self.edge_confidence.items()]
+        )
+        return out
 
 
 @dataclass(frozen=True)

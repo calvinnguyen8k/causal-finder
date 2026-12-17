@@ -50,4 +50,9 @@ jobs:
       - run: pip install -e ".[dev]"
       # pgmpy's generalised adjustment criterion is on its main branch, not yet in a release
       - run: pip install "pgmpy @ git+https://github.com/pgmpy/pgmpy"
+      # discovery references: causal-learn (PC, GES), lingam (LiNGAM family), statsmodels (Granger).
+      # lingam pins scipy<=1.13.1, which has no wheel for this Python, so it is installed without its
+      # pins and with only the packages it imports.
+      - run: pip install causal-learn statsmodels semopy psy pygam
+      - run: pip install --no-deps lingam
       - run: pytest -n auto -m "slow or reference"

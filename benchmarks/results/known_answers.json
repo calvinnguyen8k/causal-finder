@@ -1,0 +1,234 @@
+{
+ "version": "0.0.1.dev0",
+ "python": "3.13.18",
+ "discovery": {
+  "pc": {
+   "named": {
+    "chain a->b->c": {
+     "exact": true,
+     "missing_edges": 0,
+     "extra_edges": 0,
+     "wrong_arrows": 0,
+     "unsupported_arrows": 0,
+     "self_loops": 0,
+     "graph": [
+      "a -- b",
+      "b -- c"
+     ],
+     "seconds": 0.013
+    },
+    "fork b<-a->c": {
+     "exact": true,
+     "missing_edges": 0,
+     "extra_edges": 0,
+     "wrong_arrows": 0,
+     "unsupported_arrows": 0,
+     "self_loops": 0,
+     "graph": [
+      "a -- b",
+      "a -- c"
+     ],
+     "seconds": 0.004
+    },
+    "collider a->c<-b": {
+     "exact": true,
+     "missing_edges": 0,
+     "extra_edges": 0,
+     "wrong_arrows": 0,
+     "unsupported_arrows": 0,
+     "self_loops": 0,
+     "graph": [
+      "a -> c",
+      "b -> c"
+     ],
+     "seconds": 0.003
+    },
+    "diamond": {
+     "exact": true,
+     "missing_edges": 0,
+     "extra_edges": 0,
+     "wrong_arrows": 0,
+     "unsupported_arrows": 0,
+     "self_loops": 0,
+     "graph": [
+      "a -- b",
+      "a -- c",
+      "b -> d",
+      "c -> d"
+     ],
+     "seconds": 0.005
+    }
+   },
+   "random_5_node": {
+    "cases": 12,
+    "exact": 10,
+    "wrong_arrows": 3,
+    "unsupported_arrows": 0,
+    "missing_edges": 1,
+    "extra_edges": 1
+   }
+  },
+  "ges": {
+   "named": {
+    "chain a->b->c": {
+     "exact": true,
+     "missing_edges": 0,
+     "extra_edges": 0,
+     "wrong_arrows": 0,
+     "unsupported_arrows": 0,
+     "self_loops": 0,
+     "graph": [
+      "a -- b",
+      "b -- c"
+     ],
+     "seconds": 0.006
+    },
+    "fork b<-a->c": {
+     "exact": true,
+     "missing_edges": 0,
+     "extra_edges": 0,
+     "wrong_arrows": 0,
+     "unsupported_arrows": 0,
+     "self_loops": 0,
+     "graph": [
+      "a -- b",
+      "a -- c"
+     ],
+     "seconds": 0.003
+    },
+    "collider a->c<-b": {
+     "exact": true,
+     "missing_edges": 0,
+     "extra_edges": 0,
+     "wrong_arrows": 0,
+     "unsupported_arrows": 0,
+     "self_loops": 0,
+     "graph": [
+      "a -> c",
+      "b -> c"
+     ],
+     "seconds": 0.003
+    },
+    "diamond": {
+     "exact": true,
+     "missing_edges": 0,
+     "extra_edges": 0,
+     "wrong_arrows": 0,
+     "unsupported_arrows": 0,
+     "self_loops": 0,
+     "graph": [
+      "a -- b",
+      "a -- c",
+      "b -> d",
+      "c -> d"
+     ],
+     "seconds": 0.004
+    }
+   },
+   "random_5_node": {
+    "cases": 12,
+    "exact": 11,
+    "wrong_arrows": 0,
+    "unsupported_arrows": 0,
+    "missing_edges": 1,
+    "extra_edges": 1
+   }
+  },
+  "hybrid": {
+   "named": {
+    "chain a->b->c": {
+     "exact": true,
+     "missing_edges": 0,
+     "extra_edges": 0,
+     "wrong_arrows": 0,
+     "unsupported_arrows": 0,
+     "self_loops": 0,
+     "graph": [
+      "a -- b",
+      "b -- c"
+     ],
+     "seconds": 0.005
+    },
+    "fork b<-a->c": {
+     "exact": true,
+     "missing_edges": 0,
+     "extra_edges": 0,
+     "wrong_arrows": 0,
+     "unsupported_arrows": 0,
+     "self_loops": 0,
+     "graph": [
+      "a -- b",
+      "a -- c"
+     ],
+     "seconds": 0.005
+    },
+    "collider a->c<-b": {
+     "exact": true,
+     "missing_edges": 0,
+     "extra_edges": 0,
+     "wrong_arrows": 0,
+     "unsupported_arrows": 0,
+     "self_loops": 0,
+     "graph": [
+      "a -> c",
+      "b -> c"
+     ],
+     "seconds": 0.003
+    },
+    "diamond": {
+     "exact": true,
+     "missing_edges": 0,
+     "extra_edges": 0,
+     "wrong_arrows": 0,
+     "unsupported_arrows": 0,
+     "self_loops": 0,
+     "graph": [
+      "a -- b",
+      "a -- c",
+      "b -> d",
+      "c -> d"
+     ],
+     "seconds": 0.005
+    }
+   },
+   "random_5_node": {
+    "cases": 12,
+    "exact": 11,
+    "wrong_arrows": 0,
+    "unsupported_arrows": 0,
+    "missing_edges": 1,
+    "extra_edges": 0
+   }
+  },
+  "lingam": {
+   "random_5_node_uniform": {
+    "cases": 12,
+    "exact": 12,
+    "wrong_arrows": 0,
+    "missing_edges": 0,
+    "extra_edges": 0,
+    "self_loops": 0
+   }
+  },
+  "lingam_adaptive_lasso": {
+   "random_5_node_uniform": {
+    "cases": 12,
+    "exact": 12,
+    "wrong_arrows": 0,
+    "missing_edges": 0,
+    "extra_edges": 0,
+    "self_loops": 0
+   }
+  },
+  "notears": {
+   "random_5_node_uniform": {
+    "cases": 12,
+    "exact": 11,
+    "wrong_arrows": 1,
+    "missing_edges": 1,
+    "extra_edges": 0,
+    "self_loops": 0
+   }
+  }
+ }
+}
