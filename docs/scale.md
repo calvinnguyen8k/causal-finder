@@ -76,8 +76,8 @@ the same numbers again, in a separate CI job with Java 17.
 
 `cf.tracking` logs results, coverage studies and benchmark runs to MLflow
 and reads them back. Install the extra with
-`pip install "causal-finder[mlflow]"` (the MLflow client; a full `mlflow`
-install works too).
+`pip install "causal-finder[mlflow]"` (the MLflow client, with what it needs
+for a local SQLite store; a full `mlflow` install works too).
 
 ```python
 import mlflow
