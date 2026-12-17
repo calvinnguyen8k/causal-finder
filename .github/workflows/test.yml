@@ -61,8 +61,12 @@ jobs:
       # Python, so it is installed without them, with the packages it imports.
       - run: pip install pathos
       - run: pip install --no-deps causalml forestci xgboost
+      # sensitivity reference: PySensemakr (Cinelli-Hazlett). It lists Jupyter as a dependency but imports
+      # only statsmodels and matplotlib.
+      - run: pip install matplotlib
+      - run: pip install --no-deps PySensemakr
       # fail here, rather than skip the comparisons, if a reference library cannot be imported
-      - run: python -c "import causallearn, lingam, statsmodels, pgmpy, doubleml, econml, dowhy, causalml"
+      - run: python -c "import causallearn, lingam, statsmodels, pgmpy, doubleml, econml, dowhy, causalml, sensemakr"
       - run: pytest -n auto -m "slow or reference"
         env:
           OMP_NUM_THREADS: "1"

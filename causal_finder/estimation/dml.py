@@ -32,12 +32,14 @@ from ..core.query import Query
 from ..core.random import check_random_state
 from ..core.result import Assumption, Check, Result
 from ..validate.overlap import overlap_checks
+from ..validate.sensitivity import ScoreElements
 from ._common import base_assumptions, check_query, default_query, effect_result, interference_check, prepare
 from .ate import AIPW
 from .nuisance import describe, make_model
+from .sensitivity import SensitivityMixin
 
 
-class DML(Estimator):
+class DML(SensitivityMixin, Estimator):
     """Double machine learning with cross-fitting.
 
     Parameters
@@ -162,17 +164,7 @@ class DML(Estimator):
             )
         prep = self.prep_
         query = check_query(query, prep, populations=("all",))
-        if prep.discrete:
-            a, b = prep.arm_code(query.arm), prep.arm_code(query.reference)
-            # pairs are stored as (lower code, higher code) with D = 1 for the higher code
-            key, sign = ((b, a), 1.0) if a > b else ((a, b), -1.0)
-            scale = 1.0
-        else:
-            key, sign = "continuous", 1.0
-            try:
-                scale = float(query.arm) - float(query.reference)
-            except (TypeError, ValueError) as err:
-                raise ValueError("for a continuous treatment the contrast must be two numbers") from err
+        key, scale = self._contrast_key(query)
         thetas, ses = [], []
         for rep in self.reps_:
             r = rep[key]
@@ -180,7 +172,7 @@ class DML(Estimator):
             thetas.append(th)
             ses.append(float(np.sqrt(np.mean(psi**2) / J**2 / len(psi))))
         th, se = _median_aggregate(thetas, ses)
-        est = sign * scale * th
+        est = scale * th
         se = abs(scale) * se
         r0 = self.reps_[0][key]
         checks: list[Check | None] = list(prep.checks)
@@ -238,6 +230,39 @@ class DML(Estimator):
             ),
         ]
         return effect_result(query, est, se, "influence-function", checks, assumptions, self._provenance())
+
+    def _contrast_key(self, query: Query):
+        prep = self.prep_
+        if prep.discrete:
+            a, b = prep.arm_code(query.arm), prep.arm_code(query.reference)
+            # pairs are stored as (lower code, higher code) with D = 1 for the higher code
+            return ((b, a), 1.0) if a > b else ((a, b), -1.0)
+        try:
+            return "continuous", float(query.arm) - float(query.reference)
+        except (TypeError, ValueError) as err:
+            raise ValueError("for a continuous treatment the contrast must be two numbers") from err
+
+    def _score_elements(self, query: Query):
+        """Score elements for the general omitted-variable bounds (Chernozhukov et al., 2022)."""
+        if self.model == "irm":
+            return self.irm_._score_elements(query)
+        query = check_query(query, self.prep_, populations=("all",))
+        key, scale = self._contrast_key(query)
+        elements = []
+        for rep in self.reps_:
+            r = rep[key]
+            theta, psi, J = plr_score(r["y_res"], r["d_res"])
+            nu2 = 1 / J
+            elements.append(
+                ScoreElements(
+                    theta,
+                    psi / J,
+                    (r["y_res"] - theta * r["d_res"]) ** 2,
+                    np.full(len(psi), nu2),
+                    psi_nu2=nu2 - r["d_res"] ** 2 * nu2**2,
+                )
+            )
+        return elements, float(np.var(self.reps_[0][key]["y"])), scale, query
 
 
 def plr_score(y_res: np.ndarray, d_res: np.ndarray) -> tuple[float, np.ndarray, float]:

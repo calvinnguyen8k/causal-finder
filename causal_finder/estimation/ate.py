@@ -34,6 +34,7 @@ from ..core.random import check_random_state
 from ..core.result import Assumption, Check, Result
 from ..validate.balance import balance_check, standardized_mean_differences
 from ..validate.overlap import overlap_checks
+from ..validate.sensitivity import ScoreElements
 from ._common import (
     Prepared,
     base_assumptions,
@@ -45,6 +46,7 @@ from ._common import (
     prepare,
 )
 from .nuisance import describe, make_model
+from .sensitivity import SensitivityMixin
 
 
 # --------------------------------------------------------------------------- difference in means
@@ -472,7 +474,7 @@ def _overlap_status(checks) -> str:
 
 
 # --------------------------------------------------------------------------- AIPW
-class AIPW(_CrossFitted):
+class AIPW(SensitivityMixin, _CrossFitted):
     """Augmented inverse propensity weighting: the doubly robust estimator.
 
     Combines per-arm outcome models ``mu_k(X)`` and a propensity model
@@ -557,6 +559,28 @@ class AIPW(_CrossFitted):
             ),
         ]
         return effect_result(query, est, se, "influence-function", checks, assumptions, self._provenance())
+
+    def _score_elements(self, query: Query):
+        """Score elements for the general omitted-variable bounds (Chernozhukov et al., 2022)."""
+        prep = self.prep_
+        query = check_query(query, prep)
+        a, b = prep.arm_code(query.arm), prep.arm_code(query.reference)
+        A, B = (prep.t == a).astype(float), (prep.t == b).astype(float)
+        elements = []
+        for rep in self.reps_:
+            ea, eb, _ = self._clipped(rep["e"], a, b)
+            mu = rep["mu"]
+            theta, psi = aipw_score(prep.y, prep.t == a, prep.t == b, mu[:, a], mu[:, b], ea, eb, query.population)
+            sigma2_i = (prep.y - mu[np.arange(len(prep.y)), prep.t]) ** 2
+            rr = A / ea - B / eb  # Riesz representer of the ATE
+            m_alpha = 1 / ea + 1 / eb
+            if query.population != "all":
+                arm_ind, e_arm = (A, ea) if query.population == "treated" else (B, eb)
+                p = arm_ind.mean()
+                w, w_bar = arm_ind / p, e_arm / p
+                m_alpha, rr = w * w_bar * m_alpha, w_bar * rr
+            elements.append(ScoreElements(theta, psi, sigma2_i, 2 * m_alpha - rr**2))
+        return elements, float(np.var(prep.y)), 1.0, query
 
 
 def aipw_score(

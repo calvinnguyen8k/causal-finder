@@ -154,6 +154,34 @@ class CausalData:
         new.network = network
         return new
 
+    def with_columns(
+        self,
+        columns: Mapping[Hashable, Any],
+        covariates: Iterable[Hashable] | None = None,
+    ) -> CausalData:
+        """A copy with columns replaced or added (and, optionally, new covariate roles).
+
+        A replaced column keeps its declared type, so its values must fit it;
+        a new column's type is inferred. Used by refuters (permuted treatment,
+        placebo outcome, random common cause).
+        """
+        frame = self._frame.copy()
+        new_specs = dict(self.specs)
+        for name, values in columns.items():
+            vals = np.asarray(values)
+            if len(vals) != len(frame):
+                raise ValueError(f"column {name!r} has {len(vals)} values for {len(frame)} rows")
+            frame[name] = vals
+            if name not in new_specs:
+                kind = infer_kind(frame[name])
+                new_specs[name] = VariableSpec(name, kind, levels=_levels_of(frame, name, kind))
+        out = self._with_frame(frame, self.network)
+        out.specs = new_specs
+        if covariates is not None:
+            out.covariates = tuple(covariates)
+        out._validate()
+        return out
+
     def subset(self, rows: Any) -> CausalData:
         """Rows by label, by boolean mask or by position array."""
         if isinstance(rows, pd.Series | np.ndarray) and np.asarray(rows).dtype == bool:

@@ -615,7 +615,7 @@ is worth porting.
 | `Scenario`, `ramp`, `step` | `futures/scenario.py` | readable scenario definitions | becomes the `Scenario` query |
 | Rolling backtest with exact binomial calibration | `futures/backtest.py` | audited (MAPE with zeros, calibration with small n) | enforce no data after origin |
 | Overlap check (`check_overlap`, effective sample size) | `_overlap.py` | small, correct, matches principle 2 | returns a `Check` (Phase 3: written fresh in `validate/overlap.py` rather than ported, because it also needs the ATT/ATC populations and several arms; the 10% effective-sample-size threshold was raised to 25% after checking it against worlds with known overlap) |
-| Cinelli–Hazlett robustness value and bounds | `validation/` | replaced a validator that never used the data | generalised beyond linear outcome models where possible |
+| Cinelli–Hazlett robustness value and bounds | `validation/` | replaced a validator that never used the data | generalised beyond linear outcome models where possible (Phase 3: written fresh in `validate/sensitivity.py` rather than ported, because causalsim's version is tied to its simulator class; the formulas are the published ones. The generalisation is the Riesz-representer bound of Chernozhukov et al. (2022), exposed as `AIPW.sensitivity` and `DML.sensitivity`) |
 | Qini against random targeting, `auuc_random` | `uplift/` | fixed in the audit | moved to `evaluate/uplift_metrics.py`, multi-arm |
 | SHD with standard definition, `evaluate_graph` | `utils/` | fixed in the audit | extended with orientation precision/recall |
 | Known-answer benchmark and audit regression tests | `benchmarks/`, `tests/test_audit_regressions.py`, `tests/test_*known_truth*.py` | they encode the bugs already found | rewritten against the new API; every audit bug keeps a test |
@@ -715,7 +715,10 @@ SHD bounds.
 | `IPW`, `RegressionAdjustment` | DoWhy, statsmodels | identical estimates (DoWhy propensity weighting; OLS with treatment interactions, Lin 2013) |
 | `S/T/X/R/DR` learners | CausalML, EconML | CATE predictions correlated above a stated threshold, ATE within one standard error (Phase 3: S and T identical to CausalML with linear models; X and R correlated above 0.999; DR above 0.99 with CausalML given the same propensities and with EconML's `DRLearner`, whose linear coefficient lies within one standard error; see docs/uplift.md) |
 | Qini, AUUC | CausalML | identical curves on identical scores (checked in Phase 3; CausalML is installed in CI without its version pins) |
-| refuters | DoWhy | same conclusions on the same refutation |
+| refuters | DoWhy | same conclusions on the same refutation (checked in Phase 3 for placebo treatment, random common cause and data subset) |
+| `linear_sensitivity` | PySensemakr | identical robustness values, benchmark bounds, adjusted estimates and standard errors (checked in Phase 3) |
+| `AIPW.sensitivity`, `DML.sensitivity` | DoubleML `sensitivity_analysis`, `sensitivity_benchmark` | identical bounds, robustness value and benchmark strengths given the same folds (checked in Phase 3; the bounds' standard errors are exchanged in DoubleML 0.11, see docs/sensitivity.md) |
+| `e_value` | DoWhy `EValueSensitivityAnalyzer` | identical E-values for risk ratios, odds ratios and standardised differences (checked in Phase 3) |
 | `FittedSCM` counterfactuals | DoWhy `gcm` | same counterfactual samples for additive noise models |
 | `TwoStageLS`, `CampaignEstimator` (CACE) | statsmodels or linearmodels, DoWhy IV estimator | identical point estimates and robust standard errors on identical data |
 

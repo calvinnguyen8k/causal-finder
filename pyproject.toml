@@ -33,7 +33,7 @@ dependencies = [
 [project.optional-dependencies]
 viz = ["matplotlib>=3.8", "networkx>=3.2"]
 # Reference libraries for comparisons in tests/benchmarks only; never imported by library code.
-reference = ["pgmpy", "causal-learn", "lingam", "econml", "dowhy", "doubleml", "causalml", "lifelines", "statsmodels"]
+reference = ["pgmpy", "causal-learn", "lingam", "econml", "dowhy", "doubleml", "causalml", "PySensemakr", "lifelines", "statsmodels"]
 dev = ["pytest>=8", "pytest-xdist>=3.5", "hypothesis>=6.100", "ruff>=0.6", "networkx>=3.2"]
 
 [project.urls]
