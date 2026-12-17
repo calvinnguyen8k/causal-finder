@@ -1,0 +1,17 @@
+causal-finder
+Copyright 2026 The causal-finder authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party code
+----------------
+Code ported from other projects keeps its original copyright header and a
+"Modified for causal-finder" line, and is listed below with the notice its
+licence requires. tests/test_licence.py checks that every such file is listed.
+
+Files derived from PyCausalSim (Apache License 2.0,
+Copyright 2025-2026 Brian Curry / Vector1 Research, https://vector1.ai):
+
+  (none yet; the first ports are planned for later phases, see docs/design.md
+  Section 7. When a file is ported, the PyCausalSim NOTICE text is reproduced
+  here in full, as Section 4(d) of the Apache License requires.)

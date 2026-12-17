@@ -145,13 +145,13 @@ and decide whether a counterfactual is point-identified.
 ```python
 data = cf.CausalData(
     df,
-    treatment="offer",                 # may be multi-valued
+    treatment="offer",  # may be multi-valued
     outcome="churned",
     covariates=["tenure", "balance", "segment"],
     types={"offer": "categorical", "churned": "binary", "segment": "categorical"},
-    unit="customer_id",                # optional
-    time="month",                      # optional, for panels and sequences
-    network=adjacency,                 # optional, sparse matrix aligned with units
+    unit="customer_id",  # optional
+    time="month",  # optional, for panels and sequences
+    network=adjacency,  # optional, sparse matrix aligned with units
 )
 ```
 
@@ -224,12 +224,13 @@ assumption (such as monotonicity) is stated (Section 4.4).
 ### 3.4 `SimulatedDataset` and `Truth`
 
 ```python
-ds = cf.simulate.worlds.churn(n=50_000, offers=["none", "fee_waiver", "rate_bump"],
-                              hidden_confounding=0.3, random_state=7)
-ds.data      # CausalData, observed columns only
-ds.graph     # true DAG over observed and hidden variables
-ds.scm       # the generating SCM
-ds.truth     # Truth object
+ds = cf.simulate.worlds.churn(
+    n=50_000, offers=["none", "fee_waiver", "rate_bump"], hidden_confounding=0.3, random_state=7
+)
+ds.data  # CausalData, observed columns only
+ds.graph  # true DAG over observed and hidden variables
+ds.scm  # the generating SCM
+ds.truth  # Truth object
 ```
 
 `Truth` answers every query type exactly from the stored SCM and noise:
@@ -326,12 +327,12 @@ Every `estimate` returns a subclass of `Result`:
 @dataclass(frozen=True)
 class Result:
     query: Query
-    method: str                      # e.g. "AIPW(outcome=GradientBoostingClassifier, folds=5)"
-    estimate: Any                    # float, array, Graph, trajectory frame...
+    method: str  # e.g. "AIPW(outcome=GradientBoostingClassifier, folds=5)"
+    estimate: Any  # float, array, Graph, trajectory frame...
     uncertainty: Uncertainty | None  # None only with a diagnostic saying why
     diagnostics: Diagnostics
     assumptions: tuple[Assumption, ...]
-    provenance: Provenance           # seed, versions, data fingerprint, fit rows, runtime
+    provenance: Provenance  # seed, versions, data fingerprint, fit rows, runtime
 ```
 
 - `Uncertainty`: `se`, `ci(level=0.95)`, `kind` (`influence-function`,
@@ -386,8 +387,8 @@ Rules:
 
 ```python
 res = cf.discovery.PC(alpha=0.01, ci_test="auto").fit(data).estimate()
-res.estimate                   # CPDAG
-res.diagnostics                # e.g. faithfulness near-violations, test counts
+res.estimate  # CPDAG
+res.diagnostics  # e.g. faithfulness near-violations, test counts
 cf.discovery.BootstrapEnsemble(cf.discovery.GES(), n=200).fit(data).estimate()
 ```
 
@@ -397,10 +398,10 @@ constructor, as in causalsim's `tiers`.
 ### 4.2 Effect estimation
 
 ```python
-est = cf.estimation.AIPW(outcome_model=HistGradientBoostingClassifier(),
-                         propensity_model=LogisticRegression(), n_folds=5)
-res = est.fit(data, graph=G).estimate(cf.ATE("offer", "churned",
-                                              contrast=("fee_waiver", "none")))
+est = cf.estimation.AIPW(
+    outcome_model=HistGradientBoostingClassifier(), propensity_model=LogisticRegression(), n_folds=5
+)
+res = est.fit(data, graph=G).estimate(cf.ATE("offer", "churned", contrast=("fee_waiver", "none")))
 res.estimate, res.uncertainty.ci(), res.diagnostics["overlap"]
 ```
 
@@ -409,16 +410,15 @@ res.estimate, res.uncertainty.ci(), res.diagnostics["overlap"]
 ```python
 train, test = data.split(test_size=0.3, random_state=1)
 cate = cf.estimation.DRLearner(n_folds=5).fit(train).estimate(cf.Uplift("offer", "churned"))
-scores = cate.predict(test)                     # per unit, per arm, with intervals
-cf.evaluate.qini(scores, test)                  # held-out only
+scores = cate.predict(test)  # per unit, per arm, with intervals
+cf.evaluate.qini(scores, test)  # held-out only
 ```
 
 ### 4.4 Counterfactuals
 
 ```python
 cfe = cf.counterfactual.FittedSCM(graph=G, mechanisms="auto").fit(data)
-res = cfe.estimate(cf.Counterfactual(do={"offer": "fee_waiver"},
-                                     outcome="churned", units=data.index[:100]))
+res = cfe.estimate(cf.Counterfactual(do={"offer": "fee_waiver"}, outcome="churned", units=data.index[:100]))
 ```
 
 For additive-noise continuous variables the result is a point (abduction
@@ -433,8 +433,8 @@ model = cf.futures.TemporalSCM(horizon=range(24), draws=2000, random_state=3)
 # ... declare equations, parameters, levers, or fit them from history
 sim = cf.futures.ScenarioSimulator(model).fit(history)
 res = sim.estimate(cf.Scenario("Retention push").at(3).set("outreach", ramp_to=0.4, over=3))
-res.contrast(baseline)          # per-draw differences, common random numbers
-cf.futures.backtest(sim, history, origins=[12, 15, 18])   # rolling origin
+res.contrast(baseline)  # per-draw differences, common random numbers
+cf.futures.backtest(sim, history, origins=[12, 15, 18])  # rolling origin
 ```
 
 Scenario contrasts use the same parameter draws and noise in every scenario
@@ -445,9 +445,8 @@ Carlo noise.
 
 ```python
 pol = cf.futures.DRPolicyLearner(cate_estimator=cf.estimation.DRLearner())
-res = pol.fit(train).estimate(cf.Policy(arms=offers, budget=100_000, cost=offer_cost,
-                                        capacity={"rate_bump": 5_000}))
-cf.evaluate.policy_value(res, test)       # doubly robust off-policy value, held-out
+res = pol.fit(train).estimate(cf.Policy(arms=offers, budget=100_000, cost=offer_cost, capacity={"rate_bump": 5_000}))
+cf.evaluate.policy_value(res, test)  # doubly robust off-policy value, held-out
 ```
 
 ### 4.7 Agents and networks
@@ -608,7 +607,7 @@ is worth porting.
 | DirectLiNGAM with Gaussianity warning | `discovery/` | 12/12 on benchmark | add ICA-LiNGAM and VARLiNGAM; compare with `lingam` |
 | Linear NOTEARS | `discovery/` | 11/12 on benchmark | convergence diagnostics on the result |
 | Dor–Tarsi consistent extension, `_cpdag_from_dag` | `discovery/`, `simulator.py` | correct and needed by `Graph.consistent_extensions` | moves to `core/graph.py` |
-| `TemporalSCM`, `Context`, lag parsing | `futures/temporal.py` | well designed: lagged parents, state nodes, pre-history checks | becomes the simulation and futures engine for time |
+| `TemporalSCM`, `Context`, lag parsing | `futures/temporal.py` | well designed: lagged parents, state nodes, pre-history checks | becomes the futures engine (Phase 5). Phase 1 has its own unit-level temporal simulator, because exact counterfactual truth needs each unit's noise, which this engine (built around parameter draws) does not keep |
 | `MechanismPrior`, `SupportReport`, `OutOfSupport` | `futures/mechanism.py` | declared extrapolation that flags out-of-support use | results carry the flags as `Diagnostics` |
 | `StructuralIntervention`, `StructuralRule` | `futures/structural.py` | edge removal and rewiring as interventions, fixed in the audit | also used by `SCM` structural edits |
 | `Scenario`, `ramp`, `step` | `futures/scenario.py` | readable scenario definitions | becomes the `Scenario` query |
@@ -911,19 +910,17 @@ Each is a `Check` on the result (Section 3.7):
 
 ```python
 design = cf.experiments.FactorialCampaign(
-    selection="selection_arm",   # "rule" or "model"
-    assigned="group",            # holdout or campaign (Z)
-    contacted="contacted",       # what actually happened (D)
+    selection="selection_arm",  # "rule" or "model"
+    assigned="group",  # holdout or campaign (Z)
+    contacted="contacted",  # what actually happened (D)
     planned_holdout_share=0.1,
 )
 data = cf.CausalData(df, outcome="churned_90d", covariates=pre_period_cols, design=design)
 
-res = (cf.experiments.CampaignEstimator(estimands=("itt", "cace"), adjust="lin")
-         .fit(data)
-         .estimate(cf.CampaignEffects()))
-res.table()                          # campaign effect per arm, model effect, selection difference (labelled descriptive)
-res.diagnostics["contamination"]     # rates, gap, who was contaminated
-cf.evaluate.qini(model_scores, data.subset(selection="rule"))   # model ranking on the random arm
+res = cf.experiments.CampaignEstimator(estimands=("itt", "cace"), adjust="lin").fit(data).estimate(cf.CampaignEffects())
+res.table()  # campaign effect per arm, model effect, selection difference (labelled descriptive)
+res.diagnostics["contamination"]  # rates, gap, who was contaminated
+cf.evaluate.qini(model_scores, data.subset(selection="rule"))  # model ranking on the random arm
 ```
 
 `CampaignEffects` joins the query table (Section 3.5), and `CampaignResult`
@@ -1010,7 +1007,7 @@ type check and tests; the licence-header and NOTICE tests pass.
 
 `VariableSpec`, `CausalData`, `Graph` and views, `identify`, queries, `Result`
 types, `SCM` with all mechanisms, hidden confounders, `do`/`shift`/stochastic/
-structural interventions, `TemporalSCM` (ported), `NetworkSCM`,
+structural interventions, a unit-level `TemporalSCM` with stored noise, `NetworkSCM`,
 `SimulatedDataset`/`Truth`, generators, two banking worlds, graph metrics.
 
 Done when:

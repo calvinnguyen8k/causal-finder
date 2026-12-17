@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The causal-finder authors
+"""A synthetic next-best-offer world: several offers, heterogeneous uptake, a legacy targeting rule.
+
+Fully synthetic: variables, effects and costs are invented to exercise the
+methods, not taken from any bank.
+
+Each customer receives one of ``none``, ``credit_card``, ``personal_loan``
+or ``savings_plus``. The outcome ``converted`` is any new product taken up
+within the window; ``margin`` is its value net of the offer's cost. Who
+responds to which offer depends on age, income and digital use, so the best
+offer differs between customers. With ``randomized=False`` offers follow a
+legacy rule that uses the same covariates (observed confounding), plus an
+optional hidden "intent" that drives both targeting and conversion.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from ...core.random import RandomState
+from ..dataset import SimulatedDataset, simulate
+from ..mechanisms import Categorical, Custom, Deterministic, Gaussian, Linear, Poisson, Threshold, Uniform01
+from ..scm import SCM
+
+OFFERS = ("none", "credit_card", "personal_loan", "savings_plus")
+#: Value of a conversion and cost of making each offer, in arbitrary currency units.
+VALUE = {"none": 0.0, "credit_card": 120.0, "personal_loan": 300.0, "savings_plus": 80.0}
+COST = {"none": 0.0, "credit_card": 15.0, "personal_loan": 25.0, "savings_plus": 5.0}
+
+
+def nba_scm(hidden_confounding: float = 0.0, randomized: bool = False, effect_scale: float = 1.0) -> SCM:
+    hc = float(hidden_confounding)
+    code = {o: i for i, o in enumerate(OFFERS)}
+
+    def uplift_logit(pa):
+        o = np.asarray(pa["offer"], dtype=int)
+        age, inc, dig = pa["age"], pa["log_income"], pa["digital"]
+        cc = 1.2 - 0.04 * (age - 30) + 0.5 * dig  # young, digital customers
+        pl = 0.9 - 0.8 * (inc - 3.2) ** 2  # middle incomes
+        sp = -0.3 + 0.9 * (inc - 3.2) + 0.02 * (age - 40)  # higher income, older
+        eff = np.select(
+            [o == code["credit_card"], o == code["personal_loan"], o == code["savings_plus"]], [cc, pl, sp], default=0.0
+        )
+        return effect_scale * eff
+
+    mechs = {
+        "age": Custom(lambda pa, u: 20.0 + 50.0 * u, parents=(), noise=Uniform01()),
+        "log_income": Linear({"age": 0.012}, intercept=2.7, noise=Gaussian(0.45)),
+        "digital": Threshold({"age": -0.06}, intercept=2.4),
+        "products_held": Poisson({"age": 0.01, "log_income": 0.2}, intercept=-0.5),
+        "intent": Linear({}, noise=Gaussian(1.0)),
+    }
+    if randomized:
+        mechs["offer"] = Categorical.from_probs(OFFERS, [0.25] * 4)
+    else:
+        nz = lambda d: {k: v for k, v in d.items() if v != 0}  # noqa: E731
+        mechs["offer"] = Categorical(
+            OFFERS,
+            scores={
+                "credit_card": nz({"digital": 1.0, "age": -0.03, "intent": 0.6 * hc}),
+                "personal_loan": nz({"log_income": 0.8, "products_held": 0.2, "intent": 0.8 * hc}),
+                "savings_plus": nz({"log_income": 1.2, "intent": 0.3 * hc}),
+            },
+            intercepts={"credit_card": 0.5, "personal_loan": -2.5, "savings_plus": -3.5},
+        )
+    base = {"products_held": 0.15, "digital": 0.3}
+    if hc:
+        base["intent"] = 0.9 * hc
+    mechs["converted"] = Threshold(
+        f=lambda pa: uplift_logit(pa) + sum(c * pa[k] for k, c in base.items()),
+        parents=("offer", "age", "log_income", "digital", *base),
+        intercept=-3.0,
+    )
+    value = np.array([VALUE[o] for o in OFFERS])
+    cost = np.array([COST[o] for o in OFFERS])
+    mechs["margin"] = Deterministic(
+        lambda pa: (
+            pa["converted"] * value[np.asarray(pa["offer"], dtype=int)] - cost[np.asarray(pa["offer"], dtype=int)]
+        ),
+        parents=("converted", "offer"),
+    )
+    hidden = {"intent"}
+    return SCM(mechs, hidden=hidden)
+
+
+def nba_nbo(
+    n: int = 20_000,
+    hidden_confounding: float = 0.0,
+    randomized: bool = False,
+    effect_scale: float = 1.0,
+    random_state: RandomState = None,
+) -> SimulatedDataset:
+    """Simulate the next-best-offer world.
+
+    Roles: treatment ``offer`` (four arms, ``none`` is control), outcome
+    ``converted``, covariates ``age``, ``log_income``, ``digital``,
+    ``products_held``. ``margin`` is a second outcome for value-based policies.
+    """
+    scm = nba_scm(hidden_confounding, randomized, effect_scale)
+    return simulate(
+        scm,
+        n,
+        random_state,
+        treatment="offer",
+        outcome="converted",
+        covariates=["age", "log_income", "digital", "products_held"],
+        name="nba_nbo",
+    )

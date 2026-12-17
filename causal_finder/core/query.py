@@ -1,0 +1,216 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The causal-finder authors
+"""Queries: what is being asked, independent of how it is answered.
+
+Every method answers ``method.fit(data).estimate(query)``, and
+``SimulatedDataset.truth`` answers the same queries exactly. See Section 3.5
+of docs/design.md.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Hashable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+Population = Literal["all", "treated", "control"]
+
+
+@dataclass(frozen=True)
+class Query:
+    """Base class for all queries."""
+
+    @property
+    def query_type(self) -> str:
+        return type(self).__name__
+
+
+@dataclass(frozen=True)
+class Structure(Query):
+    """The causal graph. The default query for discoverers."""
+
+
+@dataclass(frozen=True)
+class _Contrast(Query):
+    treatment: Hashable
+    outcome: Hashable
+    contrast: tuple[Any, Any] = (1, 0)
+
+    def __post_init__(self) -> None:
+        if len(self.contrast) != 2:
+            raise ValueError("contrast is a pair (arm, reference arm)")
+        if self.contrast[0] == self.contrast[1]:
+            raise ValueError("the two arms of a contrast must differ")
+        object.__setattr__(self, "contrast", tuple(self.contrast))
+
+    @property
+    def arm(self) -> Any:
+        return self.contrast[0]
+
+    @property
+    def reference(self) -> Any:
+        return self.contrast[1]
+
+
+@dataclass(frozen=True)
+class ATE(_Contrast):
+    """``E[Y(arm) - Y(reference)]`` over a population.
+
+    ``population`` restricts the average: ``"all"`` (ATE), ``"treated"``
+    (units observed in ``arm``: ATT) or ``"control"`` (units observed in
+    ``reference``: ATC). ``scope="sample"`` averages over the units at hand;
+    ``scope="superpopulation"`` targets the population they were drawn from.
+    """
+
+    population: Population = "all"
+    scope: Literal["sample", "superpopulation"] = "sample"
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.population not in ("all", "treated", "control"):
+            raise ValueError("population is 'all', 'treated' or 'control'")
+        if self.scope not in ("sample", "superpopulation"):
+            raise ValueError("scope is 'sample' or 'superpopulation'")
+
+
+def ATT(treatment: Hashable, outcome: Hashable, contrast: tuple = (1, 0), **kw) -> ATE:
+    """The average effect on units observed in the treated arm."""
+    return ATE(treatment, outcome, contrast, population="treated", **kw)
+
+
+def ATC(treatment: Hashable, outcome: Hashable, contrast: tuple = (1, 0), **kw) -> ATE:
+    """The average effect on units observed in the reference arm."""
+    return ATE(treatment, outcome, contrast, population="control", **kw)
+
+
+@dataclass(frozen=True)
+class CATE(_Contrast):
+    """``E[Y(arm) - Y(reference) | X]`` for the variables ``by``."""
+
+    by: tuple[Hashable, ...] = ()
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        by = (self.by,) if isinstance(self.by, str) else tuple(self.by)
+        if not by:
+            raise ValueError("CATE needs at least one variable in by=")
+        object.__setattr__(self, "by", by)
+
+
+@dataclass(frozen=True)
+class ITE(_Contrast):
+    """Each unit's own effect ``Y_i(arm) - Y_i(reference)``."""
+
+
+@dataclass(frozen=True)
+class Uplift(Query):
+    """CATE of every arm against a control arm, for ranking and targeting."""
+
+    treatment: Hashable
+    outcome: Hashable
+    arms: tuple[Any, ...] = (1,)
+    control: Any = 0
+    by: tuple[Hashable, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "arms", tuple(self.arms))
+        object.__setattr__(self, "by", (self.by,) if isinstance(self.by, str) else tuple(self.by))
+        if self.control in self.arms:
+            raise ValueError("the control arm cannot also be a treatment arm")
+
+    def contrasts(self) -> list[tuple[Any, Any]]:
+        return [(a, self.control) for a in self.arms]
+
+
+@dataclass(frozen=True)
+class Counterfactual(Query):
+    """What ``outcome`` would have been for ``units`` under ``do``.
+
+    ``units`` are row labels of the data (``None`` means all units).
+    ``evidence`` is reserved for conditioning on facts not in the data.
+    """
+
+    do: Mapping[Hashable, Any]
+    outcome: Hashable | Sequence[Hashable]
+    units: tuple | None = None
+    evidence: Mapping[Hashable, Any] | None = None
+
+    def __post_init__(self) -> None:
+        if not self.do:
+            raise ValueError("Counterfactual needs at least one intervention in do=")
+        object.__setattr__(self, "do", dict(self.do))
+        if self.units is not None:
+            object.__setattr__(self, "units", tuple(self.units))
+
+    def __hash__(self) -> int:  # dict field
+        return hash((tuple(sorted(map(str, self.do))), str(self.outcome), self.units))
+
+    @property
+    def outcomes(self) -> tuple:
+        return (self.outcome,) if isinstance(self.outcome, str) else tuple(self.outcome)
+
+
+@dataclass(frozen=True)
+class SurvivalEffect(_Contrast):
+    """Effect on a time-to-event outcome up to ``horizon``.
+
+    ``measure="survival"``: ``P(T(arm) > h) - P(T(reference) > h)``.
+    ``measure="rmst"``: difference in restricted mean survival time,
+    ``E[min(T(arm), h)] - E[min(T(reference), h)]``.
+    """
+
+    horizon: float = 1.0
+    measure: Literal["survival", "rmst", "risk"] = "survival"
+    population: Population = "all"
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.horizon <= 0:
+            raise ValueError("horizon must be positive")
+        if self.measure not in ("survival", "rmst", "risk"):
+            raise ValueError("measure is 'survival', 'rmst' or 'risk'")
+
+
+@dataclass(frozen=True)
+class NetworkEffects(Query):
+    """Direct, spillover, total and overall effects under a Bernoulli design.
+
+    With each unit treated independently with probability ``saturation``
+    (Hudgens and Halloran, 2008), against ``baseline`` saturation:
+
+    - direct: ``E[Y_i(1, T_-i) - Y_i(0, T_-i)]``, others at ``saturation``
+    - spillover: ``E[Y_i(0, T_-i)]`` at ``saturation`` minus at ``baseline``
+    - total: ``E[Y_i(1, T_-i)]`` at ``saturation`` minus ``E[Y_i(0, T_-i)]`` at ``baseline``
+    - overall: ``E[Y_i]`` at ``saturation`` minus at ``baseline``
+    """
+
+    treatment: Hashable
+    outcome: Hashable
+    saturation: float = 0.5
+    baseline: float = 0.0
+    n_draws: int = 200
+
+    def __post_init__(self) -> None:
+        for p in (self.saturation, self.baseline):
+            if not 0.0 <= p <= 1.0:
+                raise ValueError("saturations are probabilities")
+
+
+@dataclass(frozen=True)
+class Scenario(Query):
+    """A named plan of interventions over time: ``{time: {variable: value}}``.
+
+    Futures (Phase 5) extend this with ramps, steps and structural changes;
+    in Phase 1 it drives :class:`~causal_finder.simulate.temporal.TemporalSCM`.
+    """
+
+    name: str
+    plan: Mapping[int, Mapping[Hashable, Any]] = field(default_factory=dict)
+
+    def __hash__(self) -> int:
+        return hash((self.name, tuple(sorted(self.plan))))
+
+    def at(self, t: int, **values: Any) -> Scenario:
+        plan = {k: dict(v) for k, v in self.plan.items()}
+        plan.setdefault(t, {}).update(values)
+        return Scenario(self.name, plan)

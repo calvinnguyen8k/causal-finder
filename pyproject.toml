@@ -1,0 +1,65 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "causal-finder"
+dynamic = ["version"]
+description = "Find causes, measure effects, simulate what's next."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.11"
+authors = [{ name = "The causal-finder authors" }]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Information Analysis",
+]
+keywords = ["causal inference", "causal discovery", "uplift", "counterfactual", "simulation"]
+# Core dependencies: see docs/design.md, Section 6. Adding one needs a stated reason.
+dependencies = [
+    "numpy>=2.0",
+    "scipy>=1.13",
+    "pandas>=2.2",
+    "scikit-learn>=1.5",
+]
+
+[project.optional-dependencies]
+viz = ["matplotlib>=3.8", "networkx>=3.2"]
+# Reference libraries for comparisons in tests/benchmarks only; never imported by library code.
+reference = ["pgmpy", "causal-learn", "lingam", "econml", "dowhy", "causalml", "lifelines", "statsmodels"]
+dev = ["pytest>=8", "pytest-xdist>=3.5", "hypothesis>=6.100", "ruff>=0.6", "networkx>=3.2"]
+
+[project.urls]
+Repository = "https://github.com/calvinnguyen8k/causal-finder"
+
+[tool.setuptools.dynamic]
+version = { attr = "causal_finder._version.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["causal_finder*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers -m 'not slow'"
+markers = [
+    "slow: long Monte Carlo checks, run nightly (pytest -m slow)",
+    "reference: comparisons against reference libraries (needs the 'reference' extra)",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "NPY"]
+ignore = ["E741"]
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401", "F403"]
