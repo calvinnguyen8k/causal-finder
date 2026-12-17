@@ -18,6 +18,7 @@ Copyright 2025-2026 Brian Curry / Vector1 Research, https://vector1.ai):
   causal_finder/discovery/ges.py
   causal_finder/discovery/lingam.py
   causal_finder/discovery/notears.py
+  causal_finder/evaluate/uplift_metrics.py (portions: cumulative uplift, Qini, AUUC)
   tests/test_discovery_known_truth.py
   benchmarks/known_answers.py
 

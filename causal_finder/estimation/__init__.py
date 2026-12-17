@@ -14,6 +14,10 @@
 
 The first five answer the ATE, ATT and ATC.
 
+Heterogeneous effects (``Uplift`` and ``CATE`` queries): ``SLearner``,
+``TLearner``, ``XLearner``, ``RLearner`` and ``DRLearner``, for every arm
+against a control arm.
+
 All need no unmeasured confounding given the adjustment set (except
 ``DifferenceInMeans``, which needs randomisation). Pass ``graph=`` to ``fit``
 to have the adjustment set chosen by :func:`causal_finder.identify`.
@@ -21,6 +25,8 @@ See docs/estimation.md.
 """
 
 from .ate import AIPW, IPW, DifferenceInMeans, RegressionAdjustment, aipw_score, ipw_score
+from .calibration import CalibrationReport, cate_calibration
+from .cate import DRLearner, RLearner, SLearner, TLearner, XLearner
 from .dml import DML, plr_score
 from .nuisance import make_model
 
@@ -30,6 +36,13 @@ __all__ = [
     "IPW",
     "AIPW",
     "DML",
+    "SLearner",
+    "TLearner",
+    "XLearner",
+    "RLearner",
+    "DRLearner",
+    "cate_calibration",
+    "CalibrationReport",
     "aipw_score",
     "ipw_score",
     "plr_score",

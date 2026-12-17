@@ -157,3 +157,22 @@ def test_ipw_att_interval_is_conservative():
     )
     assert study.coverage >= binomial_band(300)[0]
     assert study.se_ratio > 1.1
+
+
+def test_dr_learner_pointwise_interval_coverage():
+    """The linear DR learner's interval for tau(v) = 2 + x1 covers at the nominal rate at fixed points."""
+    import numpy as np
+    import pandas as pd
+
+    from causal_finder.estimation import DRLearner
+
+    points = pd.DataFrame({"x1": [-1.5, 0.0, 1.5], "x2": [0.0, 0.5, -0.5], "x3": [0.0, 1.0, 0.0]})
+    truth = 2 + points["x1"].to_numpy()
+    covered = []
+    for seed in np.random.SeedSequence(11).generate_state(400):
+        est = DRLearner(outcome_model="linear", random_state=0).fit(confounded_binary(2_000, int(seed)).data)
+        iv = est.predict_interval(points)
+        covered.append((iv["lo"].to_numpy() <= truth) & (truth <= iv["hi"].to_numpy()))
+    rates = np.mean(covered, axis=0)
+    lo, hi = binomial_band(400)
+    assert ((lo <= rates) & (rates <= hi)).all(), rates

@@ -9,9 +9,10 @@ validation built into every result. The architecture is in
 [docs/design.md](docs/design.md).
 
 **Status:** pre-alpha. Phase 1 (core types and simulation with known truth),
-Phase 2 (causal discovery) and the average-effect estimators of Phase 3 are in
-place; heterogeneous effects, uplift and sensitivity analysis come next (see
-the roadmap in the design doc).
+Phase 2 (causal discovery), and from Phase 3 the average-effect estimators,
+the CATE learners and the uplift metrics are in place; sensitivity analysis,
+refuters, instrumental variables, campaign experiments and survival come next
+(see the roadmap in the design doc).
 
 ## Install (development)
 
@@ -89,6 +90,29 @@ number of arms, ATE/ATT/ATC, overlap and balance diagnostics, and Monte Carlo
 coverage checks (`cf.validate.coverage_study`). Assumptions, failure modes,
 coverage results and the comparisons with DoubleML, EconML and DoWhy are in
 [docs/estimation.md](docs/estimation.md).
+
+## Heterogeneous effects and uplift
+
+```python
+from causal_finder.estimation import DRLearner, cate_calibration
+from causal_finder.evaluate import uplift_report
+
+ds = cf.simulate.worlds.nba_nbo(n=16_000, random_state=5)
+train, test = ds.split(0.5, random_state=0)
+q = cf.Uplift("offer", "converted", arms=("credit_card", "personal_loan", "savings_plus"), control="none")
+res = DRLearner(final_model="boosting", random_state=0).fit(train.data).estimate(q)
+
+scores = res.predict(test.data)  # predicted uplift of each offer against no offer
+best = scores.idxmax(axis=1).where(scores.max(axis=1) > 0, "none")  # next best offer per customer
+uplift_report(res, test.data)  # Qini, AUUC, uplift in the top 10%, per offer; refuses training rows
+cate_calibration(res, test.data, arm="credit_card").summary()  # BLP and GATES on held-out data
+```
+
+S, T, X, R and DR learners for any number of arms, DR pointwise intervals with
+a linear final stage, Qini/AUUC/uplift-at-k, PEHE and policy value against the
+truth, and a calibration check (best linear predictor and sorted group effects).
+Details, failure modes and the comparisons with CausalML and EconML are in
+[docs/uplift.md](docs/uplift.md).
 
 All worlds are synthetic. No real customer data, schemas or business details
 are used anywhere in this project.

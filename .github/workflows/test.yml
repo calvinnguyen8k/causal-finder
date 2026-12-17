@@ -57,8 +57,12 @@ jobs:
       - run: pip install --no-deps lingam
       # estimation references: DoubleML (IRM, PLR), EconML (LinearDML, DRLearner), DoWhy (IPW)
       - run: pip install doubleml econml dowhy
+      # uplift reference: CausalML (meta-learners, Qini/AUUC). Its pins (numpy<2 era) do not resolve on this
+      # Python, so it is installed without them, with the packages it imports.
+      - run: pip install pathos
+      - run: pip install --no-deps causalml forestci xgboost
       # fail here, rather than skip the comparisons, if a reference library cannot be imported
-      - run: python -c "import causallearn, lingam, statsmodels, pgmpy, doubleml, econml, dowhy"
+      - run: python -c "import causallearn, lingam, statsmodels, pgmpy, doubleml, econml, dowhy, causalml"
       - run: pytest -n auto -m "slow or reference"
         env:
           OMP_NUM_THREADS: "1"
