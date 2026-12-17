@@ -281,6 +281,16 @@ machine, or Spark. The same seeds give the same numbers on every backend
 result to MLflow (estimate, interval, diagnostics, settings, and the full
 record, which loads back unchanged). See [docs/scale.md](docs/scale.md).
 
+## Documentation
+
+The guides are in [docs/](docs/) and every example in them runs in CI. To
+browse them with the API reference generated from the docstrings:
+
+```bash
+pip install -e ".[docs]"
+mkdocs serve   # http://127.0.0.1:8000
+```
+
 All worlds are synthetic. No real customer data, schemas or business details
 are used anywhere in this project.
 

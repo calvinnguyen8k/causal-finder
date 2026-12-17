@@ -17,6 +17,19 @@ jobs:
       - run: pip install ruff
       - run: ruff check .
 
+  docs-site:
+    # Builds the documentation site (guides and API reference); --strict fails on broken links or references.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[docs]"
+      - run: mkdocs build --strict
+        env:
+          NO_MKDOCS_2_WARNING: "1"
+
   test:
     runs-on: ${{ matrix.os }}
     strategy:
