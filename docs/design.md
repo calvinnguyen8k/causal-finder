@@ -7,7 +7,7 @@
 | Status | Proposal, for review. No code is written until this is approved. |
 | Package | `pip install causal-finder`, `import causal_finder as cf` (the name is free on PyPI as of 2026-12-17) |
 | Python | 3.11 and later (3.10 reached end of life in October 2026) |
-| Licence | Proposed: Apache-2.0 (see [Open questions](#11-open-questions)) |
+| Licence | Proposed: Apache-2.0 (see [Open questions](#12-open-questions)) |
 
 ## Contents
 
@@ -20,10 +20,11 @@
 7. [What to take from causalsim](#7-what-to-take-from-causalsim)
 8. [Testing standard](#8-testing-standard)
 9. [Evaluation and benchmarks](#9-evaluation-and-benchmarks)
-10. [Roadmap](#10-roadmap)
-11. [Open questions](#11-open-questions)
-12. [Appendix: assumptions and failure modes by method family](#12-appendix-assumptions-and-failure-modes-by-method-family)
-13. [References](#13-references)
+10. [Campaign experiments: incremental effect and model effect](#10-campaign-experiments-incremental-effect-and-model-effect)
+11. [Roadmap](#11-roadmap)
+12. [Open questions](#12-open-questions)
+13. [Appendix: assumptions and failure modes by method family](#13-appendix-assumptions-and-failure-modes-by-method-family)
+14. [References](#14-references)
 
 ---
 
@@ -60,8 +61,12 @@ The main applications are next-best-action / next-best-offer (NBA/NBO) and
 churn in banking. They shape three requirements that are in scope from the
 first estimation release: **multi-valued treatments** (several offers, plus "no
 offer"), **binary outcomes** (churned or not), and **policy choice under
-budget and capacity constraints**. All banking examples use synthetic worlds
-only.
+budget and capacity constraints**. A fourth comes from how campaigns are
+run: **randomised holdouts crossed with the selection method** (rule versus
+model), where some holdout customers end up contacted anyway. Section 10 shows
+how the library separates the campaign's incremental effect from the model's
+effect on targeting, and how it handles that contamination. All banking
+examples use synthetic worlds only.
 
 ---
 
@@ -252,13 +257,14 @@ A query says what is being asked, independent of how it is answered.
 |---|---|
 | `Structure()` | the causal graph (default query for discoverers) |
 | `ATE(t, y, contrast=(a, b))` | `E[Y(a) - Y(b)]`; `ATT`, `ATC` variants |
-| `CATE(t, y, contrast, by=X)` | `E[Y(a) - Y(b) | X]` |
+| `CATE(t, y, contrast, by=X)` | `E[Y(a) - Y(b) \| X]` |
 | `ITE(t, y, contrast)` | per-unit effect with a predictive interval |
 | `Uplift(t, y, arms)` | CATE for every arm against control, for ranking and targeting |
 | `Counterfactual(do, outcome, units, evidence)` | what would these units' outcome have been |
 | `Scenario(name, interventions over time)` | trajectory under a plan; contrasts between scenarios |
 | `Policy(arms, budget, capacity)` | the best assignment rule and its value |
 | `NetworkEffects(t, y, exposure, saturation)` | direct, spillover, total, overall effects |
+| `CampaignEffects(design)` | campaign effect per selection arm, model effect (interaction), ITT and CACE (Section 10) |
 
 Multi-valued treatments are supported from the first estimation release: every
 contrast names its two arms, and `Uplift` and `Policy` handle K arms.
@@ -276,7 +282,8 @@ All methods share a base class (Section 4). The families:
 | Family | Base class | Examples |
 |---|---|---|
 | Discovery | `Discoverer` | `PC`, `GES`, `DirectLiNGAM`, `ICALiNGAM`, `VARLiNGAM`, `NOTEARS`, `Granger`, `BootstrapEnsemble` |
-| Effect estimation | `Estimator` | `DifferenceInMeans`, `RegressionAdjustment`, `IPW`, `AIPW`, `DML` (PLR, IRM) |
+| Effect estimation | `Estimator` | `DifferenceInMeans`, `RegressionAdjustment`, `IPW`, `AIPW`, `DML` (PLR, IRM), `Wald`, `TwoStageLS` (instrumental variables) |
+| Experiments | `Estimator` | `CampaignEstimator` for factorial campaign designs with non-compliance (Section 10) |
 | Heterogeneous effects | `CATEEstimator` | `SLearner`, `TLearner`, `XLearner`, `RLearner`, `DRLearner` |
 | Counterfactuals | `CounterfactualEngine` | `FittedSCM` (abduction, action, prediction), `PNSBounds` |
 | Futures | `ScenarioSimulator`, `PolicyLearner` | `TemporalSCM`-backed simulator, `DRPolicyLearner` |
@@ -454,6 +461,7 @@ res.estimate   # {"direct": ..., "spillover": ..., "total": ...} each with inter
 | Futures | temporal mechanisms / parameters | `Scenario` | `ScenarioResult` |
 | Policy | CATE + value model | `Policy` | `PolicyResult` |
 | Agents | exposure model, design probabilities | `NetworkEffects` | `NetworkEffectsResult` |
+| Campaign experiments | design checks, group means, first stages | `CampaignEffects` | `CampaignResult` |
 
 ---
 
@@ -480,7 +488,7 @@ causal_finder/
     network.py           # NetworkSCM, exposure functions
     generators.py        # random graphs and SCMs
     dataset.py           # SimulatedDataset, Truth
-    worlds/              # synthetic banking worlds: nba_nbo.py, churn.py
+    worlds/              # synthetic banking worlds: nba_nbo.py, churn.py, campaign_2x2.py
   discovery/
     ci_tests.py          # Fisher-z, G-squared, mixed (conditional Gaussian / regression LRT)
     scores.py            # Gaussian BIC, BDeu, conditional-Gaussian BIC
@@ -488,6 +496,7 @@ causal_finder/
   estimation/
     ate.py               # DifferenceInMeans, RegressionAdjustment, IPW, AIPW
     dml.py               # DML (PLR, IRM)
+    iv.py                # Wald, two-stage least squares, Anderson-Rubin intervals
     cate.py              # S, T, X, R, DR learners
     nuisance.py          # default model choice per variable kind
   counterfactual/
@@ -499,6 +508,9 @@ causal_finder/
     simulator.py         # ScenarioSimulator (fit from history or declared)
     backtest.py          # rolling-origin backtest (ported, extended)
     policy.py            # policy learning, constraints, off-policy value
+  experiments/
+    designs.py           # FactorialCampaign and other experiment designs
+    campaign.py          # CampaignEstimator: ITT, CACE, interaction, contamination checks
   agents/
     designs.py  exposure.py  dynamics.py  simulator.py  estimators.py
   validate/
@@ -517,7 +529,7 @@ Import rules (checked in CI with a small test that parses imports):
 - `core` imports nothing else from the package.
 - `simulate`, `discovery`, `estimation`, `validate`, `evaluate` import only
   `core` (and `estimation` may use `validate.overlap`).
-- `counterfactual`, `futures`, `agents` may import `core`, `simulate`,
+- `counterfactual`, `futures`, `agents`, `experiments` may import `core`, `simulate`,
   `estimation`, `validate`.
 - `compat` and `viz` are never imported by anything else; importing them
   without their extra raises an `ImportError` naming the extra to install.
@@ -692,6 +704,7 @@ SHD bounds.
 | Qini, AUUC | CausalML | identical curves on identical scores |
 | refuters | DoWhy | same conclusions on the same refutation |
 | `FittedSCM` counterfactuals | DoWhy `gcm` | same counterfactual samples for additive noise models |
+| `TwoStageLS`, `CampaignEstimator` (CACE) | statsmodels or linearmodels, DoWhy IV estimator | identical point estimates and robust standard errors on identical data |
 
 Where a reference and causal-finder disagree, the known truth decides, and the
 disagreement is written up in the benchmark notes.
@@ -737,7 +750,238 @@ confounding and heterogeneous effects.
 
 ---
 
-## 10. Roadmap
+## 10. Campaign experiments: incremental effect and model effect
+
+This section covers a common banking campaign design and states what the
+library can and cannot conclude from it. It is the test case for "does
+causal-finder answer the business question", so it gets its own estimator,
+diagnostics and known-truth simulator.
+
+### 10.1 The design
+
+Two factors, each with two levels:
+
+| Group | How customers were selected (S) | Assigned to (Z) | Planned contact |
+|---|---|---|---|
+| B1 | random or rule | holdout | none |
+| B2 | random or rule | campaign | yes |
+| B3 | model | holdout | none |
+| B4 | model | campaign | yes |
+
+A third variable matters in practice: **D, whether the customer was actually
+contacted**. Planned and actual contact can differ in two ways:
+
+- **Contamination:** a holdout customer (B1 or B3) is contacted anyway, for
+  example because an operational list was built from the wrong file.
+- **Non-delivery:** a campaign customer (B2 or B4) is never reached (no valid
+  contact details, opted out, channel failure).
+
+The clean reading of the design rests on three assumptions:
+
+- **A1. Randomised holdout.** Within each selection arm, holdout versus
+  campaign was decided at random (with a known share), after selection.
+- **A2. Comparable arms.** The two selection arms draw from the same eligible
+  base over the same period. The cleanest version splits the eligible base at
+  random into a rule arm and a model arm first, and lets each arm select
+  within its share. If both methods instead pick from the whole base, a
+  customer can be selected by both, and the overlap has to be handled
+  explicitly (Section 10.7).
+- **A3. Same measurement.** The same outcome, window and definitions are used
+  in all four groups.
+
+The library checks what it can (holdout balance, holdout share, timing) and
+lists the rest on the result as assumptions.
+
+### 10.2 What each comparison answers
+
+| Comparison | Estimand | Question it answers | Causal? |
+|---|---|---|---|
+| B2 − B1 | campaign effect among rule-selected customers | how much did the campaign change the outcome for the customers the rule picked | yes, under A1 |
+| B4 − B3 | campaign effect among model-selected customers | the same for the customers the model picked | yes, under A1 |
+| (B4 − B3) − (B2 − B1) | **model effect on incrementality** (interaction) | does the model pick customers who respond more to the campaign | yes, under A1 and A2; it compares two targeting policies, not the effect of a customer trait |
+| B3 − B1 | difference in baseline between selected groups | does the model pick customers who would have converted (or churned) anyway | **no**: it describes who was picked, nothing was done to cause it |
+| B4 − B2 | difference between campaigned groups | mixes the baseline difference and the uplift difference | **no**, and misleading on its own |
+| volume × campaign effect, per arm | total incremental outcomes delivered by each policy at its volume and cost | which selection policy delivers more incremental outcome for the budget | yes, under A1 and A2 |
+
+The model effect is the interaction, not B4 − B2. A response or propensity model
+can make B4 look excellent by picking customers who were going to act anyway
+("sure things"): B4 is high, but so is B3, and the interaction is near zero.
+For churn, the sign flips (a good campaign lowers churn), and the model can
+even pick customers whom contact pushes towards leaving ("sleeping dogs"); the
+result reports signs and their meaning explicitly.
+
+**Evaluating the model's ranking.** If the B1/B2 arm is truly random, scoring
+those customers with the model and computing Qini and AUUC there is the
+cleanest held-out test of the model's uplift ranking, and the natural training
+data for the next uplift model. If that arm was chosen by a rule rather than at
+random, the evaluation only covers the rule's population, and the result says
+so.
+
+### 10.3 Contamination: holdouts who were contacted
+
+With contamination, assignment Z and contact D differ. Under the usual
+potential-outcomes framing (Angrist, Imbens and Rubin, 1996), customers fall
+into four types:
+
+| Type | Contacted if assigned to campaign | Contacted if assigned to holdout |
+|---|---|---|
+| Complier | yes | no |
+| Always-taker | yes | yes (these are the contaminated holdouts) |
+| Never-taker | no (these are the non-delivered) | no |
+| Defier | no | yes (assumed not to exist) |
+
+Estimands reported, per selection arm and for the interaction:
+
+- **ITT (intention to treat):** the effect of being assigned to the campaign
+  group, `E[Y | Z=1] − E[Y | Z=0]`. Valid under A1 whatever the contamination,
+  because assignment was random. It measures the campaign *as executed*,
+  leaks included, and is pulled towards zero by contamination and
+  non-delivery.
+- **CACE (complier average causal effect, also called LATE):** the effect of
+  contact on compliers, `ITT_Y / ITT_D`, estimated by two-stage least squares
+  with assignment as the instrument for contact. It needs A1 plus:
+  - *exclusion*: assignment affects the outcome only through contact (this
+    fails if, for example, the holdout flag also suppresses other
+    communications);
+  - *monotonicity*: no one is contacted *because* they were put in holdout;
+  - *relevance*: assignment clearly changes the contact rate.
+- **Not identified:** the effect of contact on always-takers, and so the
+  average effect of contact over everyone. The result says so; for binary
+  outcomes it can report Balke–Pearl bounds instead of a point.
+
+What the library does **not** do by default:
+
+- **Per-protocol** (drop contaminated holdouts) and **as-treated** (compare by
+  actual contact) analyses. Both are biased whenever contamination is not
+  random, for instance if the people added by mistake were high-value
+  customers. They are available only with an explicit `naive=True`, labelled
+  as sensitivity analyses, next to the ITT and CACE.
+
+For the model effect, the ITT interaction is the policy-relevant number (the
+two policies as executed). The CACE interaction compares compliers in two
+arms; if the arms have different contamination or non-delivery rates, their
+complier populations differ, and the result warns that the CACE interaction
+mixes the model's targeting with that difference.
+
+### 10.4 Diagnostics
+
+Each is a `Check` on the result (Section 3.7):
+
+| Check | What it measures | Why it matters |
+|---|---|---|
+| Contamination rate | `P(D=1 \| Z=0)` for B1 and B3, with intervals | the size of the problem; warns above a configurable threshold |
+| Non-delivery rate | `P(D=0 \| Z=1)` for B2 and B4 | the other kind of non-compliance |
+| Contamination gap | difference in contamination between B1 and B3 | biases the model effect on any scale other than ITT |
+| Who was contaminated | standardised mean differences in pre-period covariates and model scores between contaminated and clean holdouts | large differences mean contamination was not random, so per-protocol and as-treated numbers would be biased |
+| First-stage strength | `ITT_D` and its F statistic per arm | weak first stages make CACE unstable; Anderson–Rubin intervals are used instead |
+| Holdout balance | pre-period covariates by Z within each arm | tests A1 |
+| Sample ratio mismatch | observed vs planned holdout share (exact test) | a classic sign of an assignment bug |
+| Timing | contacts dated before assignment or outside the outcome window | contacts that cannot be part of the campaign |
+| Arm overlap | customers selected by both rule and model | needed to interpret the arm comparison under A2 |
+
+### 10.5 Uncertainty
+
+- Per-arm ITT: difference in means with heteroskedasticity-robust (HC2)
+  standard errors, or regression adjustment on pre-period covariates with
+  treatment-by-covariate interactions (Lin, 2013), which keeps the estimate
+  unbiased under randomisation and usually narrows the interval.
+- Interaction: the saturated regression `Y ~ S * Z` (plus centred covariates)
+  with robust standard errors, so the four group means and all contrasts come
+  from one fit with a joint covariance.
+- CACE and its interaction: two-stage least squares with `Z` and `S × Z` as
+  instruments for `D` and `S × D`, robust standard errors, Anderson–Rubin
+  intervals when the first stage is weak.
+- Binary outcomes: risk differences by default, relative lift by the delta
+  method; bootstrap as an option.
+- Repeated waves: standard errors clustered by wave or by customer when a
+  customer appears in more than one wave.
+
+### 10.6 Interface
+
+```python
+design = cf.experiments.FactorialCampaign(
+    selection="selection_arm",   # "rule" or "model"
+    assigned="group",            # holdout or campaign (Z)
+    contacted="contacted",       # what actually happened (D)
+    planned_holdout_share=0.1,
+)
+data = cf.CausalData(df, outcome="churned_90d", covariates=pre_period_cols, design=design)
+
+res = (cf.experiments.CampaignEstimator(estimands=("itt", "cace"), adjust="lin")
+         .fit(data)
+         .estimate(cf.CampaignEffects()))
+res.table()                          # campaign effect per arm, model effect, selection difference (labelled descriptive)
+res.diagnostics["contamination"]     # rates, gap, who was contaminated
+cf.evaluate.qini(model_scores, data.subset(selection="rule"))   # model ranking on the random arm
+```
+
+`CampaignEffects` joins the query table (Section 3.5), and `CampaignResult`
+the result types (Section 3.7). The design object generalises to more than
+two selection methods and more than two campaign arms (several offers).
+
+### 10.7 Known-truth simulator
+
+`cf.simulate.worlds.campaign_2x2(...)` generates the whole design with every
+quantity known:
+
+| Knob | Options |
+|---|---|
+| base and volumes | eligible base size, volume per selection arm, holdout share, how arms are formed (random split of the base, or overlapping picks) |
+| outcome | binary (churn or conversion) with a chosen base rate, or continuous |
+| response types | mix of persuadables, sure things, lost causes and sleeping dogs, set through the baseline and uplift functions |
+| model quality | the model score is a noisy mix of true uplift and baseline propensity, so one world can have a model that targets responders, one that targets sure things, and one no better than the rule |
+| contamination | rate per holdout group and mechanism: random, by model score, by a value covariate, by baseline propensity |
+| non-delivery | rate and mechanism |
+| failure knobs | exclusion violation (the holdout flag has its own effect), defiers, weak first stage, sample ratio mismatch |
+| heterogeneity | different effects for compliers and always-takers |
+
+`Truth` holds each customer's `Y(0)`, `Y(1)`, compliance type, `Z` and `D`, and
+gives the true ITT, CACE and contact effect per arm, the true interaction on
+each scale, and the true incremental total per policy.
+
+Known-truth tests (Phase 3):
+
+1. **No contamination:** ITT and CACE equal the true campaign effect in each
+   arm; intervals reach nominal coverage; the model effect matches truth.
+2. **Random contamination:** ITT is attenuated by the expected factor; CACE
+   recovers the true complier effect; per-protocol happens to be close, and the
+   "who was contaminated" check shows balance.
+3. **Targeted contamination** (high-value customers added to holdouts): ITT
+   and CACE stay valid; per-protocol and as-treated are biased by the amount
+   the simulator predicts; the imbalance check fires.
+4. **Sure-things model:** B4 − B2 is large, the true interaction is about zero,
+   and the library reports the interaction near zero with the B3 − B1
+   difference labelled as descriptive.
+5. **Contamination gap between arms:** the ITT interaction stays valid; the
+   CACE interaction warning fires.
+6. **Exclusion violation:** CACE is biased by the predicted amount; this is a
+   documented failure mode, and the assumption is listed as untestable.
+7. **Weak first stage:** Anderson–Rubin intervals keep coverage where Wald
+   intervals do not.
+8. **Sample ratio mismatch:** detected.
+
+Reference comparisons: two-stage least squares against statsmodels or
+linearmodels, and DoWhy's instrumental-variable estimator, on identical data.
+
+### 10.8 Questions about a real campaign
+
+To apply this to a real campaign, these need answers first (also in
+Section 12):
+
+- Were the rule and model arms formed by splitting the eligible base at
+  random, or did each method pick from the whole base?
+- Is the first arm random selection or a business rule? (Only a random arm
+  gives a clean evaluation of the model's ranking.)
+- Was holdout decided at random within each arm, and with what planned share?
+- Is actual contact recorded per customer, with dates, including for holdout
+  customers?
+- Is there a record of how the contaminated holdouts came to be contacted
+  (one list, one channel, one date)? It decides whether contamination looks
+  random or targeted.
+
+---
+
+## 11. Roadmap
 
 Each phase ends with a PR that meets its "done" list, a benchmark entry where
 applicable, and Calvin's review. Phases 4 to 6 depend on 1 to 3 but not on each
@@ -789,7 +1033,10 @@ Done when:
 `identify`-driven adjustment, `DifferenceInMeans`, `RegressionAdjustment`,
 `IPW`, `AIPW`, `DML` with cross-fitting and K arms; S/T/X/R/DR learners;
 uplift; validation (overlap, balance, Cinelli–Hazlett sensitivity, E-values,
-refuters, coverage harness, CATE calibration); effect and uplift metrics.
+refuters, coverage harness, CATE calibration); effect and uplift metrics;
+instrumental variables (`Wald`, `TwoStageLS`, Anderson–Rubin intervals); the
+`experiments` module with `FactorialCampaign` and `CampaignEstimator`
+(Section 10) and the `campaign_2x2` world.
 
 Done when:
 - AIPW and DML intervals reach nominal coverage on at least three worlds where
@@ -798,6 +1045,8 @@ Done when:
   sensitivity output.
 - Agreement with EconML and CausalML on the comparison suite.
 - Uplift metrics refuse training rows; multi-arm uplift works on the NBO world.
+- All eight campaign known-truth tests in Section 10.7 pass, including the
+  failure-mode ones, and 2SLS agrees with the reference implementations.
 
 ### Phase 4: counterfactuals
 
@@ -858,7 +1107,7 @@ Done when:
 
 ---
 
-## 11. Open questions
+## 12. Open questions
 
 These change the design, so they are for Calvin to decide. The proposal's
 default is given for each.
@@ -882,10 +1131,14 @@ default is given for each.
    implemented from the paper. Include it, and when?
 7. **Version floor.** Python 3.11+ is proposed. Do any target environments
    (for example a Databricks runtime) need an older Python?
+8. **The B1–B4 campaign setup.** The five questions in Section 10.8 (how the
+   arms were formed, whether the first arm is random or a rule, holdout
+   randomisation, contact records, and how holdouts came to be contacted)
+   decide which estimates in Section 10 are valid for real campaigns.
 
 ---
 
-## 12. Appendix: assumptions and failure modes by method family
+## 13. Appendix: assumptions and failure modes by method family
 
 | Family | Identifying assumptions | Known failure modes | Diagnostics in the result |
 |---|---|---|---|
@@ -900,13 +1153,18 @@ default is given for each.
 | Scenarios | the temporal SCM is correct; interventions inside or declared outside support | silent extrapolation; parameter uncertainty ignored | out-of-support flags, backtest calibration |
 | Policy learning | as CATE, plus correct cost and constraint model | overfitting the value; optimising on noise | held-out doubly robust value with interval, regret in simulation |
 | Network estimators | the exposure mapping is correct; known design probabilities; partial interference or bounded dependence | wrong exposure mapping mixes direct and spillover effects; dense networks give few comparable units | exposure probabilities per unit, sensitivity to the exposure mapping |
+| Campaign ITT | randomised assignment within each selection arm; same measurement across groups | broken randomisation (sample ratio mismatch); for the model effect, arms not drawn from comparable bases | holdout balance, sample ratio test, arm overlap |
+| Instrumental variables (CACE) | randomised instrument, exclusion, monotonicity, relevance | exclusion fails if assignment does more than change contact; weak first stage; complier populations differ between arms | first-stage F, contamination and non-delivery rates, contamination gap, who was contaminated |
 
 ---
 
-## 13. References
+## 14. References
 
+- Anderson, T. W. and Rubin, H. (1949). Estimation of the parameters of a single equation in a complete system of stochastic equations. *Annals of Mathematical Statistics*.
+- Angrist, J., Imbens, G. and Rubin, D. (1996). Identification of causal effects using instrumental variables. *JASA*.
 - Aronow, P. M. and Samii, C. (2017). Estimating average causal effects under general interference. *Annals of Applied Statistics*.
 - Athey, S. and Wager, S. (2021). Policy learning with observational data. *Econometrica*.
+- Balke, A. and Pearl, J. (1997). Bounds on treatment effects from studies with imperfect compliance. *JASA*.
 - Chernozhukov, V. et al. (2018). Double/debiased machine learning for treatment and structural parameters. *Econometrics Journal*.
 - Chernozhukov, V., Demirer, M., Duflo, E. and Fernández-Val, I. Generic machine learning inference on heterogeneous treatment effects (BLP and GATES).
 - Chickering, D. M. (2002). Optimal structure identification with greedy search. *JMLR*.
@@ -918,6 +1176,7 @@ default is given for each.
 - Kennedy, E. H. (2023). Towards optimal doubly robust estimation of heterogeneous causal effects. *Electronic Journal of Statistics*.
 - Künzel, S. et al. (2019). Metalearners for estimating heterogeneous treatment effects using machine learning. *PNAS*.
 - Lei, L. and Candès, E. (2021). Conformal inference of counterfactuals and individual treatment effects. *JRSS B*.
+- Lin, W. (2013). Agnostic notes on regression adjustments to experimental data. *Annals of Applied Statistics*.
 - Nie, X. and Wager, S. (2021). Quasi-oracle estimation of heterogeneous treatment effects. *Biometrika*.
 - Pearl, J. (2009). *Causality*, 2nd edition.
 - Radcliffe, N. (2007). Using control groups to target on predicted lift (Qini).
