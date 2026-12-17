@@ -9,7 +9,7 @@ DERIVED_CANDIDATES = SOURCES + sorted((ROOT / "tests").glob("*.py")) + sorted((R
 
 def test_every_source_file_has_an_apache_header():
     missing = [
-        str(p.relative_to(ROOT))
+        p.relative_to(ROOT).as_posix()
         for p in SOURCES
         if "Apache-2.0" not in p.read_text(encoding="utf-8")[:400]
         and "Licensed under the Apache License, Version 2.0" not in p.read_text(encoding="utf-8")[:1500]
@@ -23,7 +23,7 @@ def test_ported_files_keep_their_attribution_and_are_listed_in_notice():
         head = p.read_text(encoding="utf-8")[:1500]
         for origin in ("PyCausalSim", "pgmpy"):
             if f"Derived from {origin}" in head:
-                rel = str(p.relative_to(ROOT))
+                rel = p.relative_to(ROOT).as_posix()
                 assert "Modified for causal-finder" in head, f"{rel} must say how it was modified"
                 assert rel in notice, f"{rel} is derived from {origin} but is not listed in NOTICE"
 
