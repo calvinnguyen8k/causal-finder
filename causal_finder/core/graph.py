@@ -15,6 +15,11 @@ directed cycle can only exist in a plain :class:`Graph`, never in a DAG.
 Separation uses the walk criterion of Richardson (2003): a walk m-connects
 two nodes given ``Z`` when every collider on it is in ``Z`` and no
 non-collider is. On a DAG this is d-separation.
+
+Portions of this file (``consistent_extension``, the Meek rule 4 check) are
+Derived from PyCausalSim (Apache License 2.0, Copyright 2025-2026 Brian Curry /
+Vector1 Research). Modified for causal-finder: rewritten over hashable node
+sets for the immutable Graph types.
 """
 
 from __future__ import annotations
@@ -558,36 +563,134 @@ class PDAG(Graph):
         return sorted((e.u, e.v) for e in self.edges if e.type == "--")
 
     def apply_meek_rules(self) -> PDAG:
-        """Orient every edge that Meek's rules 1 to 3 compel."""
+        """Orient every edge that Meek's rules 1 to 4 compel.
+
+        Rule 4 only fires when background knowledge has oriented edges that
+        no collider explains; on a pattern built from colliders alone, rules
+        1 to 3 are enough.
+        """
+        directed, undirected = _meek(
+            self.nodes,
+            {(e.u, e.v) for e in self.edges if e.type == "->"},
+            {frozenset((e.u, e.v)) for e in self.edges if e.type == "--"},
+        )
+        return PDAG(self.nodes, _pdag_edges(directed, undirected))
+
+    def consistent_extension(self) -> DAG | None:
+        """A DAG that keeps every arrow, orients every undirected edge and adds no new collider.
+
+        Uses the Dor and Tarsi (1992) algorithm. Returns ``None`` when no such
+        DAG exists (the PDAG is not extendable).
+        """
         directed = {(e.u, e.v) for e in self.edges if e.type == "->"}
         undirected = {frozenset((e.u, e.v)) for e in self.edges if e.type == "--"}
+        parents = consistent_extension(self.nodes, directed, undirected)
+        if parents is None:
+            return None
+        return DAG(self.nodes, [(p, c) for c, ps in parents.items() for p in ps])
 
-        def adj(a, b) -> bool:
-            return (a, b) in directed or (b, a) in directed or frozenset((a, b)) in undirected
 
-        def und(a, b) -> bool:
-            return frozenset((a, b)) in undirected
+def _meek(
+    nodes: Iterable[Hashable], directed: set[tuple], undirected: set[frozenset]
+) -> tuple[set[tuple], set[frozenset]]:
+    """Apply Meek's rules 1 to 4 to sets of directed pairs and undirected pairs (copied, not changed)."""
+    directed, undirected = set(directed), set(undirected)
+    adj: dict[Hashable, set] = {n: set() for n in nodes}
+    for a, b in directed:
+        adj[a].add(b)
+        adj[b].add(a)
+    for p in undirected:
+        a, b = tuple(p)
+        adj[a].add(b)
+        adj[b].add(a)
 
-        changed = True
-        while changed:
-            changed = False
-            for p in list(undirected):
-                for b, c in _pairs(p):
-                    if frozenset((b, c)) not in undirected:
-                        break
-                    # R1: a -> b -- c, a not adjacent to c  =>  b -> c
-                    r1 = any((a, b) in directed and not adj(a, c) for a in self.nodes if a not in (b, c))
-                    # R2: b -> a -> c and b -- c  =>  b -> c
-                    r2 = any((b, a) in directed and (a, c) in directed for a in self.nodes)
-                    # R3: b -- a1, b -- a2, a1 -> c, a2 -> c, a1 not adjacent a2  =>  b -> c
-                    cands = [a for a in self.nodes if und(b, a) and (a, c) in directed]
-                    r3 = any(not adj(a1, a2) for a1, a2 in combinations(cands, 2))
-                    if r1 or r2 or r3:
-                        undirected.discard(frozenset((b, c)))
-                        directed.add((b, c))
-                        changed = True
-                        break
-        return PDAG(self.nodes, _pdag_edges(directed, undirected))
+    def compelled(a: Hashable, b: Hashable) -> bool:
+        others = adj[a] - {b}
+        # R1: c -> a -- b, c and b not adjacent
+        if any((c, a) in directed and c not in adj[b] for c in others):
+            return True
+        # R2: a -> c -> b
+        if any((a, c) in directed and (c, b) in directed for c in others & adj[b]):
+            return True
+        # R3: a -- c1 -> b, a -- c2 -> b, c1 and c2 not adjacent
+        mids = [c for c in others & adj[b] if frozenset((a, c)) in undirected and (c, b) in directed]
+        if any(c2 not in adj[c1] for c1, c2 in combinations(mids, 2)):
+            return True
+        # R4: d -> c -> b, a adjacent to c and d, d and b not adjacent
+        return any(
+            (c, b) in directed and (d, c) in directed and d != b and d not in adj[b]
+            for c in others & adj[b]
+            for d in others - {c}
+        )
+
+    def reaches(start: Hashable, goal: Hashable) -> bool:
+        seen, stack = {start}, [start]
+        while stack:
+            u = stack.pop()
+            for w in adj[u]:
+                if (u, w) in directed and w not in seen:
+                    if w == goal:
+                        return True
+                    seen.add(w)
+                    stack.append(w)
+        return False
+
+    changed = True
+    while changed:
+        changed = False
+        for p in sorted(undirected, key=lambda q: sorted(map(_key, q))):
+            a, b = sorted(p, key=_key)
+            for x, y in ((a, b), (b, a)):
+                # The rules never close a cycle on a valid pattern; on one built from conflicting sample
+                # evidence they could, and such an orientation is skipped.
+                if compelled(x, y) and not reaches(y, x):
+                    undirected.discard(p)
+                    directed.add((x, y))
+                    changed = True
+                    break
+    return directed, undirected
+
+
+def consistent_extension(
+    nodes: Iterable[Hashable], directed: set[tuple], undirected: set[frozenset]
+) -> dict[Hashable, set] | None:
+    """Dor and Tarsi (1992): parents of each node in a consistent DAG extension, or ``None``.
+
+    Repeatedly removes a node ``x`` that has no outgoing arrow among the
+    remaining nodes and whose undirected neighbours are adjacent to all of
+    ``x``'s other remaining neighbours, orienting its undirected edges into it.
+    """
+    nodes = list(nodes)
+    adj: dict[Hashable, set] = {n: set() for n in nodes}
+    children: dict[Hashable, set] = {n: set() for n in nodes}
+    und: dict[Hashable, set] = {n: set() for n in nodes}
+    result: dict[Hashable, set] = {n: set() for n in nodes}
+    for a, b in directed:
+        adj[a].add(b)
+        adj[b].add(a)
+        children[a].add(b)
+        result[b].add(a)
+    for p in undirected:
+        a, b = tuple(p)
+        adj[a].add(b)
+        adj[b].add(a)
+        und[a].add(b)
+        und[b].add(a)
+    remaining = set(nodes)
+    while remaining:
+        chosen = None
+        for x in nodes:
+            if x not in remaining or children[x] & remaining:
+                continue
+            around = adj[x] & remaining
+            if all((around - {y}) <= adj[y] for y in und[x] & remaining):
+                chosen = x
+                break
+        if chosen is None:
+            return None
+        result[chosen] |= und[chosen] & remaining
+        remaining.discard(chosen)
+    return result
 
 
 class ADMG(Graph):
@@ -664,6 +767,21 @@ class TimeGraph:
                     edges.append((f"{e.source}[{t - e.lag}]", f"{e.target}[{t}]"))
         nodes = [f"{v}[{t}]" for t in range(n_steps) for v in self._order]
         return DAG(nodes, edges)
+
+    def to_dict(self) -> dict:
+        return {
+            "kind": "time",
+            "variables": [str(v) for v in self.variables],
+            "edges": [[str(e.source), str(e.target), e.lag] for e in sorted(self.edges, key=str)],
+        }
+
+    def __eq__(self, other: object) -> bool:
+        return (
+            isinstance(other, TimeGraph) and set(self.variables) == set(other.variables) and self.edges == other.edges
+        )
+
+    def __hash__(self) -> int:
+        return hash((frozenset(self.variables), self.edges))
 
     def __repr__(self) -> str:
         es = ", ".join(f"{e.source} -({e.lag})-> {e.target}" for e in sorted(self.edges, key=str))

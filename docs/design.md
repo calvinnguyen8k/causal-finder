@@ -292,7 +292,7 @@ All methods share a base class (Section 4). The families:
 
 | Family | Base class | Examples |
 |---|---|---|
-| Discovery | `Discoverer` | `PC`, `GES`, `DirectLiNGAM`, `ICALiNGAM`, `VARLiNGAM`, `NOTEARS`, `Granger`, `BootstrapEnsemble` |
+| Discovery | `Discoverer` | `PC`, `GES`, `Hybrid`, `DirectLiNGAM`, `ICALiNGAM`, `VARLiNGAM`, `NOTEARS`, `Granger`, `BootstrapEnsemble` |
 | Effect estimation | `Estimator` | `DifferenceInMeans`, `RegressionAdjustment`, `IPW`, `AIPW`, `DML` (PLR, IRM), `Wald`, `TwoStageLS` (instrumental variables) |
 | Experiments | `Estimator` | `CampaignEstimator` for factorial campaign designs with non-compliance (Section 10) |
 | Heterogeneous effects | `CATEEstimator` | `SLearner`, `TLearner`, `XLearner`, `RLearner`, `DRLearner` |
@@ -501,7 +501,7 @@ causal_finder/
   discovery/
     ci_tests.py          # Fisher-z, G-squared, mixed (conditional Gaussian / regression LRT)
     scores.py            # Gaussian BIC, BDeu, conditional-Gaussian BIC
-    pc.py  ges.py  lingam.py  notears.py  granger.py  ensemble.py
+    pc.py  ges.py (GES, GES/PC hybrid)  lingam.py  notears.py  granger.py (lags, Granger)  ensemble.py
   estimation/
     ate.py               # DifferenceInMeans, RegressionAdjustment, IPW, AIPW
     dml.py               # DML (PLR, IRM)
@@ -707,7 +707,7 @@ SHD bounds.
 |---|---|---|
 | `PC`, `GES` | causal-learn | same skeleton and orientations with the same test and alpha (PC); same CPDAG under the same score (GES) |
 | `DirectLiNGAM`, `ICALiNGAM`, `VARLiNGAM` | lingam | same causal order and adjacency within tolerance |
-| `NOTEARS` | causal-learn or gcastle (Apache-2.0) | SHD to truth comparable over seeds |
+| `NOTEARS` | causal-learn or gcastle (Apache-2.0) | SHD to truth comparable over seeds (not run in Phase 2: causal-learn has no NOTEARS and gcastle needs PyTorch; see docs/discovery.md) |
 | `Granger` | statsmodels | identical F-statistics on the same lags |
 | `AIPW`, `DML` | EconML (`LinearDML`, `DRLearner`), DoWhy | point estimate within one standard error when given identical folds and nuisance models |
 | `S/T/X/DR` learners | CausalML, EconML | CATE predictions correlated above a stated threshold, ATE within one standard error |

@@ -8,8 +8,9 @@ answer unit-level counterfactuals, and simulate scenarios and agents, with
 validation built into every result. The architecture is in
 [docs/design.md](docs/design.md).
 
-**Status:** pre-alpha. Phase 1 (core types and simulation with known truth) is
-in place; discovery and estimation come next (see the roadmap in the design doc).
+**Status:** pre-alpha. Phase 1 (core types and simulation with known truth) and
+Phase 2 (causal discovery) are in place; estimation and validation come next
+(see the roadmap in the design doc).
 
 ## Install (development)
 
@@ -29,23 +30,44 @@ import causal_finder as cf
 
 # A synthetic churn world: retention offers, churn as yes/no and as time to churn.
 ds = cf.simulate.worlds.churn(n=20_000, hidden_confounding=0.5, random_state=0)
-ds.data                      # observed columns, with roles (treatment, outcome, covariates)
-ds.truth.admg                # true graph over observed variables (hidden confounding as <->)
+ds.data  # observed columns, with roles (treatment, outcome, covariates)
+ds.truth.admg  # true graph over observed variables (hidden confounding as <->)
 
 # Exact answers to causal questions, from the stored noise of every customer
 ds.truth.answer(cf.ATE("offer", "churned_6m", contrast=("fee_waiver", "none")))
 ds.truth.answer(cf.SurvivalEffect("offer", "churn", ("rate_bump", "none"), horizon=12, measure="rmst"))
-ds.truth.answer(cf.ITE("offer", "churned_6m", ("fee_waiver", "none")))     # per customer
+ds.truth.answer(cf.ITE("offer", "churned_6m", ("fee_waiver", "none")))  # per customer
 
 # Identification from a graph
 g = cf.DAG(edges=["u -> t", "u -> y", "t -> m", "m -> y"])
-cf.identify(g, "t", "y", hidden=["u"])     # front-door through m
+cf.identify(g, "t", "y", hidden=["u"])  # front-door through m
 
 # Build your own world
 from causal_finder.simulate import SCM, Linear, Threshold, simulate
+
 scm = SCM({"z": Linear(), "t": Threshold({"z": 1.0}), "y": Linear({"t": 2.0, "z": 1.0})})
 train, test = simulate(scm, 10_000, random_state=1, treatment="t", outcome="y").split(0.5, random_state=2)
 ```
+
+## Discovery
+
+```python
+from causal_finder.discovery import PC, GES, DirectLiNGAM, BootstrapEnsemble
+from causal_finder.simulate import random_dag, linear_gaussian_scm
+
+ds = simulate(
+    linear_gaussian_scm(random_dag(8, random_state=0), noise="uniform", random_state=0), 5_000, random_state=0
+)
+res = PC(alpha=0.01).fit(ds.data).estimate()  # Markov equivalence class (CPDAG)
+cf.evaluate.score(res, ds.truth)  # SHD, adjacency and arrowhead precision/recall
+DirectLiNGAM().fit(ds.data).estimate().estimate  # a full DAG: non-Gaussian noise identifies directions
+BootstrapEnsemble(GES(), n_bootstrap=50).fit(ds.data).estimate().edge_confidence
+```
+
+PC, GES, a GES/PC hybrid, DirectLiNGAM, ICA-LiNGAM, NOTEARS, VAR-LiNGAM and
+Granger, with mixed-type tests and scores, background knowledge and bootstrap
+edge stability. What each assumes, how each fails, and the benchmark are in
+[docs/discovery.md](docs/discovery.md).
 
 All worlds are synthetic. No real customer data, schemas or business details
 are used anywhere in this project.
