@@ -77,6 +77,8 @@ class BootstrapEnsemble(Discoverer):
         this share of resamples; it then takes its most frequent orientation.
     random_state : int, optional
 
+    Notes
+    -----
     Panels with ``time`` are resampled by whole unit. The result carries
     ``edge_confidence`` (``{(u, type, v): share}``) and ``edge_frequencies_``
     (a table with adjacency and orientation shares).

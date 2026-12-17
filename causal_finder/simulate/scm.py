@@ -40,6 +40,8 @@ class SCM:
     cuts : mapping, optional
         Internal: built by :meth:`cut`.
 
+    Notes
+    -----
     >>> from causal_finder.simulate.mechanisms import Linear
     >>> scm = SCM({"z": Linear(), "t": Linear({"z": 1.0}), "y": Linear({"t": 2.0, "z": 1.0})})
     >>> sorted(scm.graph.parents("y"))

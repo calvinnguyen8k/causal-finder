@@ -223,6 +223,8 @@ class GES(_ScoreBased):
         Cap on the number of parents of any variable.
     variables, tiers, required, forbidden : as for :class:`PC`.
 
+    Notes
+    -----
     Returns a CPDAG. The search is exhaustive over the GES operators, so its
     cost grows quickly with the number of neighbours; use ``max_parents`` on
     dense or wide data.

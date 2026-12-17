@@ -248,6 +248,8 @@ class DirectLiNGAM(_LiNGAMBase):
     variables, tiers, required, forbidden : as for :class:`PC`. Tiers and
         required edges constrain the causal order; forbidden edges are pruned.
 
+    Notes
+    -----
     Returns a DAG with edge weights in ``weights_`` (``weights_.loc[a, b]`` is
     the direct effect of ``a`` on ``b``).
     """

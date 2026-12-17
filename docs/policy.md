@@ -121,7 +121,7 @@ by simulation and agrees with them.
   was within 5% of the spread of the estimates. A depth-2 tree policy: 92%
   over 150 samples. The slow test repeats this with 100 samples.
 - **Regret**: benchmarks/policy.py, results in
-  [benchmarks/results/policy.md](../benchmarks/results/policy.md): 20
+  [benchmarks/results/policy.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/policy.md): 20
   training seeds of 20,000 rows, regret with a 95% interval over seeds. The
   default learner's mean regret was 0.91 of an optimum of 18.68 without
   constraints and 1.16 of 9.74 with the budget and share, meeting the
