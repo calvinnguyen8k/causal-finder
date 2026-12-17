@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The causal-finder authors
+"""Effect estimation: average effects of a treatment, with diagnostics.
+
+- ``DifferenceInMeans``: randomised treatment; no models.
+- ``RegressionAdjustment``: least squares per arm; right if the outcome is
+  linear within each arm, or under randomisation.
+- ``IPW``: propensity model; right if that model is.
+- ``AIPW``: outcome model per arm and propensity model, cross-fitted;
+  consistent if either is right, valid intervals when both are learned well.
+- ``DML(model="irm")``: the same score as AIPW.
+- ``DML(model="plr")``: partially linear model for binary, multi-arm or
+  continuous treatments; the ATE only if the effect is constant.
+
+The first five answer the ATE, ATT and ATC.
+
+All need no unmeasured confounding given the adjustment set (except
+``DifferenceInMeans``, which needs randomisation). Pass ``graph=`` to ``fit``
+to have the adjustment set chosen by :func:`causal_finder.identify`.
+See docs/estimation.md.
+"""
+
+from .ate import AIPW, IPW, DifferenceInMeans, RegressionAdjustment, aipw_score, ipw_score
+from .dml import DML, plr_score
+from .nuisance import make_model
+
+__all__ = [
+    "DifferenceInMeans",
+    "RegressionAdjustment",
+    "IPW",
+    "AIPW",
+    "DML",
+    "aipw_score",
+    "ipw_score",
+    "plr_score",
+    "make_model",
+]
