@@ -214,3 +214,16 @@ class Scenario(Query):
         plan = {k: dict(v) for k, v in self.plan.items()}
         plan.setdefault(t, {}).update(values)
         return Scenario(self.name, plan)
+
+
+@dataclass(frozen=True)
+class CampaignEffects(Query):
+    """The effects a factorial campaign test answers (docs/design.md, Section 10).
+
+    For each selection arm, the campaign effect (ITT, and CACE when contact
+    is recorded); for each other arm against the reference arm, the model
+    effect (the interaction); and, labelled as descriptive, the difference
+    between selected populations. ``outcome`` defaults to the data's outcome.
+    """
+
+    outcome: Hashable | None = None

@@ -65,8 +65,10 @@ jobs:
       # only statsmodels and matplotlib.
       - run: pip install matplotlib
       - run: pip install --no-deps PySensemakr
+      # IV reference: linearmodels (two-stage least squares, robust and clustered errors)
+      - run: pip install linearmodels
       # fail here, rather than skip the comparisons, if a reference library cannot be imported
-      - run: python -c "import causallearn, lingam, statsmodels, pgmpy, doubleml, econml, dowhy, causalml, sensemakr"
+      - run: python -c "import causallearn, lingam, statsmodels, pgmpy, doubleml, econml, dowhy, causalml, sensemakr, linearmodels"
       - run: pytest -n auto -m "slow or reference"
         env:
           OMP_NUM_THREADS: "1"

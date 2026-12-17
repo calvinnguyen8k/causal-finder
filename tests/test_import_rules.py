@@ -12,6 +12,7 @@ ALLOWED = {
     "discovery": {"core", "discovery"},
     "estimation": {"core", "estimation", "validate"},
     "validate": {"core", "validate"},
+    "experiments": {"core", "estimation", "validate", "experiments"},
 }
 CORE_DEPS = {"numpy", "scipy", "pandas", "sklearn"}
 

@@ -123,19 +123,24 @@ class Uncertainty:
     """Sampling uncertainty of an estimate.
 
     ``kind`` names where it comes from: ``influence-function``, ``bootstrap``,
-    ``analytic``, ``posterior``, ``conformal`` or ``monte-carlo``. With
-    ``draws`` (bootstrap or posterior draws), intervals are percentiles;
-    otherwise they are normal intervals from ``se``.
+    ``analytic``, ``posterior``, ``conformal``, ``monte-carlo`` or
+    ``anderson-rubin``. With ``interval`` (a function of the level), intervals
+    come from it (for example test inversion); with ``draws`` (bootstrap or
+    posterior draws), they are percentiles; otherwise they are normal
+    intervals from ``se``.
     """
 
     se: Any = None
     kind: str = "analytic"
     draws: np.ndarray | None = None
     estimate: Any = None
+    interval: Any = None  # optional callable level -> (lo, hi), for intervals that are not estimate +- z se
 
     def ci(self, level: float = 0.95) -> tuple[Any, Any]:
         if not 0 < level < 1:
             raise ValueError("level is between 0 and 1")
+        if self.interval is not None:
+            return self.interval(level)
         a = (1 - level) / 2
         if self.draws is not None:
             d = np.asarray(self.draws)

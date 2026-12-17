@@ -720,7 +720,7 @@ SHD bounds.
 | `AIPW.sensitivity`, `DML.sensitivity` | DoubleML `sensitivity_analysis`, `sensitivity_benchmark` | identical bounds, robustness value and benchmark strengths given the same folds (checked in Phase 3; the bounds' standard errors are exchanged in DoubleML 0.11, see docs/sensitivity.md) |
 | `e_value` | DoWhy `EValueSensitivityAnalyzer` | identical E-values for risk ratios, odds ratios and standardised differences (checked in Phase 3) |
 | `FittedSCM` counterfactuals | DoWhy `gcm` | same counterfactual samples for additive noise models |
-| `TwoStageLS`, `CampaignEstimator` (CACE) | statsmodels or linearmodels, DoWhy IV estimator | identical point estimates and robust standard errors on identical data |
+| `TwoStageLS`, `Wald`, `CampaignEstimator` (CACE) | linearmodels `IV2SLS`, DoWhy IV estimator | identical point estimates and robust standard errors on identical data (checked in Phase 3: estimates and HC0, HC1 and clustered errors equal linearmodels to 1e-8, the robust first-stage F equals its partial F, and `Wald` equals DoWhy; see docs/experiments.md) |
 
 Where a reference and causal-finder disagree, the known truth decides, and the
 disagreement is written up in the benchmark notes.
@@ -863,7 +863,8 @@ Estimands reported, per selection arm and for the interaction:
   - *relevance*: assignment clearly changes the contact rate.
 - **Not identified:** the effect of contact on always-takers, and so the
   average effect of contact over everyone. The result says so; for binary
-  outcomes it can report Balke–Pearl bounds instead of a point.
+  outcomes it can report Balke–Pearl bounds instead of a point (not yet
+  implemented after Phase 3; see docs/experiments.md).
 
 What the library does **not** do by default:
 
@@ -903,7 +904,9 @@ Each is a `Check` on the result (Section 3.7):
   unbiased under randomisation and usually narrows the interval.
 - Interaction: the saturated regression `Y ~ S * Z` (plus centred covariates)
   with robust standard errors, so the four group means and all contrasts come
-  from one fit with a joint covariance.
+  from one fit with a joint covariance. (Phase 3: fitted as one stacked
+  regression with per-arm blocks, which is the same model; each arm's HC2
+  error is then exactly its Neyman variance.)
 - CACE and its interaction: two-stage least squares with `Z` and `S × Z` as
   instruments for `D` and `S × D`, robust standard errors, Anderson–Rubin
   intervals when the first stage is weak.
@@ -921,13 +924,18 @@ design = cf.experiments.FactorialCampaign(
     contacted="contacted",  # what actually happened (D)
     planned_holdout_share=0.1,
 )
-data = cf.CausalData(df, outcome="churned_90d", covariates=pre_period_cols, design=design)
+data = cf.CausalData(df, treatment="contacted", outcome="churned_90d", covariates=pre_period_cols)
 
-res = cf.experiments.CampaignEstimator(estimands=("itt", "cace"), adjust="lin").fit(data).estimate(cf.CampaignEffects())
+res = cf.experiments.CampaignEstimator(design, estimands=("itt", "cace"), adjust="lin").fit(data).estimate()
 res.table()  # campaign effect per arm, model effect, selection difference (labelled descriptive)
-res.diagnostics["contamination"]  # rates, gap, who was contaminated
+res.diagnostics["contamination[model]"]  # rates; also who_contaminated[arm], contamination_gap[model - rule]
 cf.evaluate.qini(model_scores, data.subset(selection="rule"))  # model ranking on the random arm
 ```
+
+(Phase 3: the design is passed to the estimator rather than stored on
+`CausalData`, which keeps the data object free of experiment-specific roles.
+Checks are named per arm, for example `contamination[rule]`. See
+docs/experiments.md.)
 
 `CampaignEffects` joins the query table (Section 3.5), and `CampaignResult`
 the result types (Section 3.7). The design object generalises to more than
