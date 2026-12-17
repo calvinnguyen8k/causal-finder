@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The causal-finder authors
+"""causal-finder: find causes, measure effects, simulate what's next.
+
+>>> import causal_finder as cf
+>>> ds = cf.simulate.worlds.churn(n=2_000, random_state=0)
+>>> round(ds.truth.answer(cf.ATE("offer", "churned_6m", ("fee_waiver", "none"))), 2) < 0
+True
+"""
+
+from . import evaluate, simulate
+from ._version import __version__
+from .core import *  # noqa: F403
+from .core import __all__ as _core_all
+
+__all__ = ["__version__", "simulate", "evaluate", *_core_all]

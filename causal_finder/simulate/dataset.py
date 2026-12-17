@@ -1,0 +1,347 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The causal-finder authors
+"""Simulated data that carries its own truth.
+
+``SimulatedDataset`` holds the observed data, the model that made it and the
+noise of every unit. ``Truth`` answers every query exactly from them (Section
+3.4 of docs/design.md).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Hashable, Iterable, Mapping
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from ..core.data import CausalData
+from ..core.graph import ADMG, DAG, PDAG
+from ..core.query import ATE, CATE, ITE, Counterfactual, NetworkEffects, Query, Structure, SurvivalEffect, Uplift
+from ..core.random import RandomState, check_random_state
+from ..core.variables import VariableSpec, VarKind
+from .scm import SCM, Noise, Values
+
+
+class Truth:
+    """Exact answers for one set of units of a simulated world.
+
+    Potential outcomes are computed on the whole simulated population (so
+    interference between units is respected) and then restricted to this
+    object's rows.
+    """
+
+    def __init__(
+        self,
+        scm: SCM,
+        noise: Noise,
+        rows: np.ndarray,
+        index: pd.Index,
+        factual: Values,
+        specs: Mapping[str, VariableSpec] | None = None,
+        seed: int = 0,
+    ) -> None:
+        self.scm = scm
+        self._noise = noise
+        self._rows = np.asarray(rows, dtype=int)
+        self._index = index
+        self._factual = factual
+        self._specs = dict(specs or {})
+        self._seed = seed
+        self._cache: dict = {}
+
+    # ------------------------------------------------------------------ graphs
+    @property
+    def graph(self) -> DAG:
+        """The full causal graph, hidden variables included."""
+        return self.scm.graph
+
+    @property
+    def admg(self) -> ADMG:
+        """The graph over observed variables (latent projection)."""
+        return self.scm.graph.latent_projection(self.scm.hidden)
+
+    @property
+    def cpdag(self) -> PDAG:
+        """The Markov equivalence class of the observed graph. Only defined without hidden variables."""
+        if self.scm.hidden:
+            raise ValueError("with hidden variables the observed graph is an ADMG; use .admg (a PAG comes later)")
+        return self.scm.graph.to_cpdag()
+
+    # ------------------------------------------------------------------ potential outcomes
+    def _world(self, do: Mapping[str, Any]) -> Values:
+        key = tuple(sorted((k, _hashable(v)) for k, v in do.items()))
+        if key not in self._cache:
+            self._cache[key] = self.scm.do(do).evaluate(self._noise, random_state=self._seed)
+        return self._cache[key]
+
+    def _arm_codes(self, treatment: str, arm: Any) -> Any:
+        return self.scm._encode(treatment, arm)
+
+    def potential_outcomes(self, treatment: str, outcome: str, arms: Iterable[Any] = (0, 1)) -> pd.DataFrame:
+        """``Y(arm)`` for every unit and arm, with the same noise in each arm."""
+        out = {}
+        for a in arms:
+            out[a] = self.scm.decode(outcome, self._world({treatment: a})[outcome][self._rows])
+        return pd.DataFrame(out, index=self._index)
+
+    def _population_mask(self, treatment: str, arm: Any, reference: Any, population: str) -> np.ndarray:
+        if population == "all":
+            return np.ones(len(self._rows), dtype=bool)
+        t = self._factual[treatment][self._rows]
+        target = arm if population == "treated" else reference
+        return t == self._arm_codes(treatment, target)
+
+    # ------------------------------------------------------------------ queries
+    def answer(self, query: Query) -> Any:
+        """The true value of any supported query."""
+        if isinstance(query, Structure):
+            return self.admg if self.scm.hidden else self.graph
+        if isinstance(query, ATE):
+            return self.ate(query)
+        if isinstance(query, CATE):
+            return self.cate(query)
+        if isinstance(query, ITE):
+            return self.ite(query)
+        if isinstance(query, Uplift):
+            return self.uplift(query)
+        if isinstance(query, Counterfactual):
+            return self.counterfactual(query)
+        if isinstance(query, SurvivalEffect):
+            return self.survival_effect(query)
+        if isinstance(query, NetworkEffects):
+            return self.network_effects(query)
+        raise TypeError(f"no truth for {type(query).__name__}")
+
+    def ate(self, query: ATE, n_mc: int = 200_000) -> float:
+        """Sample ATE/ATT/ATC over these units, or the superpopulation value by a fresh large draw."""
+        t, y, (a, b) = query.treatment, query.outcome, query.contrast
+        if query.scope == "superpopulation":
+            if getattr(self.scm, "fixed_population", False):
+                raise ValueError("a network world is a fixed population; use scope='sample'")
+            rng = np.random.default_rng([self._seed, 1])
+            noise = self.scm.sample_noise(n_mc, rng)
+            f = self.scm.evaluate(noise, rng)
+            ya = self.scm.do({t: a}).evaluate(noise, rng)[y]
+            yb = self.scm.do({t: b}).evaluate(noise, rng)[y]
+            mask = np.ones(n_mc, dtype=bool)
+            if query.population != "all":
+                target = a if query.population == "treated" else b
+                mask = f[t] == self._arm_codes(t, target)
+            return float(np.mean(ya[mask] - yb[mask]))
+        ya = self._world({t: a})[y][self._rows]
+        yb = self._world({t: b})[y][self._rows]
+        mask = self._population_mask(t, a, b, query.population)
+        if not mask.any():
+            raise ValueError(f"no units in population {query.population!r}")
+        return float(np.mean(ya[mask] - yb[mask]))
+
+    def ite(self, query: ITE) -> pd.Series:
+        t, y, (a, b) = query.treatment, query.outcome, query.contrast
+        d = self._world({t: a})[y][self._rows] - self._world({t: b})[y][self._rows]
+        return pd.Series(d, index=self._index, name=f"ite[{a} vs {b}]")
+
+    def cate(self, query: CATE, X: pd.DataFrame | None = None, n_mc: int = 400, chunk: int = 2_000) -> pd.Series:
+        """``E[Y(a) - Y(b) | by]`` by Monte Carlo over the noise of everything not in ``by``.
+
+        ``by`` must contain its own ancestors, so that conditioning on it is the
+        same as fixing it. Pass ``X`` to evaluate at new covariate values.
+        """
+        t, y, (a, b), by = query.treatment, query.outcome, query.contrast, list(query.by)
+        g = self.scm.graph
+        missing = g.ancestors(by) - set(by)
+        if missing:
+            raise ValueError(
+                f"CATE truth needs by= to include its ancestors; add {sorted(missing)} "
+                "(or condition on fewer variables)"
+            )
+        if t in by or g.descendants(t) & set(by):
+            raise ValueError("by= must not contain the treatment or its descendants")
+        if getattr(self.scm, "fixed_population", False):
+            raise ValueError("CATE truth by resampling is not defined for a network world")
+        if X is None:
+            fixed = {v: self._factual[v][self._rows] for v in by}
+            index = self._index
+        else:
+            fixed = {v: np.asarray(self.scm._encode(v, X[v].to_numpy())) for v in by}
+            index = X.index
+        n = len(next(iter(fixed.values())))
+        rng = np.random.default_rng([self._seed, 2])
+        out = np.empty(n)
+        for start in range(0, n, chunk):
+            stop = min(n, start + chunk)
+            m = stop - start
+            rep = {v: np.repeat(fixed[v][start:stop], n_mc) for v in by}
+            noise = self.scm.sample_noise(m * n_mc, rng)
+            fixed_scm = self.scm._do_codes(rep)
+            ya = fixed_scm.do({t: a}).evaluate(noise, rng)[y]
+            yb = fixed_scm.do({t: b}).evaluate(noise, rng)[y]
+            out[start:stop] = (ya - yb).reshape(m, n_mc).mean(axis=1)
+        return pd.Series(out, index=index, name=f"cate[{a} vs {b}]")
+
+    def uplift(self, query: Uplift) -> pd.DataFrame:
+        """Per-unit effect of each arm against control (CATE if ``by`` is given, else ITE)."""
+        cols = {}
+        for arm, ctrl in query.contrasts():
+            if query.by:
+                cols[arm] = self.cate(CATE(query.treatment, query.outcome, (arm, ctrl), by=query.by))
+            else:
+                cols[arm] = self.ite(ITE(query.treatment, query.outcome, (arm, ctrl)))
+        return pd.DataFrame(cols, index=self._index)
+
+    def counterfactual(self, query: Counterfactual) -> pd.DataFrame:
+        """Each unit's outcome(s) under ``do``, with its own noise."""
+        if query.evidence:
+            raise ValueError("evidence is implied by the stored noise in a simulation; leave it out")
+        world = self._world(dict(query.do))
+        rows, index = self._rows, self._index
+        if query.units is not None:
+            pos = self._index.get_indexer(list(query.units))
+            if (pos < 0).any():
+                raise KeyError("some units are not in this dataset")
+            rows, index = rows[pos], index[pos]
+        return pd.DataFrame({o: self.scm.decode(o, world[o][rows]) for o in query.outcomes}, index=index)
+
+    def survival_effect(self, query: SurvivalEffect) -> float:
+        spec = self._specs.get(query.outcome)
+        if spec is None or spec.kind is not VarKind.TIME_TO_EVENT or not spec.latent_time:
+            raise ValueError(f"{query.outcome!r} is not a time-to-event variable with a latent_time in this world")
+        t, (a, b), h = query.treatment, query.contrast, query.horizon
+        ta = self._world({t: a})[spec.latent_time][self._rows]
+        tb = self._world({t: b})[spec.latent_time][self._rows]
+        mask = self._population_mask(t, a, b, query.population)
+        ta, tb = ta[mask], tb[mask]
+        if query.measure == "survival":
+            return float(np.mean(ta > h) - np.mean(tb > h))
+        if query.measure == "risk":
+            return float(np.mean(ta <= h) - np.mean(tb <= h))
+        return float(np.mean(np.minimum(ta, h)) - np.mean(np.minimum(tb, h)))
+
+    def network_effects(self, query: NetworkEffects) -> dict[str, float]:
+        from .network import network_effects_truth
+
+        return network_effects_truth(self.scm, self._noise, query, self._rows, seed=self._seed)
+
+
+class SimulatedDataset:
+    """Observed data, the model that generated it, and the truth.
+
+    Attributes
+    ----------
+    data : CausalData
+        Observed columns only, with roles.
+    scm : SCM
+        The generating model.
+    truth : Truth
+        Exact answers for these rows.
+    full : DataFrame
+        Every variable, hidden ones included.
+    """
+
+    def __init__(
+        self,
+        scm: SCM,
+        noise: Noise,
+        factual: Values,
+        rows: np.ndarray | None = None,
+        index: pd.Index | None = None,
+        roles: Mapping[str, Any] | None = None,
+        extra_specs: Iterable[VariableSpec] = (),
+        seed: int = 0,
+        drop: Iterable[str] = (),
+        name: str = "",
+    ) -> None:
+        self.scm = scm
+        self.name = name
+        self._noise = noise
+        self._factual = factual
+        n_total = len(next(v for v in factual.values()))
+        self._rows = np.arange(n_total) if rows is None else np.asarray(rows, dtype=int)
+        self._index = pd.RangeIndex(len(self._rows)) if index is None else index
+        self._roles = dict(roles or {})
+        self._extra_specs = list(extra_specs)
+        self._drop = set(drop)
+        self._seed = seed
+        full = scm.to_frame({k: v[self._rows] for k, v in factual.items()}, index=self._index)
+        self.full = full
+        obs_cols = [c for c in scm.observed if c not in self._drop]
+        types: dict[str, Any] = {c: VariableSpec(c, scm.specs[c].kind, levels=scm.specs[c].levels) for c in obs_cols}
+        for s in self._extra_specs:
+            types[s.name] = s
+        network = getattr(scm, "adjacency", None)
+        if network is not None and rows is not None:
+            network = network[self._rows][:, self._rows]
+        self.data = CausalData(full[obs_cols], types=types, network=network, **self._roles)
+        self.truth = Truth(scm, noise, self._rows, self._index, factual, specs=types, seed=seed)
+
+    @property
+    def graph(self) -> DAG:
+        return self.scm.graph
+
+    def __len__(self) -> int:
+        return len(self._rows)
+
+    def __repr__(self) -> str:
+        label = f"{self.name}: " if self.name else ""
+        hidden = sorted(self.scm.hidden)
+        return f"SimulatedDataset({label}n={len(self)}, observed={len(self.data.columns)}, hidden={hidden})"
+
+    def _subset(self, pos: np.ndarray) -> SimulatedDataset:
+        return SimulatedDataset(
+            self.scm,
+            self._noise,
+            self._factual,
+            rows=self._rows[pos],
+            index=self._index[pos],
+            roles=self._roles,
+            extra_specs=self._extra_specs,
+            seed=self._seed,
+            drop=self._drop,
+            name=self.name,
+        )
+
+    def split(
+        self, test_size: float = 0.5, random_state: RandomState = None
+    ) -> tuple[SimulatedDataset, SimulatedDataset]:
+        """``(train, test)``: each has its own data and a truth restricted to its rows."""
+        if getattr(self.scm, "fixed_population", False):
+            raise ValueError("units on a network interact; split by cluster instead of by row")
+        if not 0 < test_size < 1:
+            raise ValueError("test_size is a fraction between 0 and 1")
+        rng = check_random_state(random_state)
+        perm = rng.permutation(len(self._rows))
+        k = int(round(test_size * len(perm)))
+        test, train = np.sort(perm[:k]), np.sort(perm[k:])
+        return self._subset(train), self._subset(test)
+
+
+def simulate(
+    scm: SCM,
+    n: int,
+    random_state: RandomState = None,
+    treatment: Hashable | None = None,
+    outcome: Hashable | None = None,
+    covariates: Iterable[Hashable] | None = None,
+    extra_specs: Iterable[VariableSpec] = (),
+    drop: Iterable[str] = (),
+    name: str = "",
+) -> SimulatedDataset:
+    """Draw ``n`` units from ``scm`` and wrap them with their truth."""
+    if isinstance(random_state, np.random.Generator):
+        seed = int(random_state.integers(2**31))
+        rng = random_state
+    else:
+        seed = int(random_state) if random_state is not None else int(np.random.SeedSequence().entropy % 2**31)
+        rng = np.random.default_rng(seed)
+    noise = scm.sample_noise(n, rng)
+    factual = scm.evaluate(noise, rng)
+    roles = {
+        k: v for k, v in {"treatment": treatment, "outcome": outcome, "covariates": covariates}.items() if v is not None
+    }
+    return SimulatedDataset(scm, noise, factual, roles=roles, extra_specs=extra_specs, seed=seed, drop=drop, name=name)
+
+
+def _hashable(v: Any) -> Any:
+    if isinstance(v, np.ndarray):
+        return (v.shape, v.tobytes())
+    return v
