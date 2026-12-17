@@ -151,6 +151,39 @@ class Counterfactual(Query):
 
 
 @dataclass(frozen=True)
+class ProbabilityOfCausation(_Contrast):
+    """Probabilities of causation for a binary outcome (Pearl, 1999; Tian and Pearl, 2000).
+
+    With ``x`` the arm, ``x'`` the reference, ``y`` the outcome at
+    ``outcome_value`` and ``y'`` the outcome at any other value:
+
+    - ``measure="pns"`` (necessity and sufficiency): ``P(Y(x) = y, Y(x') = y')``,
+      the share of units whose outcome the treatment switches on.
+    - ``measure="pn"`` (necessity): ``P(Y(x') = y' | X = x, Y = y)``, among units
+      treated with ``x`` that had the outcome, the share who would not have had
+      it under ``x'``.
+    - ``measure="ps"`` (sufficiency): ``P(Y(x) = y | X = x', Y = y')``, among
+      units with ``x'`` and without the outcome, the share who would have had it
+      under ``x``.
+
+    These are not identified from data in general; estimators return bounds.
+    ``scope`` is as in :class:`ATE`: the units at hand, or the population
+    they were drawn from (what influence-function intervals target).
+    """
+
+    measure: Literal["pns", "pn", "ps"] = "pns"
+    outcome_value: Any = 1
+    scope: Literal["sample", "superpopulation"] = "sample"
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.measure not in ("pns", "pn", "ps"):
+            raise ValueError("measure is 'pns', 'pn' or 'ps'")
+        if self.scope not in ("sample", "superpopulation"):
+            raise ValueError("scope is 'sample' or 'superpopulation'")
+
+
+@dataclass(frozen=True)
 class SurvivalEffect(_Contrast):
     """Effect on a time-to-event outcome up to ``horizon``.
 

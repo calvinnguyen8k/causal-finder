@@ -272,6 +272,7 @@ A query says what is being asked, independent of how it is answered.
 | `SurvivalEffect(t, y, contrast, horizon, measure)` | for time-to-event outcomes: difference in survival probability at `horizon`, or in restricted mean survival time up to `horizon`; `by=X` gives the conditional version |
 | `Uplift(t, y, arms)` | CATE for every arm against control, for ranking and targeting |
 | `Counterfactual(do, outcome, units, evidence)` | what would these units' outcome have been |
+| `ProbabilityOfCausation(t, y, contrast, measure)` | probability of necessity and sufficiency (PNS), of necessity (PN) or of sufficiency (PS) for a binary outcome (added in Phase 4) |
 | `Scenario(name, interventions over time)` | trajectory under a plan; contrasts between scenarios |
 | `Policy(arms, budget, capacity)` | the best assignment rule and its value |
 | `NetworkEffects(t, y, exposure, saturation)` | direct, spillover, total, overall effects |
@@ -425,6 +426,14 @@ For additive-noise continuous variables the result is a point (abduction
 recovers each unit's noise). For a binary or categorical outcome the result is
 **bounds** (Tian–Pearl probability of necessity and sufficiency) unless the user
 asserts monotonicity or a noise model, which then appears in `assumptions`.
+
+As built in Phase 4: `FittedSCM(discrete="bounds")` (the default) gives each
+unit Fréchet bounds on its counterfactual probability, valid under any noise
+model; `discrete="noise-model"` asserts threshold (binary) and Gumbel-max
+(categorical) noise and gives probabilities. Population-level Tian–Pearl
+bounds on PNS, PN and PS are `PNSBounds` (query `ProbabilityOfCausation`), with
+`monotone=True` for the identified point. `ConformalITE` gives individual
+effect intervals. See docs/counterfactuals.md.
 
 ### 4.5 Futures
 
@@ -720,7 +729,7 @@ SHD bounds.
 | `AIPW.sensitivity`, `DML.sensitivity` | DoubleML `sensitivity_analysis`, `sensitivity_benchmark` | identical bounds, robustness value and benchmark strengths given the same folds (checked in Phase 3; the bounds' standard errors are exchanged in DoubleML 0.11, see docs/sensitivity.md) |
 | `e_value` | DoWhy `EValueSensitivityAnalyzer` | identical E-values for risk ratios, odds ratios and standardised differences (checked in Phase 3) |
 | `kaplan_meier`, `KaplanMeierEffect` | lifelines `KaplanMeierFitter`, `restricted_mean_survival_time` | identical curves (with ties, censoring and weights), log(−log) intervals and restricted means (checked in Phase 3b) |
-| `FittedSCM` counterfactuals | DoWhy `gcm` | same counterfactual samples for additive noise models |
+| `FittedSCM` counterfactuals | DoWhy `gcm` | same counterfactual samples for additive noise models (checked in Phase 4: identical to 1e-9 with linear and boosted mechanisms fitted on all rows; see docs/counterfactuals.md) |
 | `TwoStageLS`, `Wald`, `CampaignEstimator` (CACE) | linearmodels `IV2SLS`, DoWhy IV estimator | identical point estimates and robust standard errors on identical data (checked in Phase 3: estimates and HC0, HC1 and clustered errors equal linearmodels to 1e-8, the robust first-stage F equals its partial F, and `Wald` equals DoWhy; see docs/experiments.md) |
 
 Where a reference and causal-finder disagree, the known truth decides, and the

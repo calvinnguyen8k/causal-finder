@@ -153,7 +153,8 @@ class Uncertainty:
         return (lo.item(), hi.item()) if lo.ndim == 0 else (lo, hi)
 
     def to_dict(self) -> dict:
-        lo, hi = self.ci() if (self.draws is not None or self.se is not None) else (None, None)
+        has = self.interval is not None or self.draws is not None or (self.se is not None and self.estimate is not None)
+        lo, hi = self.ci() if has else (None, None)
         return {"kind": self.kind, "se": _jsonable(self.se), "ci95": [_jsonable(lo), _jsonable(hi)]}
 
 
@@ -315,6 +316,24 @@ class CounterfactualResult(Result):
     """Unit-level counterfactual outcomes, as points or ``(lower, upper)`` bounds."""
 
     bounds: tuple[Any, Any] | None = None
+
+    def summary(self) -> str:
+        text = super().summary()
+        if self.bounds is None:
+            return text
+        lo, hi = self.bounds
+        if np.ndim(lo) == 0:
+            line = f"  bounds (identified set): [{_short(lo)}, {_short(hi)}]"
+        else:
+            line = "  bounds: per unit, see result.bounds"
+        head, _, rest = text.partition("\n")
+        first, _, tail = rest.partition("\n")
+        return "\n".join([head, first, line, *([tail] if tail else [])])
+
+    def to_dict(self) -> dict:
+        out = super().to_dict()
+        out["bounds"] = None if self.bounds is None else [_jsonable(b) for b in self.bounds]
+        return out
 
 
 def _short(x: Any) -> str:

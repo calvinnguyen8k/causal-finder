@@ -167,6 +167,27 @@ mean survival time. Customers whose follow-up ended early are censored, not
 counted as non-churners. Coverage, failure modes and the comparison with
 lifelines are in [docs/survival.md](docs/survival.md).
 
+## Counterfactuals
+
+```python
+ds = cf.simulate.worlds.churn(n=20_000, random_state=0)
+sub = ds.truth.admg.subgraph(["tenure", "segment", "log_balance", "engagement", "offer", "churned_6m"])
+G = cf.DAG(sub.nodes, sub.edges)
+f = ds.data.frame
+churned = f.index[(f["offer"] == "none") & (f["churned_6m"] == 1)].tolist()
+q = cf.Counterfactual(do={"offer": "fee_waiver"}, outcome="churned_6m", units=churned)
+cf.counterfactual.FittedSCM(G, random_state=0).fit(ds.data).estimate(q).bounds  # would each have stayed?
+```
+
+`FittedSCM` answers "what would this customer have done" by abduction,
+action and prediction: exact points for additive-noise continuous variables,
+and for yes/no outcomes bounds that hold under any noise model (or a
+probability when a noise model is asserted). `PNSBounds` bounds the
+probabilities of causation (did the offer cause this customer to stay?), and
+`ConformalITE` gives each customer's effect an interval with a coverage
+guarantee. Assumptions, checks against the truth and the comparison with
+DoWhy are in [docs/counterfactuals.md](docs/counterfactuals.md).
+
 All worlds are synthetic. No real customer data, schemas or business details
 are used anywhere in this project.
 

@@ -26,6 +26,7 @@ from .query import (
     CampaignEffects,
     Counterfactual,
     NetworkEffects,
+    ProbabilityOfCausation,
     Query,
     Scenario,
     Structure,
