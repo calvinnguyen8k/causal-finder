@@ -46,6 +46,7 @@ def churn_scm(
     hidden_confounding: float = 0.0,
     randomized: bool = False,
     effect_scale: float = 1.0,
+    dropout_by: float = 0.0,
 ) -> SCM:
     """The model behind :func:`churn`. Offer effects are log hazard ratios (negative reduces churn)."""
     offers = tuple(offers)
@@ -104,7 +105,16 @@ def churn_scm(
     span = max_follow_up - horizon
     mechs["follow_up"] = Custom(lambda pa, u: horizon + span * u, parents=(), noise=Uniform01())
     if dropout > 0:
-        mechs["dropout_time"] = Custom(lambda pa, u: -np.log(u) / dropout, parents=(), noise=Uniform01())
+        if dropout_by:
+            # drop-out depends on engagement (less engaged customers leave the data more often): censoring is
+            # informative marginally but independent of churn given the covariates
+            mechs["dropout_time"] = Custom(
+                lambda pa, u: -np.log(u) / (dropout * np.exp(-dropout_by * pa["engagement"])),
+                parents=("engagement",),
+                noise=Uniform01(),
+            )
+        else:
+            mechs["dropout_time"] = Custom(lambda pa, u: -np.log(u) / dropout, parents=(), noise=Uniform01())
         cens = ("follow_up", "dropout_time")
     else:
         cens = ("follow_up",)
@@ -147,6 +157,7 @@ def churn(
     hidden_confounding: float = 0.0,
     randomized: bool = False,
     effect_scale: float = 1.0,
+    dropout_by: float = 0.0,
     random_state: RandomState = None,
 ) -> SimulatedDataset:
     """Simulate the churn world.
@@ -157,6 +168,10 @@ def churn(
     missing for customers censored before the horizon). Hidden: ``stress``,
     the uncensored ``churn_time`` and the censoring times.
 
+    ``dropout`` is the monthly drop-out rate; ``dropout_by`` makes it depend on
+    engagement (rate ``dropout * exp(-dropout_by * engagement)``), so that
+    censoring is independent of churn only given the covariates.
+
     Roles: treatment ``offer``, outcome the yes/no churn column, covariates
     the four pre-treatment variables. The ``churn`` time-to-event variable is
     declared with ``latent_time="churn_time"``, so
@@ -165,7 +180,9 @@ def churn(
     The truth of the yes/no view is ``churned_{horizon}m``, defined for every
     customer whether or not it was observed.
     """
-    scm = churn_scm(offers, horizon, max_follow_up, dropout, hidden_confounding, randomized, effect_scale)
+    if dropout_by and not dropout:
+        raise ValueError("dropout_by needs dropout > 0")
+    scm = churn_scm(offers, horizon, max_follow_up, dropout, hidden_confounding, randomized, effect_scale, dropout_by)
     label = _label(horizon)
     outcome = label if dropout == 0 else label + "_obs"
     tte = VariableSpec("churn", "time_to_event", duration="months_observed", event="churned", latent_time="churn_time")
