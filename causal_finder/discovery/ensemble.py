@@ -22,13 +22,15 @@ from ..core.base import Discoverer
 from ..core.data import CausalData
 from ..core.exceptions import GraphError
 from ..core.graph import DAG, PDAG, Graph, TimeGraph
+from ..core.parallel import parallel_map
 from ..core.query import Query, Structure
 from ..core.random import check_random_state
 from ..core.result import Check, Diagnostics, GraphResult
 from ._common import graph_result
 
 
-def _resample(data: CausalData, rng: np.random.Generator) -> CausalData:
+def _resample_plan(data: CausalData, rng: np.random.Generator) -> np.ndarray:
+    """The draws of one bootstrap resample: units for a panel, rows otherwise."""
     frame = data.frame
     if data.time is not None:
         if data.unit is None:
@@ -36,8 +38,15 @@ def _resample(data: CausalData, rng: np.random.Generator) -> CausalData:
                 "bootstrapping one time series is not supported; give a panel with unit= so whole "
                 "series can be resampled"
             )
+        n_units = len(pd.unique(frame[data.unit]))
+        return rng.choice(n_units, size=n_units, replace=True)
+    return rng.choice(len(frame), size=len(frame), replace=True)
+
+
+def _apply_resample(data: CausalData, pick: np.ndarray) -> CausalData:
+    frame = data.frame
+    if data.time is not None:
         units = pd.unique(frame[data.unit])
-        pick = rng.choice(len(units), size=len(units), replace=True)
         parts = []
         for new_id, k in enumerate(pick):
             part = frame[frame[data.unit] == units[k]].copy()
@@ -45,8 +54,7 @@ def _resample(data: CausalData, rng: np.random.Generator) -> CausalData:
             parts.append(part)
         new = pd.concat(parts, ignore_index=True)
     else:
-        rows = rng.choice(len(frame), size=len(frame), replace=True)
-        new = frame.iloc[rows].reset_index(drop=True)
+        new = frame.iloc[pick].reset_index(drop=True)
     return data._with_frame(new, None)
 
 
@@ -90,13 +98,27 @@ class BootstrapEnsemble(Discoverer):
         pairs: Counter = Counter()
         represents, nodes, failures = None, None, 0
         is_time = False
+        # draw every resample's randomness first, in the order of a sequential run, so the backend
+        # (sequential, joblib or spark) cannot change the result
+        seeded = "random_state" in self.base.get_params(deep=False)
+        plans = []
         for _ in range(self.n_bootstrap):
-            m = clone(self.base)
-            if "random_state" in m.get_params(deep=False):
-                m.set_params(random_state=int(rng.integers(2**31 - 1)))
+            seed = int(rng.integers(2**31 - 1)) if seeded else None
+            plans.append((seed, _resample_plan(data, rng)))
+        base = self.base
+
+        def fit_one(plan):
+            seed, pick = plan
+            m = clone(base)
+            if seed is not None:
+                m.set_params(random_state=seed)
             try:
-                res = m.fit(_resample(data, rng)).estimate(Structure())
+                return m.fit(_apply_resample(data, pick)).estimate(Structure())
             except (ValueError, np.linalg.LinAlgError):
+                return None
+
+        for res in parallel_map(fit_one, plans):
+            if res is None:
                 failures += 1
                 continue
             represents = res.represents

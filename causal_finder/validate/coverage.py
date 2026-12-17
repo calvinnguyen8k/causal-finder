@@ -23,6 +23,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from ..core.parallel import JoblibBackend, parallel_map
 from ..core.query import Query
 
 
@@ -163,7 +164,8 @@ def coverage_study(
         analytic value. The influence-function intervals target the
         population value; against sample values they are conservative.
     n_jobs : int
-        Parallel replicates (uses joblib, which ships with scikit-learn).
+        Parallel replicates with joblib. With the default 1 the replicates
+        run on the current backend (see :func:`causal_finder.parallel_backend`).
     """
     seeds = [int(s) for s in np.random.SeedSequence(seed).generate_state(n_reps)]
     truth_value = None
@@ -178,12 +180,6 @@ def coverage_study(
         q = dataclasses.replace(query, scope="superpopulation") if hasattr(query, "scope") else query
         truth_value = float(make_data(seeds[0]).truth.answer(q))
     kw = dict(fit_kwargs or {})
-    if n_jobs == 1:
-        rows = [_one(make_data, make_method, query, s, level, truth_value, kw) for s in seeds]
-    else:
-        from joblib import Parallel, delayed
-
-        rows = Parallel(n_jobs=n_jobs)(
-            delayed(_one)(make_data, make_method, query, s, level, truth_value, kw) for s in seeds
-        )
+    backend = JoblibBackend(n_jobs=n_jobs) if n_jobs != 1 else None
+    rows = parallel_map(lambda s: _one(make_data, make_method, query, s, level, truth_value, kw), seeds, backend)
     return CoverageStudy(pd.DataFrame(rows), level, query, scope)

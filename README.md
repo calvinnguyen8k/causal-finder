@@ -239,6 +239,18 @@ for coverage against simulated networks. Agent dynamics over time keep the
 treatment frozen and give exact effects by rerunning each agent with its own
 treatment flipped. See [docs/agents.md](docs/agents.md).
 
+## Running at scale
+
+```python
+with cf.parallel_backend("joblib", n_jobs=4):  # or "spark" for a cluster
+    study = cf.validate.coverage_study(make_data, make_method, query, n_reps=1_000)
+```
+
+Cross-fitting folds, bootstrap resamples, refutation refits and coverage
+replicates run on the backend you choose: a plain loop, joblib on one
+machine, or Spark. The same seeds give the same numbers on every backend
+(checked in CI, Spark included). See [docs/scale.md](docs/scale.md).
+
 All worlds are synthetic. No real customer data, schemas or business details
 are used anywhere in this project.
 

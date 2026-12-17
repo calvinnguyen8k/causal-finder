@@ -32,6 +32,8 @@ dependencies = [
 
 [project.optional-dependencies]
 viz = ["matplotlib>=3.8", "networkx>=3.2"]
+# Spark execution backend (cf.parallel_backend("spark")): tasks on a Spark cluster; needs Java 17+.
+spark = ["pyspark>=3.5"]
 # Reference libraries for comparisons in tests/benchmarks only; never imported by library code.
 reference = ["pgmpy", "causal-learn", "lingam", "econml", "dowhy", "doubleml", "causalml", "PySensemakr", "linearmodels", "lifelines", "statsmodels"]
 dev = ["pytest>=8", "pytest-xdist>=3.5", "hypothesis>=6.100", "ruff>=0.6", "networkx>=3.2"]
@@ -51,6 +53,7 @@ addopts = "-ra --strict-markers -m 'not slow'"
 markers = [
     "slow: long Monte Carlo checks, run nightly (pytest -m slow)",
     "reference: comparisons against reference libraries (needs the 'reference' extra)",
+    "spark: runs on a local Spark session (needs pyspark and Java; skipped without pyspark)",
 ]
 
 [tool.ruff]

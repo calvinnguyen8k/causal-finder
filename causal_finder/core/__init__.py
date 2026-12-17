@@ -17,6 +17,16 @@ from .exceptions import (
 )
 from .graph import ADMG, DAG, PDAG, Edge, Graph, TimeGraph
 from .identify import Identification, identify, is_frontdoor, is_valid_adjustment
+from .parallel import (
+    Backend,
+    JoblibBackend,
+    SequentialBackend,
+    SparkBackend,
+    get_backend,
+    parallel_backend,
+    parallel_map,
+    set_backend,
+)
 from .query import (
     ATC,
     ATE,

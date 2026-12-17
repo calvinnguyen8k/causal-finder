@@ -48,6 +48,7 @@ from sklearn.preprocessing import StandardScaler
 from ..core.base import Estimator
 from ..core.data import CausalData
 from ..core.graph import Graph
+from ..core.parallel import parallel_map
 from ..core.query import Query, SurvivalEffect
 from ..core.random import check_random_state
 from ..core.result import Assumption, Check, Result
@@ -447,22 +448,31 @@ class _SurvivalCrossFitted(_SurvivalBase):
         cen = np.zeros((arms, n, K))
         be, bc = self._basis(self.event_model), self._basis(self.censoring_model)
         dur, ev = self.duration_, self.event_
-        for train, test in self.folds_:
-            for a in range(arms):
-                rows = train[prep.t[train] == a]
-                if self._needs_event_model:
-                    f, w, d, _, _ = _person_period(X[rows], dur[rows], ev[rows], edges, be)
-                    haz[a, test] = _predict_rate(_fit_rate(self.event_model, f, d, w, self.seed_), X[test], K, be)
-                if self.censoring_model is not None:
-                    f, w, _, c, _ = _person_period(X[rows], dur[rows], ev[rows], edges, bc)
-                    model = _fit_rate(self.censoring_model, f, c, w, self.seed_)
-                    cen[a, test] = _predict_rate(model, X[test], K, bc)
-                else:
-                    # censoring independent of the covariates within each arm: one rate per interval
-                    _, w, _, c, k = _person_period(np.zeros((len(rows), 0)), dur[rows], ev[rows], edges, "onehot")
-                    expo = np.bincount(k, weights=w, minlength=K + 1)[1:]
-                    hits = np.bincount(k, weights=c, minlength=K + 1)[1:]
-                    cen[a, test] = np.where(expo > 0, hits / np.maximum(expo, 1e-300), 0.0)[None, :]
+        needs_event, cmodel, seed = self._needs_event_model, self.censoring_model, self.seed_
+
+        def fit_cell(task):
+            (train, test), a = task
+            rows = train[prep.t[train] == a]
+            h_out = c_out = None
+            if needs_event:
+                f, w, d, _, _ = _person_period(X[rows], dur[rows], ev[rows], edges, be)
+                h_out = _predict_rate(_fit_rate(self.event_model, f, d, w, seed), X[test], K, be)
+            if cmodel is not None:
+                f, w, _, c, _ = _person_period(X[rows], dur[rows], ev[rows], edges, bc)
+                c_out = _predict_rate(_fit_rate(cmodel, f, c, w, seed), X[test], K, bc)
+            else:
+                # censoring independent of the covariates within each arm: one rate per interval
+                _, w, _, c, k = _person_period(np.zeros((len(rows), 0)), dur[rows], ev[rows], edges, "onehot")
+                expo = np.bincount(k, weights=w, minlength=K + 1)[1:]
+                hits = np.bincount(k, weights=c, minlength=K + 1)[1:]
+                c_out = np.where(expo > 0, hits / np.maximum(expo, 1e-300), 0.0)[None, :]
+            return h_out, c_out
+
+        tasks = [(fold, a) for fold in self.folds_ for a in range(arms)]
+        for ((_, test), a), (h_out, c_out) in zip(tasks, parallel_map(fit_cell, tasks), strict=True):
+            if h_out is not None:
+                haz[a, test] = h_out
+            cen[a, test] = c_out
         out = {"edges": edges, "haz": haz, "cen": cen, "dt": h / K}
         self.nuisance_[h] = out
         return out

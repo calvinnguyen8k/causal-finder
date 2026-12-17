@@ -1207,6 +1207,15 @@ Done when:
 - Results and benchmark runs round-trip through MLflow.
 - The public API is documented and every documented example runs in CI.
 
+As built in Phase 7 (part 1): `cf.parallel_map` runs every loop of
+independent fits (cross-fitting folds in `predict_out_of_fold`, FittedSCM and
+survival nuisances, `BootstrapEnsemble`, refuters, `coverage_study`) on the
+backend chosen with `cf.parallel_backend` / `cf.set_backend`: sequential
+(default), joblib, or Spark (`spark` extra). Random draws are made before the
+tasks are handed out, in sequential order, so results do not depend on the
+backend (tests/test_parallel.py; a CI job runs the Spark checks). Tasks run
+their own inner loops sequentially. See docs/scale.md.
+
 ---
 
 ## 12. Open questions

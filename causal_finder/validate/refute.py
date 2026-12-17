@@ -30,6 +30,7 @@ from sklearn.base import clone
 
 from ..core.data import CausalData
 from ..core.graph import Graph
+from ..core.parallel import parallel_map
 from ..core.random import check_random_state
 from ..core.result import Check
 
@@ -142,11 +143,11 @@ def placebo_treatment(
     _, orig, se, q = _original(estimator, data, graph, query)
     rng = check_random_state(random_state)
     t = data.frame[data.treatment].to_numpy()
+    draws = [rng.permutation(t) for _ in range(n_sims)]
     est = np.array(
-        [
-            _fit_estimate(estimator, data.with_columns({data.treatment: rng.permutation(t)}), graph, q)[1][0]
-            for _ in range(n_sims)
-        ]
+        parallel_map(
+            lambda d: _fit_estimate(estimator, data.with_columns({data.treatment: d}), graph, q)[1][0], draws
+        )
     )
     return Refutation(
         "placebo_treatment", orig, se, est, "zero", _zero_check("placebo_treatment", est, orig, "treatment")
@@ -165,11 +166,9 @@ def placebo_outcome(
     _, orig, se, q = _original(estimator, data, graph, query)
     rng = check_random_state(random_state)
     y = data.frame[data.outcome].to_numpy()
+    draws = [rng.permutation(y) for _ in range(n_sims)]
     est = np.array(
-        [
-            _fit_estimate(estimator, data.with_columns({data.outcome: rng.permutation(y)}), graph, q)[1][0]
-            for _ in range(n_sims)
-        ]
+        parallel_map(lambda d: _fit_estimate(estimator, data.with_columns({data.outcome: d}), graph, q)[1][0], draws)
     )
     check = _zero_check("placebo_outcome", est, orig, "outcome")
     return Refutation("placebo_outcome", orig, se, est, "zero", check)
@@ -198,11 +197,13 @@ def random_common_cause(
     while name in data.specs:
         name += "_"
     rng = check_random_state(random_state)
-    est = []
-    for _ in range(n_sims):
-        noisy = data.with_columns({name: rng.standard_normal(len(data))}, covariates=[*data.covariates, name])
-        est.append(_fit_estimate(estimator, noisy, None, q, covariates=[*adj, name])[1][0])
-    est = np.array(est)
+    draws = [rng.standard_normal(len(data)) for _ in range(n_sims)]
+
+    def refit(d):
+        noisy = data.with_columns({name: d}, covariates=[*data.covariates, name])
+        return _fit_estimate(estimator, noisy, None, q, covariates=[*adj, name])[1][0]
+
+    est = np.array(parallel_map(refit, draws))
     check = _unchanged_check("random_common_cause", est, orig, se, "with a random common cause added", subset=False)
     return Refutation("random_common_cause", orig, se, est, "unchanged", check)
 
@@ -223,12 +224,8 @@ def data_subset(
     rng = check_random_state(random_state)
     n = len(data)
     k = int(round(fraction * n))
-    est = np.array(
-        [
-            _fit_estimate(estimator, data.subset(np.sort(rng.choice(n, k, replace=False))), graph, q)[1][0]
-            for _ in range(n_sims)
-        ]
-    )
+    draws = [np.sort(rng.choice(n, k, replace=False)) for _ in range(n_sims)]
+    est = np.array(parallel_map(lambda rows: _fit_estimate(estimator, data.subset(rows), graph, q)[1][0], draws))
     check = _unchanged_check("data_subset", est, orig, se, f"on random {fraction:.0%} subsets", subset=True)
     return Refutation("data_subset", orig, se, est, "unchanged", check)
 
