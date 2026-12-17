@@ -28,6 +28,7 @@ ds.truth.per_arm     # the true ITT, CACE, per-protocol limit, ... for each arm
 With your own data, describe the test and pass the design to the estimator:
 
 ```python
+# template: needs your own data frame (df) and column names
 design = cf.FactorialCampaign(
     selection="selection_arm",   # how the customer was picked: "rule" or "model"
     assigned="group",            # "holdout" or "campaign" (Z)

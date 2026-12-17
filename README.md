@@ -121,7 +121,8 @@ ds = cf.simulate.worlds.churn(n=20_000, random_state=0)
 est = AIPW(random_state=0).fit(ds.data, graph=ds.graph)
 s = est.sensitivity(cf.ATE("offer", "churned_6m", ("fee_waiver", "none")), benchmarks=["engagement"], data=ds.data)
 s.summary()  # robustness value: how strong a hidden confounder must be to explain the effect away
-cf.validate.refute(AIPW(random_state=0), ds.data, graph=ds.graph)  # placebo, random common cause, subsets
+q = cf.ATE("offer", "churned_6m", ("fee_waiver", "none"))
+cf.validate.refute(AIPW(random_state=0), ds.data, query=q, graph=ds.graph)  # placebo, random common cause, subsets
 ```
 
 Omitted-variable bounds for AIPW and DML with any models (Chernozhukov et al.,
@@ -191,10 +192,20 @@ DoWhy are in [docs/counterfactuals.md](docs/counterfactuals.md).
 ## Scenarios over time
 
 ```python
-sim = cf.futures.ScenarioSimulator(time_graph, horizon=12, draws=500).fit(history)  # panel: unit x month
-push = sim.estimate(cf.Scenario("Retention push").at(3, outreach=cf.Ramp(0.4, over=3)))
-push.contrast(sim.estimate()).mean("balance")  # effect per month, same draws in both scenarios
-cf.futures.rolling_origin(sim, history, origins=[18, 21, 24])  # refits on pre-origin rows only
+from causal_finder.simulate.mechanisms import Gaussian, Linear
+
+world = cf.simulate.TemporalSCM({  # a known-truth panel: outreach x drives balance y
+    "x": Linear({"x[t-1]": 0.6}, intercept=0.5),
+    "y": Linear({"x": 1.0, "y[t-1]": 0.5, "x[t-1]": -0.3}, noise=Gaussian(0.7)),
+})
+panel = world.simulate(200, 30, random_state=0).frame  # 200 units x 30 months
+history = cf.CausalData(panel, unit="unit", time="time")
+
+sim = cf.futures.ScenarioSimulator(world.graph, horizon=8, draws=300, random_state=0).fit(history)
+push = sim.estimate(cf.Scenario("Retention push").at(32, x=cf.Ramp(3.0, over=3)))
+push.contrast(sim.estimate()).mean("y")  # effect per month, same draws in both scenarios
+cf.futures.rolling_origin(cf.futures.ScenarioSimulator(world.graph, draws=200), history,
+                          origins=[20, 24], horizon=4)  # refits on pre-origin rows only
 ```
 
 Scenario forecasts from a temporal model fitted to history, or declared with
@@ -207,11 +218,13 @@ each origin. See [docs/futures.md](docs/futures.md).
 ## Next best offer under a budget
 
 ```python
+data = cf.simulate.worlds.nba_nbo(n=20_000, random_state=1).data.with_roles(outcome="margin")
+train, test = data.split(0.5, random_state=0)
 q = cf.Policy("offer", "margin", cost={"credit_card": 15, "personal_loan": 25, "savings_plus": 5},
               budget_per_unit=6.0, max_share={"personal_loan": 0.10})
-res = cf.futures.DRPolicyLearner().fit(train).estimate(q)  # who gets which offer, within budget
-ev = cf.futures.evaluate_policies(test, {"learned": res})  # doubly robust value on held-out rows
-ev.difference("learned", "observed")                      # against what was actually done
+res = cf.futures.DRPolicyLearner(random_state=0).fit(train).estimate(q)  # who gets which offer, within budget
+ev = cf.futures.evaluate_policies(test, {"learned": res}, cost=q.cost)  # doubly robust value on held-out rows
+ev.difference("learned", "observed")                                    # against what was actually done
 ```
 
 Policies give each customer one offer (or none) to maximise the mean
@@ -225,7 +238,15 @@ coverage of the value intervals are measured; see
 ## Direct and spillover effects on networks
 
 ```python
+import numpy as np
+import pandas as pd
+
+adj, community = cf.agents.stochastic_block([40] * 30, p_in=0.2, p_out=0.002, random_state=0)
 design = cf.agents.TwoStageSaturation(clusters=community, saturations=(0.0, 0.5))
+t = np.asarray(design.draw(random_state=1).treatment)
+share = adj @ t / np.maximum(np.asarray(adj.sum(axis=1)).ravel(), 1)  # share of treated neighbours
+y = 1.0 * t + 2.0 * share + np.random.default_rng(0).normal(size=len(t))  # own effect 1, spillover 2
+data = cf.CausalData(pd.DataFrame({"t": t, "y": y}), treatment="t", outcome="y", network=adj)
 res = cf.agents.HajekExposure(design).fit(data).estimate(cf.NetworkEffects("t", "y", saturation=0.5))
 res.table(0.9)  # direct, spillover, total and overall effects, each with an interval
 ```
@@ -242,14 +263,23 @@ treatment flipped. See [docs/agents.md](docs/agents.md).
 ## Running at scale
 
 ```python
+def make_data(seed):  # a fresh simulated sample per replicate
+    return cf.simulate.worlds.churn(n=2_000, random_state=seed)
+
+
 with cf.parallel_backend("joblib", n_jobs=4):  # or "spark" for a cluster
-    study = cf.validate.coverage_study(make_data, make_method, query, n_reps=1_000)
+    study = cf.validate.coverage_study(
+        make_data, lambda: AIPW(random_state=0), cf.ATE("offer", "churned_6m", ("fee_waiver", "none")), n_reps=40
+    )
+study.summary()  # coverage of the 95% intervals, bias, RMSE, SE ratio
 ```
 
 Cross-fitting folds, bootstrap resamples, refutation refits and coverage
 replicates run on the backend you choose: a plain loop, joblib on one
 machine, or Spark. The same seeds give the same numbers on every backend
-(checked in CI, Spark included). See [docs/scale.md](docs/scale.md).
+(checked in CI, Spark included). `cf.tracking.log_result(result)` logs any
+result to MLflow (estimate, interval, diagnostics, settings, and the full
+record, which loads back unchanged). See [docs/scale.md](docs/scale.md).
 
 All worlds are synthetic. No real customer data, schemas or business details
 are used anywhere in this project.

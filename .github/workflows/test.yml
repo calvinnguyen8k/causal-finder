@@ -75,8 +75,9 @@ jobs:
         env:
           OMP_NUM_THREADS: "1"
 
-  spark:
-    # The Spark backend on a local session: same numbers as a sequential run.
+  extras:
+    # Optional extras: the Spark backend on a local session (same numbers as a sequential run),
+    # MLflow logging round trips on a local SQLite store, and every example in README.md and docs/.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -87,8 +88,10 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - run: pip install -e ".[dev,spark]"
-      - run: python -c "import pyspark"
-      - run: pytest tests/test_parallel.py -m spark
+      - run: pip install -e ".[dev,spark,mlflow]"
+      - run: python -c "import pyspark, mlflow"
+      - run: pytest tests/test_parallel.py tests/test_tracking.py -m "spark or not slow"
+      - run: pytest tests/test_docs.py -m docs -n auto
         env:
           OMP_NUM_THREADS: "1"
+          MLFLOW_DISABLE_TELEMETRY: "true"

@@ -34,6 +34,8 @@ dependencies = [
 viz = ["matplotlib>=3.8", "networkx>=3.2"]
 # Spark execution backend (cf.parallel_backend("spark")): tasks on a Spark cluster; needs Java 17+.
 spark = ["pyspark>=3.5"]
+# MLflow logging (cf.tracking): mlflow-skinny is the client without the server UI; full mlflow works too.
+mlflow = ["mlflow-skinny>=2.16"]
 # Reference libraries for comparisons in tests/benchmarks only; never imported by library code.
 reference = ["pgmpy", "causal-learn", "lingam", "econml", "dowhy", "doubleml", "causalml", "PySensemakr", "linearmodels", "lifelines", "statsmodels"]
 dev = ["pytest>=8", "pytest-xdist>=3.5", "hypothesis>=6.100", "ruff>=0.6", "networkx>=3.2"]
@@ -49,10 +51,11 @@ include = ["causal_finder*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra --strict-markers -m 'not slow'"
+addopts = "-ra --strict-markers -m 'not slow and not docs'"
 markers = [
     "slow: long Monte Carlo checks, run nightly (pytest -m slow)",
     "reference: comparisons against reference libraries (needs the 'reference' extra)",
+    "docs: runs every example in README.md and docs/ (a few minutes)",
     "spark: runs on a local Spark session (needs pyspark and Java; skipped without pyspark)",
 ]
 
