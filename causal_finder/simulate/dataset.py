@@ -380,6 +380,28 @@ class SimulatedDataset:
         hidden = sorted(self.scm.hidden)
         return f"SimulatedDataset({label}n={len(self)}, observed={len(self.data.columns)}, hidden={hidden})"
 
+    def with_assignment(self, treatment: str, values: Any) -> SimulatedDataset:
+        """The same units (same noise, same truth) with ``treatment`` set to ``values``, as a design would.
+
+        Used to re-run a randomised design on a fixed population (a network
+        world): only the treatment and what it affects change.
+        """
+        factual = self.scm.do({treatment: values}).evaluate(self._noise, random_state=self._seed)
+        if len(self._rows) != len(next(iter(factual.values()))):
+            raise ValueError("with_assignment needs the whole simulated population, not a subset")
+        return SimulatedDataset(
+            self.scm,
+            self._noise,
+            factual,
+            rows=None,
+            index=self._index,
+            roles=self._roles,
+            extra_specs=self._extra_specs,
+            seed=self._seed,
+            drop=self._drop,
+            name=self.name,
+        )
+
     def _subset(self, pos: np.ndarray) -> SimulatedDataset:
         return SimulatedDataset(
             self.scm,

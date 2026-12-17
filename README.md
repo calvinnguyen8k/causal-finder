@@ -222,6 +222,21 @@ the next-best-offer world the regret against the true optimum and the
 coverage of the value intervals are measured; see
 [docs/policy.md](docs/policy.md).
 
+## Direct and spillover effects on networks
+
+```python
+design = cf.agents.TwoStageSaturation(clusters=community, saturations=(0.0, 0.5))
+res = cf.agents.HajekExposure(design).fit(data).estimate(cf.NetworkEffects("t", "y", saturation=0.5))
+res.table(0.9)  # direct, spillover, total and overall effects, each with an interval
+```
+
+When customers influence each other, one randomised experiment can separate
+the effect of being treated from the effect of treated neighbours. Designs
+(Bernoulli, cluster, two-stage saturation) are frozen once drawn; a
+design-based Hájek estimator and an exposure regression give each effect
+with standard errors that allow for dependence between neighbours, checked
+for coverage against simulated networks. See [docs/agents.md](docs/agents.md).
+
 All worlds are synthetic. No real customer data, schemas or business details
 are used anywhere in this project.
 

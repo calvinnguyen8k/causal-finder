@@ -485,6 +485,17 @@ res = cf.agents.HajekExposure(exposure=cf.agents.FractionTreatedNeighbours(bins=
 res.estimate   # {"direct": ..., "spillover": ..., "total": ...} each with intervals
 ```
 
+As built in Phase 6 (part 1): designs live in `cf.agents` and are passed to
+the estimators (`cf.agents.HajekExposure(design, exposure=...)`,
+`cf.agents.ExposureRegression(design)`); a world's data under a design's draw
+comes from `SimulatedDataset.with_assignment`, with `cf.simulate.NetworkSCM`
+as the world. Effects are those of `cf.NetworkEffects(t, y, saturation,
+baseline)` (Bernoulli allocations), reached from any design by reweighting
+exposures. Standard errors: dependency-graph variance for unit designs,
+leave-one-cluster-out jackknife for cluster designs (the dependency-graph
+version was about 10% too narrow with 25 clusters). Network generators are
+in `cf.simulate.networks`. See docs/agents.md.
+
 ### 4.8 Summary table
 
 | Area | `fit` learns | `estimate` answers | Result |
