@@ -75,6 +75,9 @@ def test_no_optional_dependency_imported_at_module_level():
         "typing",
         "warnings",
         "functools",
+        "contextlib",
+        "contextvars",
+        "uuid",
     }
     bad = []
     for path in PKG.rglob("*.py"):

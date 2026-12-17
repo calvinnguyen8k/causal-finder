@@ -74,3 +74,21 @@ jobs:
       - run: pytest -n auto -m "slow or reference"
         env:
           OMP_NUM_THREADS: "1"
+
+  spark:
+    # The Spark backend on a local session: same numbers as a sequential run.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - run: pip install -e ".[dev,spark]"
+      - run: python -c "import pyspark"
+      - run: pytest tests/test_parallel.py -m spark
+        env:
+          OMP_NUM_THREADS: "1"

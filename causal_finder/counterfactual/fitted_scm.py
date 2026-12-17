@@ -56,6 +56,7 @@ from ..core.base import CausalMethod
 from ..core.data import CausalData
 from ..core.exceptions import GraphError, NotIdentified
 from ..core.graph import Graph
+from ..core.parallel import parallel_map
 from ..core.query import Counterfactual, Query
 from ..core.random import check_random_state
 from ..core.result import Assumption, Check, CounterfactualResult, Diagnostics
@@ -677,10 +678,16 @@ def _predict(model, X: np.ndarray, n_levels: int | None) -> np.ndarray:
 def _crossfit(model, X, y, folds, n_levels):
     """Out-of-fold predictions and the model of each fold."""
     out = np.empty(len(y)) if n_levels is None else np.empty((len(y), n_levels))
-    models = []
-    for train, test in folds:
+    folds = list(folds)
+
+    def fit_fold(fold):
+        train, test = fold
         mdl = _fit_one(model, X[train], y[train], n_levels)
-        out[test] = _predict(mdl, X[test], n_levels)
+        return _predict(mdl, X[test], n_levels), mdl
+
+    models = []
+    for (_, test), (pred, mdl) in zip(folds, parallel_map(fit_fold, folds), strict=True):
+        out[test] = pred
         models.append(mdl)
     return out, models
 

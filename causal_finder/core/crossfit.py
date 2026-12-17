@@ -14,6 +14,8 @@ from collections.abc import Sequence
 import numpy as np
 from sklearn.base import clone, is_classifier
 
+from .parallel import parallel_map
+
 Folds = Sequence[tuple[np.ndarray, np.ndarray]]
 
 
@@ -66,29 +68,34 @@ def predict_out_of_fold(
         out = np.full((n, len(cls)), np.nan)
     else:
         out = np.full(n, np.nan)
-    models = []
+    tasks = []
     for train, test in folds:
         rows = train[mask[train]]
         if rows.size == 0:
             raise ValueError("a fold has no training rows for this model; use fewer folds")
+        tasks.append((rows, test))
+
+    def fit_fold(task):
+        rows, test = task
         yt = y[rows]
         if proba:
             present = np.unique(yt)
             if present.size == 1:  # one class only: predict it with certainty
                 p = np.zeros((test.size, len(cls)))
                 p[:, cls.index(present[0].item())] = 1.0
-                out[test] = p
-                models.append(None)
-                continue
+                return p, None
             m = clone(model).fit(X[rows], yt)
             p = m.predict_proba(X[test])
             full = np.zeros((test.size, len(cls)))
             for j, c in enumerate(m.classes_):
                 full[:, cls.index(c.item() if hasattr(c, "item") else c)] = p[:, j]
-            out[test] = full
-        else:
-            m = clone(model).fit(X[rows], yt)
-            out[test] = m.predict(X[test])
+            return full, m
+        m = clone(model).fit(X[rows], yt)
+        return m.predict(X[test]), m
+
+    models = []
+    for (_, test), (pred, m) in zip(tasks, parallel_map(fit_fold, tasks), strict=True):
+        out[test] = pred
         models.append(m)
     if np.isnan(out).any():
         raise ValueError("some rows got no out-of-fold prediction; check the folds")
