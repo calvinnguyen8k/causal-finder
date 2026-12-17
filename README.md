@@ -11,8 +11,8 @@ validation built into every result. The architecture is in
 **Status:** pre-alpha. Phase 1 (core types and simulation with known truth),
 Phase 2 (causal discovery), and from Phase 3 the average-effect estimators,
 the CATE learners, the uplift metrics, sensitivity analysis, refuters,
-instrumental variables and campaign experiments are in place; survival comes
-next (see the roadmap in the design doc).
+instrumental variables, campaign experiments and survival effects (Phase 3b)
+are in place; counterfactuals come next (see the roadmap in the design doc).
 
 ## Install (development)
 
@@ -150,6 +150,22 @@ first stages, imbalance and sample ratio mismatch. `TwoStageLS` and `Wald`
 are also available on their own. All eight known-truth scenarios of the
 design, and the comparisons with linearmodels and DoWhy, are in
 [docs/experiments.md](docs/experiments.md).
+
+## Time to churn
+
+```python
+from causal_finder.estimation import SurvivalAIPW
+
+ds = cf.simulate.worlds.churn(n=20_000, dropout=0.04, dropout_by=1.0)  # censoring that depends on engagement
+q = cf.SurvivalEffect("offer", "churn", ("fee_waiver", "none"), horizon=6.0, measure="rmst")
+SurvivalAIPW(random_state=0).fit(ds.data).estimate(q)  # months gained by month 6, censoring handled
+```
+
+Kaplan-Meier contrasts, inverse probability of censoring weighting and the
+doubly robust estimator, for survival and risk at a horizon and restricted
+mean survival time. Customers whose follow-up ended early are censored, not
+counted as non-churners. Coverage, failure modes and the comparison with
+lifelines are in [docs/survival.md](docs/survival.md).
 
 All worlds are synthetic. No real customer data, schemas or business details
 are used anywhere in this project.

@@ -18,6 +18,9 @@ Heterogeneous effects (``Uplift`` and ``CATE`` queries): ``SLearner``,
 ``TLearner``, ``XLearner``, ``RLearner`` and ``DRLearner``, for every arm
 against a control arm.
 
+Time to event (``SurvivalEffect`` queries, with censoring):
+``KaplanMeierEffect``, ``SurvivalIPW`` and ``SurvivalAIPW``.
+
 Instrumental variables: ``TwoStageLS`` and ``Wald`` (the compliers' effect
 for a binary instrument), with Anderson-Rubin intervals for weak instruments.
 
@@ -34,6 +37,7 @@ from .cate import DRLearner, RLearner, SLearner, TLearner, XLearner
 from .dml import DML, plr_score
 from .iv import ARSet, TwoStageLS, Wald, anderson_rubin
 from .nuisance import make_model
+from .survival import KaplanMeierEffect, SurvivalAIPW, SurvivalCurve, SurvivalIPW, kaplan_meier
 
 __all__ = [
     "DifferenceInMeans",
@@ -46,6 +50,11 @@ __all__ = [
     "XLearner",
     "RLearner",
     "DRLearner",
+    "KaplanMeierEffect",
+    "SurvivalIPW",
+    "SurvivalAIPW",
+    "kaplan_meier",
+    "SurvivalCurve",
     "TwoStageLS",
     "Wald",
     "anderson_rubin",

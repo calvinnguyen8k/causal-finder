@@ -719,6 +719,7 @@ SHD bounds.
 | `linear_sensitivity` | PySensemakr | identical robustness values, benchmark bounds, adjusted estimates and standard errors (checked in Phase 3) |
 | `AIPW.sensitivity`, `DML.sensitivity` | DoubleML `sensitivity_analysis`, `sensitivity_benchmark` | identical bounds, robustness value and benchmark strengths given the same folds (checked in Phase 3; the bounds' standard errors are exchanged in DoubleML 0.11, see docs/sensitivity.md) |
 | `e_value` | DoWhy `EValueSensitivityAnalyzer` | identical E-values for risk ratios, odds ratios and standardised differences (checked in Phase 3) |
+| `kaplan_meier`, `KaplanMeierEffect` | lifelines `KaplanMeierFitter`, `restricted_mean_survival_time` | identical curves (with ties, censoring and weights), log(−log) intervals and restricted means (checked in Phase 3b) |
 | `FittedSCM` counterfactuals | DoWhy `gcm` | same counterfactual samples for additive noise models |
 | `TwoStageLS`, `Wald`, `CampaignEstimator` (CACE) | linearmodels `IV2SLS`, DoWhy IV estimator | identical point estimates and robust standard errors on identical data (checked in Phase 3: estimates and HC0, HC1 and clustered errors equal linearmodels to 1e-8, the robust first-stage F equals its partial F, and `Wald` equals DoWhy; see docs/experiments.md) |
 
@@ -1085,6 +1086,13 @@ restricted mean survival time. Implemented with the core dependencies
 (discrete-time hazards fitted with scikit-learn classifiers on person-period
 data); lifelines (MIT) is a reference library only. scikit-survival is
 GPL-3.0, so it is not used as a source.
+
+(Phase 3b as built: the hazards are piecewise constant and fitted by Poisson
+regression on person-period rows with the time at risk as exposure, still with
+scikit-learn only. Discrete-time classifiers treat a customer censored inside
+an interval as surviving it, which left a small bias under dependent censoring
+in the Monte Carlo checks; the Poisson version is exact in continuous time.
+Conditional effects and RMST uplift are not built yet. See docs/survival.md.)
 
 Done when:
 - On the churn world, survival-probability and restricted-mean differences
