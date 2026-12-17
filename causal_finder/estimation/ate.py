@@ -186,6 +186,45 @@ class RegressionAdjustment(Estimator):
 
 
 # --------------------------------------------------------------------------- cross-fitted nuisances
+def model_matrix(prep: Prepared) -> np.ndarray:
+    """The adjustment covariates, or a constant column when there are none (models need a feature)."""
+    return prep.X if prep.X.shape[1] else np.ones((len(prep.y), 1))
+
+
+def crossfit_arms(
+    data: CausalData,
+    prep: Prepared,
+    X: np.ndarray,
+    n_folds: int,
+    seed: int,
+    outcome_model: Any = None,
+    propensity_model: Any = None,
+) -> dict[str, Any]:
+    """Out-of-fold outcome predictions for every arm (``mu``, n x K) and arm probabilities (``e``, n x K).
+
+    Folds are stratified by arm (and grouped by unit in panels); ``n_folds=1``
+    fits on all rows. A model given as ``None`` is skipped.
+    """
+    n, K = len(prep.y), len(prep.arms)
+    if n_folds == 1:
+        folds = [(np.arange(n), np.arange(n))]
+    else:
+        folds = list(data.folds(n_folds, random_state=seed, stratify=prep.treatment))
+    rep: dict[str, Any] = {"folds": folds}
+    if propensity_model is not None:
+        pm = make_model(propensity_model, "binary" if K == 2 else "categorical", seed)
+        if not hasattr(pm, "predict_proba"):
+            raise ValueError("the propensity model must give probabilities (predict_proba)")
+        rep["e"], _ = predict_out_of_fold(pm, X, prep.t, folds, proba=True, classes=list(range(K)))
+    if outcome_model is not None:
+        mu = np.empty((n, K))
+        for k in range(K):
+            om = make_model(outcome_model, prep.outcome_kind, seed)
+            mu[:, k], _ = predict_out_of_fold(om, X, prep.y, folds, fit_mask=prep.t == k)
+        rep["mu"] = mu
+    return rep
+
+
 class _CrossFitted(Estimator):
     """Shared fitting for IPW, AIPW and DML(IRM): per-arm outcome models and a propensity model."""
 
@@ -205,30 +244,22 @@ class _CrossFitted(Estimator):
     def _fit(self, data: CausalData, graph: Graph | None) -> None:
         self._check_params()
         prep = prepare(data, graph, self.covariates)
-        n, K = len(prep.y), len(prep.arms)
-        X = prep.X if prep.X.shape[1] else np.ones((n, 1))
+        X = model_matrix(prep)
         rng = check_random_state(self.random_state)
         self.reps_ = []
         for _ in range(self.n_rep):
             seed = int(rng.integers(2**31 - 1))
-            if self.n_folds == 1:
-                folds = [(np.arange(n), np.arange(n))]
-            else:
-                folds = list(data.folds(self.n_folds, random_state=seed, stratify=prep.treatment))
-            rep: dict[str, Any] = {"folds": folds}
-            if self._needs_propensity:
-                target = "binary" if K == 2 else "categorical"
-                pm = make_model(self.propensity_model, target, seed)
-                if not hasattr(pm, "predict_proba"):
-                    raise ValueError("the propensity model must give probabilities (predict_proba)")
-                rep["e"], _ = predict_out_of_fold(pm, X, prep.t, folds, proba=True, classes=list(range(K)))
-            if self._needs_outcome:
-                mu = np.empty((n, K))
-                for k in range(K):
-                    om = make_model(self.outcome_model, prep.outcome_kind, seed)
-                    mu[:, k], _ = predict_out_of_fold(om, X, prep.y, folds, fit_mask=prep.t == k)
-                rep["mu"] = mu
-            self.reps_.append(rep)
+            self.reps_.append(
+                crossfit_arms(
+                    data,
+                    prep,
+                    X,
+                    self.n_folds,
+                    seed,
+                    self.outcome_model if self._needs_outcome else None,
+                    self.propensity_model if self._needs_propensity else None,
+                )
+            )
         self.prep_ = prep
         self.nuisance_fit_ = self._nuisance_fit_check(self.reps_[0])
 

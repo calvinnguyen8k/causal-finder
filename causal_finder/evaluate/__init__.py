@@ -2,7 +2,7 @@
 # Copyright 2026 The causal-finder authors
 """Scoring results against known truth.
 
-Phase 1 has graph metrics and scalar-effect scoring; uplift, policy and
+Graph metrics, scalar-effect scoring, and uplift and CATE metrics; policy and
 network metrics arrive with the methods that produce them.
 """
 
@@ -13,8 +13,33 @@ from typing import Any
 from ..core.graph import Graph
 from ..core.result import GraphResult, Result
 from .graph_metrics import graph_metrics, shd
+from .uplift_metrics import (
+    auuc,
+    auuc_random,
+    pehe,
+    policy_value,
+    qini_coefficient,
+    rank_correlation,
+    uplift_at_k,
+    uplift_curves,
+    uplift_report,
+)
 
-__all__ = ["graph_metrics", "shd", "score_effect", "score"]
+__all__ = [
+    "graph_metrics",
+    "shd",
+    "score_effect",
+    "score",
+    "uplift_curves",
+    "qini_coefficient",
+    "auuc",
+    "auuc_random",
+    "uplift_at_k",
+    "uplift_report",
+    "pehe",
+    "rank_correlation",
+    "policy_value",
+]
 
 
 def score_effect(estimate: float, truth: float, ci: tuple[float, float] | None = None) -> dict[str, Any]:

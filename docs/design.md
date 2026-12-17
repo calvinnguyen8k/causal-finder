@@ -524,7 +524,9 @@ causal_finder/
   agents/
     designs.py  exposure.py  dynamics.py  simulator.py  estimators.py
   validate/
-    overlap.py  balance.py  sensitivity.py  refute.py  coverage.py  calibration.py
+    overlap.py  balance.py  sensitivity.py  refute.py  coverage.py
+    # CATE calibration (BLP, GATES) lives in estimation/calibration.py: it fits cross-fitted nuisance
+    # models, and validate may not import estimation (Section 5)
   evaluate/
     graph_metrics.py  effect_metrics.py  uplift_metrics.py  policy_metrics.py  benchmark.py
   compat/                # optional: to/from causal-learn, DoWhy, EconML graphs and models
@@ -711,8 +713,8 @@ SHD bounds.
 | `Granger` | statsmodels | identical F-statistics on the same lags |
 | `AIPW`, `DML` | DoubleML (`DoubleMLIRM`, `DoubleMLPLR`), EconML (`LinearDML`, `DRLearner`), DoWhy | identical estimate and standard error to DoubleML, and identical estimate to EconML's `LinearDML`, given identical folds and nuisance models; within one standard error of `DRLearner`, which fits one outcome model instead of one per arm |
 | `IPW`, `RegressionAdjustment` | DoWhy, statsmodels | identical estimates (DoWhy propensity weighting; OLS with treatment interactions, Lin 2013) |
-| `S/T/X/DR` learners | CausalML, EconML | CATE predictions correlated above a stated threshold, ATE within one standard error |
-| Qini, AUUC | CausalML | identical curves on identical scores |
+| `S/T/X/R/DR` learners | CausalML, EconML | CATE predictions correlated above a stated threshold, ATE within one standard error (Phase 3: S and T identical to CausalML with linear models; X and R correlated above 0.999; DR above 0.99 with CausalML given the same propensities and with EconML's `DRLearner`, whose linear coefficient lies within one standard error; see docs/uplift.md) |
+| Qini, AUUC | CausalML | identical curves on identical scores (checked in Phase 3; CausalML is installed in CI without its version pins) |
 | refuters | DoWhy | same conclusions on the same refutation |
 | `FittedSCM` counterfactuals | DoWhy `gcm` | same counterfactual samples for additive noise models |
 | `TwoStageLS`, `CampaignEstimator` (CACE) | statsmodels or linearmodels, DoWhy IV estimator | identical point estimates and robust standard errors on identical data |
