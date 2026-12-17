@@ -1,0 +1,555 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The causal-finder authors
+"""Average effects of a discrete treatment: ATE, ATT and ATC.
+
+- :class:`DifferenceInMeans`: randomised experiments.
+- :class:`RegressionAdjustment`: per-arm least squares, then averaging the
+  predicted outcomes (g-computation; Lin, 2013, under randomisation).
+- :class:`IPW`: inverse propensity weighting (Hajek or Horvitz-Thompson).
+- :class:`AIPW`: augmented IPW, the doubly robust estimator, with
+  cross-fitted nuisance models (Robins, Rotnitzky and Zhao, 1994;
+  Chernozhukov et al., 2018).
+
+All handle any number of arms: models are fitted once per arm, and any
+contrast ``(arm, reference)`` is answered from the fitted state.
+
+Standard errors come from each estimator's influence function and target the
+population the units were drawn from. For the effect on the units at hand
+(``scope="sample"``) they are conservative.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Hashable, Iterable
+from typing import Any
+
+import numpy as np
+
+from ..core.base import Estimator
+from ..core.crossfit import predict_out_of_fold
+from ..core.data import CausalData
+from ..core.graph import Graph
+from ..core.query import ATE, Query
+from ..core.random import check_random_state
+from ..core.result import Assumption, Check, Result
+from ..validate.balance import balance_check, standardized_mean_differences
+from ..validate.overlap import overlap_checks
+from ._common import (
+    Prepared,
+    base_assumptions,
+    check_query,
+    default_query,
+    effect_result,
+    interference_check,
+    population_mask,
+    prepare,
+)
+from .nuisance import describe, make_model
+
+
+# --------------------------------------------------------------------------- difference in means
+class DifferenceInMeans(Estimator):
+    """``mean(Y | arm) - mean(Y | reference)`` with Neyman's standard error.
+
+    Unbiased for the ATE (and, by randomisation, the ATT and ATC) when
+    treatment is randomised. It uses no covariates; when the data declares
+    some, their balance between arms is reported as a check on the
+    randomisation.
+
+    Parameters
+    ----------
+    covariates : columns, optional
+        Covariates to check balance on (default: the data's covariates).
+    """
+
+    def __init__(self, covariates: Iterable[Hashable] | None = None) -> None:
+        self.covariates = covariates
+
+    def _fit(self, data: CausalData, graph: Graph | None) -> None:
+        self.prep_ = prepare(data, None, self.covariates, adjust=False)
+
+    def _default_query(self) -> Query:
+        return default_query(self.prep_)
+
+    def _estimate(self, query: Query) -> Result:
+        prep = self.prep_
+        query = check_query(query, prep)
+        a, b = prep.arm_code(query.arm), prep.arm_code(query.reference)
+        ya, yb = prep.y[prep.t == a], prep.y[prep.t == b]
+        if len(ya) < 2 or len(yb) < 2:
+            raise ValueError("each arm needs at least two units")
+        est = ya.mean() - yb.mean()
+        se = np.sqrt(ya.var(ddof=1) / len(ya) + yb.var(ddof=1) / len(yb))
+        checks: list[Check | None] = list(prep.checks)
+        if prep.X.shape[1]:
+            smd = standardized_mean_differences(prep.X, prep.feature_names, prep.t == a, prep.t == b)
+            checks.append(balance_check(smd, "randomization_balance", weighted=False))
+        checks.append(interference_check(prep))
+        return effect_result(
+            query, est, se, "analytic", checks, base_assumptions(prep, randomized=True), self._provenance()
+        )
+
+
+# --------------------------------------------------------------------------- regression adjustment
+class RegressionAdjustment(Estimator):
+    """G-computation with a least-squares outcome model per arm.
+
+    Fits ``Y ~ X`` separately in each arm and averages the difference of the
+    predicted outcomes over the target population. With a randomised
+    treatment it is consistent even when the linear model is wrong (Lin,
+    2013); with an observational treatment it needs the linear model to be
+    right for each arm. For flexible outcome models use :class:`AIPW` or
+    ``DML``, which stay valid when the outcome model is learned.
+
+    The standard error comes from the influence function of the per-arm
+    least-squares fits and of the averaging (heteroskedasticity-robust).
+
+    Parameters
+    ----------
+    covariates : columns, optional
+        The adjustment set. Default: from ``graph`` if one is passed to
+        ``fit``, otherwise the data's covariates.
+    """
+
+    def __init__(self, covariates: Iterable[Hashable] | None = None) -> None:
+        self.covariates = covariates
+
+    def _fit(self, data: CausalData, graph: Graph | None) -> None:
+        prep = prepare(data, graph, self.covariates)
+        Z = np.column_stack([np.ones(len(prep.y)), prep.X])
+        self.coef_, self.bread_, self.rank_deficient_ = {}, {}, []
+        for k, _ in enumerate(prep.arms):
+            m = prep.t == k
+            Zk = Z[m]
+            if Zk.shape[0] <= Zk.shape[1]:
+                raise ValueError(
+                    f"arm {prep.arms[k]!r} has {Zk.shape[0]} units for {Zk.shape[1]} coefficients; use fewer covariates"
+                )
+            G = Zk.T @ Zk
+            if np.linalg.matrix_rank(G) < G.shape[0]:
+                self.rank_deficient_.append(prep.arms[k])
+            Ginv = np.linalg.pinv(G)
+            self.coef_[k] = Ginv @ Zk.T @ prep.y[m]
+            self.bread_[k] = Ginv
+        self.Z_ = Z
+        self.prep_ = prep
+
+    def _default_query(self) -> Query:
+        return default_query(self.prep_)
+
+    def _estimate(self, query: Query) -> Result:
+        prep = self.prep_
+        query = check_query(query, prep)
+        a, b = prep.arm_code(query.arm), prep.arm_code(query.reference)
+        Z, y, n = self.Z_, prep.y, len(prep.y)
+        pop = population_mask(prep, query, a, b)
+        m_i = Z @ (self.coef_[a] - self.coef_[b])
+        est = float(m_i[pop].mean())
+        c = Z[pop].mean(axis=0)
+        psi = np.where(pop, (m_i - est) * n / pop.sum(), 0.0)
+        for k, sign in ((a, 1.0), (b, -1.0)):
+            in_k = prep.t == k
+            r = y - Z @ self.coef_[k]
+            psi = psi + sign * np.where(in_k, n * r * (Z @ (self.bread_[k] @ c)), 0.0)
+        se = float(np.sqrt(np.mean(psi**2) / n))
+        checks: list[Check | None] = list(prep.checks)
+        if self.rank_deficient_:
+            checks.append(
+                Check(
+                    "collinearity",
+                    "warn",
+                    [str(x) for x in self.rank_deficient_],
+                    message="the covariates are collinear within some arms; predictions there extrapolate",
+                )
+            )
+        if prep.X.shape[1]:
+            smd = standardized_mean_differences(prep.X, prep.feature_names, prep.t == a, prep.t == b)
+            raw = balance_check(smd, "raw_balance", weighted=False)
+            checks.append(
+                Check(
+                    "raw_balance",
+                    "pass",
+                    raw.value,
+                    raw.threshold,
+                    message=f"before adjustment (informational, adjustment is what corrects it): {raw.message}",
+                )
+            )
+        checks.append(interference_check(prep))
+        assumptions = base_assumptions(prep) + [
+            Assumption(
+                "the outcome is linear in the covariates within each arm",
+                testable=True,
+                status="not needed for consistency under randomisation (Lin, 2013); needed otherwise",
+            )
+        ]
+        return effect_result(query, est, se, "influence-function", checks, assumptions, self._provenance())
+
+
+# --------------------------------------------------------------------------- cross-fitted nuisances
+class _CrossFitted(Estimator):
+    """Shared fitting for IPW, AIPW and DML(IRM): per-arm outcome models and a propensity model."""
+
+    _needs_outcome = True
+    _needs_propensity = True
+
+    def _check_params(self) -> None:
+        if not isinstance(self.n_folds, int | np.integer) or self.n_folds < self._min_folds:
+            raise ValueError(f"n_folds must be an integer of at least {self._min_folds}")
+        if not isinstance(self.n_rep, int | np.integer) or self.n_rep < 1:
+            raise ValueError("n_rep must be a positive integer")
+        if not 0 <= self.clip < 0.5:
+            raise ValueError("clip must be in [0, 0.5)")
+
+    _min_folds = 2
+
+    def _fit(self, data: CausalData, graph: Graph | None) -> None:
+        self._check_params()
+        prep = prepare(data, graph, self.covariates)
+        n, K = len(prep.y), len(prep.arms)
+        X = prep.X if prep.X.shape[1] else np.ones((n, 1))
+        rng = check_random_state(self.random_state)
+        self.reps_ = []
+        for _ in range(self.n_rep):
+            seed = int(rng.integers(2**31 - 1))
+            if self.n_folds == 1:
+                folds = [(np.arange(n), np.arange(n))]
+            else:
+                folds = list(data.folds(self.n_folds, random_state=seed, stratify=prep.treatment))
+            rep: dict[str, Any] = {"folds": folds}
+            if self._needs_propensity:
+                target = "binary" if K == 2 else "categorical"
+                pm = make_model(self.propensity_model, target, seed)
+                if not hasattr(pm, "predict_proba"):
+                    raise ValueError("the propensity model must give probabilities (predict_proba)")
+                rep["e"], _ = predict_out_of_fold(pm, X, prep.t, folds, proba=True, classes=list(range(K)))
+            if self._needs_outcome:
+                mu = np.empty((n, K))
+                for k in range(K):
+                    om = make_model(self.outcome_model, prep.outcome_kind, seed)
+                    mu[:, k], _ = predict_out_of_fold(om, X, prep.y, folds, fit_mask=prep.t == k)
+                rep["mu"] = mu
+            self.reps_.append(rep)
+        self.prep_ = prep
+        self.nuisance_fit_ = self._nuisance_fit_check(self.reps_[0])
+
+    def _default_query(self) -> Query:
+        return default_query(self.prep_)
+
+    def _clipped(self, e: np.ndarray, a: int, b: int) -> tuple[np.ndarray, np.ndarray, int]:
+        ea, eb = e[:, a], e[:, b]
+        lo, hi = self.clip, 1 - self.clip
+        n_clipped = int(np.sum((ea < lo) | (ea > hi) | (eb < lo) | (eb > hi)))
+        return np.clip(ea, lo, hi), np.clip(eb, lo, hi), n_clipped
+
+    def _nuisance_fit_check(self, rep: dict) -> Check:
+        prep = self.prep_
+        value: dict[str, Any] = {}
+        bad = []
+        if "mu" in rep:
+            om = make_model(self.outcome_model, prep.outcome_kind)
+            value["outcome_model"] = describe(om)
+            for k, arm in enumerate(prep.arms):
+                m = prep.t == k
+                yk = prep.y[m]
+                var = yk.var()
+                r2 = 1 - np.mean((yk - rep["mu"][m, k]) ** 2) / var if var > 0 else np.nan
+                value[f"outcome_r2[{arm}]"] = float(r2)
+                if np.isfinite(r2) and r2 < -0.02:
+                    bad.append(f"outcome model for arm {arm!r}")
+        if "e" in rep:
+            K = len(prep.arms)
+            pm = make_model(self.propensity_model, "binary" if K == 2 else "categorical")
+            value["propensity_model"] = describe(pm)
+            e = np.clip(rep["e"], 1e-12, 1)
+            ll = -np.mean(np.log(e[np.arange(len(prep.t)), prep.t]))
+            freq = np.bincount(prep.t, minlength=K) / len(prep.t)
+            ll0 = -np.mean(np.log(freq[prep.t]))
+            skill = 1 - ll / ll0 if ll0 > 0 else np.nan
+            value["propensity_log_loss"] = float(ll)
+            value["propensity_skill"] = float(skill)
+            if np.isfinite(skill) and skill < -0.02:
+                bad.append("propensity model")
+        cross = self.n_folds >= 2
+        msg = "out-of-fold fit of the nuisance models" if cross else "in-sample fit of the nuisance models"
+        if bad:
+            msg = f"{', '.join(bad)} predict worse than a constant out of fold; choose another model"
+        status = "warn" if bad or not cross else "pass"
+        if not cross:
+            msg += "; n_folds=1 means no cross-fitting, so flexible models can overfit and bias the estimate"
+        return Check("nuisance_fit", status, value, threshold={"r2": -0.02, "skill": -0.02}, message=msg)
+
+    def _weights_checks(self, a: int, b: int, query: ATE, ea: np.ndarray, eb: np.ndarray, n_clipped: int) -> list:
+        prep = self.prep_
+        in_a, in_b = prep.t == a, prep.t == b
+        labels = (str(prep.arms[a]), str(prep.arms[b]))
+        checks = overlap_checks(ea, eb, in_a, in_b, query.population, self.clip, n_clipped, labels)
+        if prep.X.shape[1]:
+            if query.population == "all":
+                w_a, w_b = 1 / ea[in_a], 1 / eb[in_b]
+            elif query.population == "treated":
+                w_a, w_b = np.ones(in_a.sum()), (ea / eb)[in_b]
+            else:
+                w_a, w_b = (eb / ea)[in_a], np.ones(in_b.sum())
+            smd = standardized_mean_differences(prep.X, prep.feature_names, in_a, in_b, w_a, w_b)
+            checks.append(balance_check(smd, "weighted_balance", weighted=True))
+        return checks
+
+    def _aggregate(self, thetas: list[float], ses: list[float]) -> tuple[float, float]:
+        """Median over cross-fitting repetitions (Chernozhukov et al., 2018, Section 3.4)."""
+        th, s = np.asarray(thetas), np.asarray(ses)
+        if len(th) == 1:
+            return float(th[0]), float(s[0])
+        theta = float(np.median(th))
+        return theta, float(np.sqrt(np.median(s**2 + (th - theta) ** 2)))
+
+
+# --------------------------------------------------------------------------- IPW
+class IPW(_CrossFitted):
+    """Inverse propensity weighting.
+
+    ``normalize=True`` (Hajek) divides by the sum of the weights in each arm,
+    which keeps the estimate inside the outcome's range and is usually more
+    stable than ``normalize=False`` (Horvitz-Thompson).
+
+    For the ATE with the default logistic propensity model, the standard
+    error accounts for estimating the propensities (Lunceford and Davidian,
+    2004). Otherwise (ATT, ATC, other models) it treats the cross-fitted
+    propensities as known, which is conservative for a correctly specified
+    parametric model (Hirano, Imbens and Ridder, 2003); the ``ipw_variance``
+    check says which applies.
+
+    Parameters
+    ----------
+    covariates : columns, optional
+        The adjustment set. Default: from ``graph``, else the data's covariates.
+    propensity_model : "linear", "boosting" or a scikit-learn classifier
+        Default ``"linear"``: (multinomial) logistic regression.
+    n_folds : int
+        Cross-fitting folds. ``1`` fits the propensity model on all rows (the
+        textbook estimator), reported by the ``nuisance_fit`` check.
+    clip : float
+        Propensities are clipped to ``[clip, 1 - clip]``; the share clipped is reported.
+    """
+
+    _needs_outcome = False
+    _min_folds = 1
+
+    def __init__(
+        self,
+        covariates: Iterable[Hashable] | None = None,
+        propensity_model: Any = "linear",
+        n_folds: int = 5,
+        clip: float = 0.01,
+        normalize: bool = True,
+        random_state: int | None = None,
+    ) -> None:
+        self.covariates = covariates
+        self.propensity_model = propensity_model
+        self.n_folds = n_folds
+        self.clip = clip
+        self.normalize = normalize
+        self.random_state = random_state
+
+    n_rep = 1
+
+    def _estimate(self, query: Query) -> Result:
+        prep = self.prep_
+        query = check_query(query, prep)
+        a, b = prep.arm_code(query.arm), prep.arm_code(query.reference)
+        ea, eb, n_clipped = self._clipped(self.reps_[0]["e"], a, b)
+        est, psi = ipw_score(prep.y, prep.t == a, prep.t == b, ea, eb, query.population, self.normalize)
+        adjusted = (
+            query.population == "all" and isinstance(self.propensity_model, str) and (self.propensity_model == "linear")
+        )
+        if adjusted:
+            psi = _project_out_logistic_score(psi, prep, self.reps_[0]["e"])
+        se = float(np.sqrt(np.mean(psi**2) / len(psi)))
+        variance = Check(
+            "ipw_variance",
+            "pass",
+            "adjusted" if adjusted else "propensity treated as known",
+            message=(
+                "the standard error accounts for estimating the logistic propensity model "
+                "(Lunceford and Davidian, 2004)"
+                if adjusted
+                else "the standard error treats the propensities as known, which is conservative for a correctly "
+                "specified parametric model (Hirano, Imbens and Ridder, 2003)"
+            ),
+        )
+        checks = [*prep.checks, self.nuisance_fit_, variance, *self._weights_checks(a, b, query, ea, eb, n_clipped)]
+        checks.append(interference_check(prep))
+        assumptions = base_assumptions(prep) + [
+            Assumption("positivity", testable=True, status=_overlap_status(checks)),
+            Assumption("the propensity model is correctly specified", testable=True, status="see weighted_balance"),
+        ]
+        return effect_result(query, est, se, "influence-function", checks, assumptions, self._provenance())
+
+
+def ipw_score(
+    y: np.ndarray,
+    in_a: np.ndarray,
+    in_b: np.ndarray,
+    ea: np.ndarray,
+    eb: np.ndarray,
+    population: str,
+    normalize: bool = True,
+) -> tuple[float, np.ndarray]:
+    """IPW estimate and its influence function (propensities treated as known)."""
+    A, B = in_a.astype(float), in_b.astype(float)
+    n = len(y)
+    if population == "all":
+        wa, wb = A / ea, B / eb
+    elif population == "treated":
+        wa, wb = A, B * ea / eb
+    else:
+        wa, wb = A * eb / ea, B
+    if population == "all":
+        scale = 1.0
+    else:
+        scale = (A if population == "treated" else B).mean()
+    if normalize:
+        ma = np.sum(wa * y) / np.sum(wa)
+        mb = np.sum(wb * y) / np.sum(wb)
+        psi = wa * (y - ma) / wa.mean() - wb * (y - mb) / wb.mean()
+        return float(ma - mb), psi
+    est = float(np.sum(wa * y - wb * y) / (n * scale))
+    target = 1.0 if population == "all" else (A if population == "treated" else B)
+    psi = (wa * y - wb * y - target * est) / scale
+    return est, psi
+
+
+def _project_out_logistic_score(psi: np.ndarray, prep: Prepared, e: np.ndarray) -> np.ndarray:
+    """Residual of ``psi`` after projecting it on the scores of a (multinomial) logistic propensity model.
+
+    For the ATE, the influence function of IPW with a maximum-likelihood
+    logistic propensity model is this residual (Lunceford and Davidian, 2004;
+    the projection form is Tsiatis, 2006, Section 4.5).
+    """
+    n = len(psi)
+    Xt = np.column_stack([np.ones(n), prep.X])
+    cols = [((prep.t == k).astype(float) - e[:, k])[:, None] * Xt for k in range(1, e.shape[1])]
+    S = np.hstack(cols)
+    beta, *_ = np.linalg.lstsq(S, psi, rcond=None)
+    return psi - S @ beta
+
+
+def _overlap_status(checks) -> str:
+    for c in checks:
+        if c is not None and c.name == "overlap":
+            return "doubtful: see overlap" if c.status.value == "warn" else "checked: see overlap"
+    return "not checked"
+
+
+# --------------------------------------------------------------------------- AIPW
+class AIPW(_CrossFitted):
+    """Augmented inverse propensity weighting: the doubly robust estimator.
+
+    Combines per-arm outcome models ``mu_k(X)`` and a propensity model
+    ``e_k(X)``, both cross-fitted. The estimate is consistent if either
+    model is right, and its interval is valid when both are learned well
+    enough (the product of their errors shrinks faster than ``1/sqrt(n)``).
+
+    ATE score: ``mu_a - mu_b + 1{T=a}(Y - mu_a)/e_a - 1{T=b}(Y - mu_b)/e_b``.
+    ATT and ATC use the scores of Hahn (1998) and Chernozhukov et al. (2018),
+    which need only the reference (ATT) or treated (ATC) outcome model.
+
+    Parameters
+    ----------
+    covariates : columns, optional
+        The adjustment set. Default: from ``graph``, else the data's covariates.
+    outcome_model : "boosting", "linear" or a scikit-learn estimator
+        Fitted separately in each arm. Default ``"boosting"``.
+    propensity_model : "linear", "boosting" or a scikit-learn classifier
+        Default ``"linear"``.
+    n_folds : int
+        Cross-fitting folds (at least 2).
+    n_rep : int
+        Repetitions of cross-fitting with fresh folds; the estimate is the
+        median over repetitions and the standard error adds their spread.
+    clip : float
+        Propensities are clipped to ``[clip, 1 - clip]``; the share clipped is reported.
+    random_state : int, optional
+        Seeds the folds and the default models.
+    """
+
+    def __init__(
+        self,
+        covariates: Iterable[Hashable] | None = None,
+        outcome_model: Any = "boosting",
+        propensity_model: Any = "linear",
+        n_folds: int = 5,
+        n_rep: int = 1,
+        clip: float = 0.01,
+        random_state: int | None = None,
+    ) -> None:
+        self.covariates = covariates
+        self.outcome_model = outcome_model
+        self.propensity_model = propensity_model
+        self.n_folds = n_folds
+        self.n_rep = n_rep
+        self.clip = clip
+        self.random_state = random_state
+
+    def _estimate(self, query: Query) -> Result:
+        prep = self.prep_
+        query = check_query(query, prep)
+        a, b = prep.arm_code(query.arm), prep.arm_code(query.reference)
+        thetas, ses = [], []
+        for rep in self.reps_:
+            ea, eb, _ = self._clipped(rep["e"], a, b)
+            th, psi = aipw_score(
+                prep.y, prep.t == a, prep.t == b, rep["mu"][:, a], rep["mu"][:, b], ea, eb, query.population
+            )
+            thetas.append(th)
+            ses.append(float(np.sqrt(np.mean(psi**2) / len(psi))))
+        est, se = self._aggregate(thetas, ses)
+        ea, eb, n_clipped = self._clipped(self.reps_[0]["e"], a, b)
+        checks = [*prep.checks, self.nuisance_fit_, *self._weights_checks(a, b, query, ea, eb, n_clipped)]
+        if self.n_rep > 1:
+            checks.append(
+                Check(
+                    "crossfit_spread",
+                    "pass",
+                    {"sd_over_reps": float(np.std(thetas)), "se": se},
+                    message=f"estimates over {self.n_rep} cross-fitting repetitions vary with sd "
+                    f"{np.std(thetas):.3g} (included in the standard error)",
+                )
+            )
+        checks.append(interference_check(prep))
+        assumptions = base_assumptions(prep) + [
+            Assumption("positivity", testable=True, status=_overlap_status(checks)),
+            Assumption(
+                "the outcome and propensity models are both learned well enough "
+                "(product of their errors o(n^-1/2)); either one alone gives consistency",
+                testable=True,
+                status="see nuisance_fit and weighted_balance",
+            ),
+        ]
+        return effect_result(query, est, se, "influence-function", checks, assumptions, self._provenance())
+
+
+def aipw_score(
+    y: np.ndarray,
+    in_a: np.ndarray,
+    in_b: np.ndarray,
+    mu_a: np.ndarray,
+    mu_b: np.ndarray,
+    ea: np.ndarray,
+    eb: np.ndarray,
+    population: str,
+) -> tuple[float, np.ndarray]:
+    """Doubly robust estimate and its influence function for one contrast."""
+    A, B = in_a.astype(float), in_b.astype(float)
+    if population == "all":
+        phi = mu_a - mu_b + A * (y - mu_a) / ea - B * (y - mu_b) / eb
+        est = float(phi.mean())
+        return est, phi - est
+    if population == "treated":
+        p = A.mean()
+        num = A * (y - mu_b) - B * (ea / eb) * (y - mu_b)
+        est = float(num.sum() / A.sum())
+        return est, (num - A * est) / p
+    p = B.mean()
+    num = B * (mu_a - y) + A * (eb / ea) * (y - mu_a)
+    est = float(num.sum() / B.sum())
+    return est, (num - B * est) / p

@@ -55,6 +55,10 @@ jobs:
       # pins and with only the packages it imports.
       - run: pip install causal-learn statsmodels semopy psy pygam autograd
       - run: pip install --no-deps lingam
+      # estimation references: DoubleML (IRM, PLR), EconML (LinearDML, DRLearner), DoWhy (IPW)
+      - run: pip install doubleml econml dowhy
       # fail here, rather than skip the comparisons, if a reference library cannot be imported
-      - run: python -c "import causallearn, lingam, statsmodels, pgmpy"
+      - run: python -c "import causallearn, lingam, statsmodels, pgmpy, doubleml, econml, dowhy"
       - run: pytest -n auto -m "slow or reference"
+        env:
+          OMP_NUM_THREADS: "1"

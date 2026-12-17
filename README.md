@@ -8,9 +8,10 @@ answer unit-level counterfactuals, and simulate scenarios and agents, with
 validation built into every result. The architecture is in
 [docs/design.md](docs/design.md).
 
-**Status:** pre-alpha. Phase 1 (core types and simulation with known truth) and
-Phase 2 (causal discovery) are in place; estimation and validation come next
-(see the roadmap in the design doc).
+**Status:** pre-alpha. Phase 1 (core types and simulation with known truth),
+Phase 2 (causal discovery) and the average-effect estimators of Phase 3 are in
+place; heterogeneous effects, uplift and sensitivity analysis come next (see
+the roadmap in the design doc).
 
 ## Install (development)
 
@@ -68,6 +69,26 @@ PC, GES, a GES/PC hybrid, DirectLiNGAM, ICA-LiNGAM, NOTEARS, VAR-LiNGAM and
 Granger, with mixed-type tests and scores, background knowledge and bootstrap
 edge stability. What each assumes, how each fails, and the benchmark are in
 [docs/discovery.md](docs/discovery.md).
+
+## Effect estimation
+
+```python
+from causal_finder.estimation import AIPW, DML
+
+ds = cf.simulate.worlds.churn(n=20_000, random_state=0)
+est = AIPW(random_state=0).fit(ds.data, graph=ds.graph)  # adjustment set chosen from the graph
+res = est.estimate(cf.ATE("offer", "churned_6m", contrast=("fee_waiver", "none")))
+res.estimate, res.ci()  # about -0.036 (-0.048, -0.024); the truth here is -0.042
+res.diagnostics  # overlap, clipping, effective sample size, balance, nuisance fit
+est.estimate(cf.ATT("offer", "churned_6m", ("rate_bump", "none")))  # same fit, another question
+```
+
+Difference in means, regression adjustment, IPW, AIPW and double machine
+learning (interactive and partially linear models), with cross-fitting, any
+number of arms, ATE/ATT/ATC, overlap and balance diagnostics, and Monte Carlo
+coverage checks (`cf.validate.coverage_study`). Assumptions, failure modes,
+coverage results and the comparisons with DoubleML, EconML and DoWhy are in
+[docs/estimation.md](docs/estimation.md).
 
 All worlds are synthetic. No real customer data, schemas or business details
 are used anywhere in this project.

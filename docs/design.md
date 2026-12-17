@@ -566,7 +566,7 @@ the scikit-learn releases current at that time.
 |---|---|---|
 | `viz` | matplotlib, networkx | plots, graph drawing |
 | `boost` | lightgbm or xgboost (one, chosen in Phase 3) | faster nuisance models on large data |
-| `reference` | causal-learn, lingam, econml, dowhy, causalml | reference comparisons in tests and benchmarks only |
+| `reference` | causal-learn, lingam, econml, dowhy, doubleml, causalml | reference comparisons in tests and benchmarks only |
 | `spark` | pyspark | Phase 7: distributed folds, bootstrap and benchmarks |
 | `mlflow` | mlflow | Phase 7: logging results and benchmark runs |
 | `dev` | pytest, pytest-xdist, hypothesis, ruff, mypy | development |
@@ -612,7 +612,7 @@ is worth porting.
 | `StructuralIntervention`, `StructuralRule` | `futures/structural.py` | edge removal and rewiring as interventions, fixed in the audit | also used by `SCM` structural edits |
 | `Scenario`, `ramp`, `step` | `futures/scenario.py` | readable scenario definitions | becomes the `Scenario` query |
 | Rolling backtest with exact binomial calibration | `futures/backtest.py` | audited (MAPE with zeros, calibration with small n) | enforce no data after origin |
-| Overlap check (`check_overlap`, effective sample size) | `_overlap.py` | small, correct, matches principle 2 | returns a `Check` |
+| Overlap check (`check_overlap`, effective sample size) | `_overlap.py` | small, correct, matches principle 2 | returns a `Check` (Phase 3: written fresh in `validate/overlap.py` rather than ported, because it also needs the ATT/ATC populations and several arms; the 10% effective-sample-size threshold was raised to 25% after checking it against worlds with known overlap) |
 | Cinelli–Hazlett robustness value and bounds | `validation/` | replaced a validator that never used the data | generalised beyond linear outcome models where possible |
 | Qini against random targeting, `auuc_random` | `uplift/` | fixed in the audit | moved to `evaluate/uplift_metrics.py`, multi-arm |
 | SHD with standard definition, `evaluate_graph` | `utils/` | fixed in the audit | extended with orientation precision/recall |
@@ -709,7 +709,8 @@ SHD bounds.
 | `DirectLiNGAM`, `ICALiNGAM`, `VARLiNGAM` | lingam | same causal order and adjacency within tolerance |
 | `NOTEARS` | causal-learn or gcastle (Apache-2.0) | SHD to truth comparable over seeds (not run in Phase 2: causal-learn has no NOTEARS and gcastle needs PyTorch; see docs/discovery.md) |
 | `Granger` | statsmodels | identical F-statistics on the same lags |
-| `AIPW`, `DML` | EconML (`LinearDML`, `DRLearner`), DoWhy | point estimate within one standard error when given identical folds and nuisance models |
+| `AIPW`, `DML` | DoubleML (`DoubleMLIRM`, `DoubleMLPLR`), EconML (`LinearDML`, `DRLearner`), DoWhy | identical estimate and standard error to DoubleML, and identical estimate to EconML's `LinearDML`, given identical folds and nuisance models; within one standard error of `DRLearner`, which fits one outcome model instead of one per arm |
+| `IPW`, `RegressionAdjustment` | DoWhy, statsmodels | identical estimates (DoWhy propensity weighting; OLS with treatment interactions, Lin 2013) |
 | `S/T/X/DR` learners | CausalML, EconML | CATE predictions correlated above a stated threshold, ATE within one standard error |
 | Qini, AUUC | CausalML | identical curves on identical scores |
 | refuters | DoWhy | same conclusions on the same refutation |
