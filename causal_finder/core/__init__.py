@@ -28,6 +28,7 @@ from .query import (
     NetworkEffects,
     ProbabilityOfCausation,
     Query,
+    Ramp,
     Scenario,
     Structure,
     SurvivalEffect,
