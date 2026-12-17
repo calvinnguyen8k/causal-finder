@@ -8,9 +8,9 @@
 True
 """
 
-from . import discovery, estimation, evaluate, simulate, validate
+from . import discovery, estimation, evaluate, experiments, simulate, validate
 from ._version import __version__
 from .core import *  # noqa: F403
 from .core import __all__ as _core_all
 
-__all__ = ["__version__", "simulate", "discovery", "estimation", "validate", "evaluate", *_core_all]
+__all__ = ["__version__", "simulate", "discovery", "estimation", "validate", "evaluate", "experiments", *_core_all]

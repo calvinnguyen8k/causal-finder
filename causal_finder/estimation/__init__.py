@@ -18,8 +18,12 @@ Heterogeneous effects (``Uplift`` and ``CATE`` queries): ``SLearner``,
 ``TLearner``, ``XLearner``, ``RLearner`` and ``DRLearner``, for every arm
 against a control arm.
 
-All need no unmeasured confounding given the adjustment set (except
-``DifferenceInMeans``, which needs randomisation). Pass ``graph=`` to ``fit``
+Instrumental variables: ``TwoStageLS`` and ``Wald`` (the compliers' effect
+for a binary instrument), with Anderson-Rubin intervals for weak instruments.
+
+The backdoor estimators need no unmeasured confounding given the adjustment
+set (``DifferenceInMeans`` needs randomisation); the instrumental-variable
+estimators need a valid instrument instead. Pass ``graph=`` to ``fit``
 to have the adjustment set chosen by :func:`causal_finder.identify`.
 See docs/estimation.md.
 """
@@ -28,6 +32,7 @@ from .ate import AIPW, IPW, DifferenceInMeans, RegressionAdjustment, aipw_score,
 from .calibration import CalibrationReport, cate_calibration
 from .cate import DRLearner, RLearner, SLearner, TLearner, XLearner
 from .dml import DML, plr_score
+from .iv import ARSet, TwoStageLS, Wald, anderson_rubin
 from .nuisance import make_model
 
 __all__ = [
@@ -41,6 +46,10 @@ __all__ = [
     "XLearner",
     "RLearner",
     "DRLearner",
+    "TwoStageLS",
+    "Wald",
+    "anderson_rubin",
+    "ARSet",
     "cate_calibration",
     "CalibrationReport",
     "aipw_score",

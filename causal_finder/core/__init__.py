@@ -3,6 +3,7 @@
 """Core types: variables, data, graphs, identification, queries, results and the method interface."""
 
 from .base import CausalMethod, Discoverer, Estimator
+from .campaign import FactorialCampaign
 from .data import CausalData
 from .exceptions import (
     AssumptionWarning,
@@ -22,6 +23,7 @@ from .query import (
     ATT,
     CATE,
     ITE,
+    CampaignEffects,
     Counterfactual,
     NetworkEffects,
     Query,

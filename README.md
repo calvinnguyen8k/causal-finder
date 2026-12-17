@@ -10,9 +10,9 @@ validation built into every result. The architecture is in
 
 **Status:** pre-alpha. Phase 1 (core types and simulation with known truth),
 Phase 2 (causal discovery), and from Phase 3 the average-effect estimators,
-the CATE learners, the uplift metrics, sensitivity analysis and refuters are
-in place; instrumental variables, campaign experiments and survival come next
-(see the roadmap in the design doc).
+the CATE learners, the uplift metrics, sensitivity analysis, refuters,
+instrumental variables and campaign experiments are in place; survival comes
+next (see the roadmap in the design doc).
 
 ## Install (development)
 
@@ -128,6 +128,28 @@ Omitted-variable bounds for AIPW and DML with any models (Chernozhukov et al.,
 2022), Cinelli–Hazlett sensitivity for linear regression, E-values, and four
 refuters. Each is checked against known truth and against DoubleML,
 PySensemakr or DoWhy; see [docs/sensitivity.md](docs/sensitivity.md).
+
+## Campaign experiments
+
+```python
+from causal_finder.experiments import CampaignEstimator
+
+# rule-selected and model-selected customers, each split into holdout and campaign;
+# some holdouts were contacted anyway
+ds = cf.simulate.worlds.campaign_2x2(holdout_share=0.2, contamination=0.1, contamination_by="baseline")
+res = CampaignEstimator(ds.design, adjust="lin").fit(ds.data).estimate()
+res.table()  # campaign effect per arm (ITT and CACE), model effect, descriptive rows labelled as such
+```
+
+The model effect is the interaction (B4 − B3) − (B2 − B1), not B4 − B2. ITT
+stays valid whatever the contamination; the CACE (two-stage least squares
+with assignment as the instrument, Anderson–Rubin sets when the first stage
+is weak) recovers the effect of contact on compliers. Checks flag
+contamination, who was contaminated, contamination gaps between arms, weak
+first stages, imbalance and sample ratio mismatch. `TwoStageLS` and `Wald`
+are also available on their own. All eight known-truth scenarios of the
+design, and the comparisons with linearmodels and DoWhy, are in
+[docs/experiments.md](docs/experiments.md).
 
 All worlds are synthetic. No real customer data, schemas or business details
 are used anywhere in this project.

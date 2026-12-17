@@ -1,0 +1,182 @@
+# Campaign experiments and instrumental variables in causal-finder
+
+This page covers two things that belong together: the **campaign experiment**
+estimator for a selection-method by holdout test (the B1 to B4 design of
+[design.md](design.md), Section 10), and the **instrumental-variable**
+estimators it relies on when contact did not follow the plan. Backdoor
+estimators are in [estimation.md](estimation.md).
+
+## A campaign test with contaminated holdouts
+
+```python
+import causal_finder as cf
+from causal_finder.experiments import CampaignEstimator
+
+# rule arm and model arm, 20% holdouts in each; 5% of rule holdouts and 15% of
+# model holdouts were contacted anyway, mostly customers likely to convert
+ds = cf.simulate.worlds.campaign_2x2(
+    holdout_share=0.2, contamination={"rule": 0.05, "model": 0.15}, contamination_by="baseline", random_state=0
+)
+ds.design  # FactorialCampaign(selection="selection_arm", assigned="group", contacted="contacted", ...)
+
+res = CampaignEstimator(ds.design, adjust="lin", naive=True).fit(ds.data).estimate()
+res.table()          # one row per quantity: estimate, se, interval, estimand, causal, note
+res.diagnostics      # contamination, who was contaminated, first stage, balance, sample ratio, ...
+ds.truth.per_arm     # the true ITT, CACE, per-protocol limit, ... for each arm
+```
+
+With your own data, describe the test and pass the design to the estimator:
+
+```python
+design = cf.FactorialCampaign(
+    selection="selection_arm",   # how the customer was picked: "rule" or "model"
+    assigned="group",            # "holdout" or "campaign" (Z)
+    contacted="contacted",       # 0/1, what actually happened (D)
+    reference_arm="rule",        # model effect = model minus rule
+    planned_holdout_share=0.2,   # for the sample ratio check
+    score="model_score",         # optional, for the "who was contaminated" check
+)
+data = cf.CausalData(df, treatment="contacted", outcome="converted", covariates=pre_period_columns)
+res = CampaignEstimator(design, adjust="lin").fit(data).estimate()
+```
+
+Covariates must be measured before assignment. They are used for Lin
+adjustment and for the balance checks, never to select comparisons.
+
+Selected rows from the example (estimate, standard error, 95% interval; the
+truth is in brackets):
+
+| Quantity | Estimate | 95% interval | Truth |
+|---|---|---|---|
+| campaign effect (rule), ITT | 0.022 | 0.011 to 0.034 | 0.026 |
+| campaign effect (model), ITT | 0.064 | 0.054 to 0.074 | 0.060 |
+| campaign effect (model), CACE | 0.075 | 0.063 to 0.087 | 0.070 |
+| per-protocol (model), naive | 0.087 | 0.077 to 0.098 | 0.082 (its biased limit) |
+| **model effect (model − rule), ITT** | **0.042** | 0.027 to 0.057 | 0.034 |
+| model effect (model − rule), CACE | 0.051 | 0.035 to 0.068 | 0.042 |
+| selection difference (model − rule), holdouts, descriptive | −0.041 | −0.055 to −0.028 | −0.034 |
+| campaign groups (model − rule), descriptive | −0.001 | −0.009 to 0.007 | −0.000 |
+
+Reading it: the model's customers convert *less* without the campaign (the
+selection difference is negative), so comparing the two campaign groups
+(B4 − B2) shows nothing, yet the campaign works much better on the model's
+picks: the model effect is +4.2 points per contacted-group customer. The
+per-protocol number overstates the model arm's effect by about 1.2 points
+because the holdouts who were dropped were the likely converters. The checks
+that warn say exactly that: contamination in both arms, contaminated holdouts
+unlike clean ones (largest standardised difference 0.9), a 9.5-point
+contamination gap between arms, and a complier-share gap that makes the CACE
+model effect compare different populations.
+
+## What each row is
+
+| Row | Estimand | Causal? | Valid under |
+|---|---|---|---|
+| `campaign effect (arm), ITT` | effect of being assigned to the campaign, as executed (B2 − B1, B4 − B3) | yes | A1 |
+| `relative lift (arm), ITT` | ITT / holdout rate (binary outcomes; delta-method error) | yes | A1 |
+| `incremental total (arm), ITT` | ITT × customers in the campaign group | yes | A1 |
+| `campaign effect (arm), CACE` | effect of contact on compliers | yes | A1, exclusion, monotonicity |
+| `model effect (arm − ref), ITT` | difference in campaign effects: the targeting policies as executed | yes | A1, A2 |
+| `model effect (arm − ref), CACE` | difference in complier effects | yes, but compares different complier groups when compliance differs | A1, A2, exclusion, monotonicity |
+| `selection difference (arm − ref), holdouts` | B3 − B1: who each method picked | **no** | — |
+| `campaign groups (arm − ref)` | B4 − B2: mixes baseline and uplift differences | **no** | — |
+| `per-protocol (arm)`, `as-treated (arm)` | only with `naive=True` | **no**: biased unless contamination and non-delivery are random | — |
+
+A1: holdout assigned at random within each arm. A2: arms drawn from the same
+base over the same period. A3: same outcome definition everywhere. The
+result lists these and the IV assumptions in `res.assumptions`.
+
+**How it is estimated.** All arms are fitted together: the ITT by one least
+squares regression with, per arm, a constant, the assignment and (with
+`adjust="lin"`) centred covariates and their interactions with assignment
+(Lin, 2013). This is the saturated `Y ~ S × Z` regression, so each arm's ITT
+is exactly its difference in means (or its Lin-adjusted version), and the
+HC2 error of each arm is exactly the Neyman variance. The CACE uses two-stage
+least squares with, per arm, contact instrumented by assignment. Because the
+arms share one robust covariance, the model effect's error is right also when
+clusters (`cluster=`, for example a customer in several waves) span arms; with
+independent arms it equals the two arms' errors combined.
+
+## Checks
+
+| Check | Warns when |
+|---|---|
+| `contamination[arm]` | more than `contamination_threshold` (2%) of holdouts were contacted; gives the count and a Wilson interval |
+| `non_delivery[arm]` | more than `non_delivery_threshold` (30%) of campaign customers were not contacted |
+| `who_contaminated[arm]` | contaminated and clean holdouts differ on covariates or the model score (standardised differences above 0.1); not run below 20 of either |
+| `first_stage[arm]` | the robust first-stage F is below `weak_f` (10); the CACE interval is then the Anderson-Rubin set |
+| `holdout_balance[arm]` | pre-period covariates differ between holdout and campaign (A1) |
+| `sample_ratio[arm]` | the holdout share differs from the plan (exact binomial test, p below 0.001) |
+| `contamination_gap[arm − ref]` | contamination differs between arms (p below 0.05 and more than 0.5 points) |
+| `cace_interaction[arm − ref]` | complier shares differ by more than 2 points |
+| `arm_overlap` | some customers were picked by more than one method (`selected_by_both`) |
+| `timing` | contacts dated before assignment or after the outcome window |
+
+## Failure modes
+
+- **Exclusion fails** (the holdout flag also suppresses other messages): the
+  CACE converges to `ITT_Y / ITT_D`, not the compliers' effect
+  (`truth.per_arm["wald_limit"]` shows where). The ITT is unaffected. No check
+  can detect this; it is listed as untestable.
+- **Defiers** (contacted *because* they were held out): the first stage
+  counts compliers minus defiers and the ratio is not a complier effect in
+  general.
+- **Weak first stage** (contamination and non-delivery so large that
+  assignment barely changes contact): Wald intervals under-cover; the table
+  switches to the Anderson-Rubin set, which can be unbounded.
+- **Not identified at all:** the effect of contact on always-takers (the
+  contaminated holdouts), and so the effect of contact on everyone.
+- **A rule arm that is not random** only evaluates the model on the rule's
+  population; Qini on the arm (Section [uplift.md](uplift.md)) is a clean
+  test of the model's ranking only if that arm was selected at random.
+
+## Instrumental variables
+
+`TwoStageLS(instrument, covariates=None, cov_type="HC1", cluster=None,
+weak_f=10, interval="auto")` estimates the effect of one endogenous treatment
+with one or more instruments (categorical instruments are one-hot encoded).
+`Wald(instrument)` is the ratio `ITT_Y / ITT_D` for one binary instrument,
+with `.components` giving both parts. Both answer `cf.ATE(treatment, outcome,
+(1, 0))` queries; the result carries a `first_stage` check (robust F) and an
+`anderson_rubin` check (shape of the 95% set). With `interval="auto"` the
+interval is the Anderson-Rubin set when the instrument is weak; `.anderson_rubin(level)`
+returns it as an `ARSet` (`bounded`, `union` of two rays, `unbounded`, `empty`, or
+`disjoint` pieces with several instruments). For one instrument the set is
+solved exactly; for several, the whole line is scanned (mapped to a finite
+interval around the estimate) and each boundary refined by root finding.
+
+Assumptions: the instrument is as good as random given the covariates;
+exclusion; monotonicity (for the complier reading); relevance (the only one
+the data can check). With a binary instrument and heterogeneous effects the
+estimate is the compliers' average effect, not the average effect.
+
+## Validation
+
+Known truth (tests/test_campaign.py, tests/test_iv.py):
+
+| Scenario | Result |
+|---|---|
+| no contamination | ITT and CACE agree exactly and match the truth; model effect matches |
+| random contamination | ITT diluted to the predicted value, CACE recovers the complier effect, "who was contaminated" passes |
+| contamination targeted at likely converters | per-protocol and as-treated match their biased limits (several standard errors from the CACE); ITT and CACE right; the check warns |
+| "sure things" model | true interaction about zero and estimated near zero while the selection difference is large; descriptive rows marked non-causal |
+| contamination only in the model arm | ITT and CACE model effects match truth; gap and complier checks warn |
+| exclusion violation | CACE estimates the Wald limit, not the complier effect; ITT still right |
+| weak first stage (300 replications, F mostly below 10) | the table's interval is the Anderson-Rubin set whenever F is below 10; the Anderson-Rubin set covers 95% of the time, the table's interval 98% |
+| sample ratio mismatch (47% against 50% planned) | detected in both arms |
+| coverage (300 replications, 10% random contamination) | 95% intervals cover 94% (rule ITT), 94% (model ITT), 96% (model effect) and 94% (model CACE) |
+| IV, weak instrument (500 replications, concentration about 1) | Anderson-Rubin covers 94.8%, Wald 84.2% |
+| IV, compliers | `Wald` and `TwoStageLS` recover the compliers' effect, far from the average effect |
+| Anderson-Rubin set | equal, point by point on a grid, to a direct robust test of each value, for strong, weak and absent instruments and for two instruments |
+
+References (tests/test_reference_iv.py): two-stage least squares estimates
+and HC0, HC1 and cluster-robust (CR1) errors equal linearmodels' `IV2SLS`
+to 1e-8; the robust first-stage F equals linearmodels' partial F; `Wald`
+equals DoWhy's instrumental-variable estimate.
+
+## Not yet included
+
+- Balke-Pearl bounds for the effect of contact on everyone (binary outcomes).
+- A bootstrap option for the relative lift.
+- More than one campaign arm (several offers): the design names one
+  campaign value; several selection arms already work.
