@@ -38,7 +38,6 @@ correlated, so the test is a guide, not an exact test.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from math import comb
 
 import numpy as np
 import pandas as pd
@@ -105,9 +104,11 @@ class BacktestResult:
 
             z = (k - n * self.level) / np.sqrt(n * self.level * (1 - self.level))
             return float(2 * stats.norm.sf(abs(z)))
-        q = self.level
-        pmf = [comb(n, j) * q**j * (1 - q) ** (n - j) for j in range(n + 1)]
-        return float(min(1.0, sum(p for p in pmf if p <= pmf[k] * (1 + 1e-9))))
+        from scipy import stats
+
+        # scipy's pmf works in logs; comb(n, j) as a float overflows from about n = 1030
+        pmf = stats.binom.pmf(np.arange(n + 1), n, self.level)
+        return float(min(1.0, pmf[pmf <= pmf[k] * (1 + 1e-9)].sum()))
 
     def calibration_note(self) -> str:
         c = self.coverage
