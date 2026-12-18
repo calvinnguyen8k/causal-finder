@@ -14,6 +14,9 @@
   modelling (S, T, X, R and DR learners; Qini, AUUC and uplift at top k%).
 - A usage guide (`README.md`) in every package folder, with runnable examples,
   the options that matter, assumptions and failure modes. CI runs every example.
+- Every example has its own imports, so any one can be copied and run on its
+  own (before, many took `cf` and other names from earlier examples). A test
+  keeps it that way.
 
 ### Project
 - The repository is public. CI workflows run with read-only permissions; the
