@@ -10,6 +10,11 @@
   from earlier data), `method="simulate"`, and `CampaignResult.mde()` for the
   sensitivity of a finished test.
 - `CampaignEstimator` accepts a single selection arm (a plain A/B test).
+- Variance reduction: `CampaignEstimator(adjust="cupac")` (cross-fitted
+  machine-learning prediction as the adjustment covariate),
+  `missing="indicator"` for customers without a pre-period, a
+  `variance_reduction[arm]` check, the `cuped()` transform, and a
+  `pre_period=` knob in `simulate.worlds.campaign_2x2`.
 
 ### Fixed
 - `CausalData` no longer fails on a text column with a single value (for

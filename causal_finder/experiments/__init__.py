@@ -4,6 +4,7 @@
 
 from ..core.campaign import FactorialCampaign
 from .campaign import CampaignEstimator, CampaignResult
+from .cuped import CupedResult, cuped
 from .power import CampaignPlan, PowerResult, power, power_curve, simulate_plan
 
 __all__ = [
@@ -15,4 +16,6 @@ __all__ = [
     "power",
     "power_curve",
     "simulate_plan",
+    "cuped",
+    "CupedResult",
 ]

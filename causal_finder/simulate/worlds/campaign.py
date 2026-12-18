@@ -113,6 +113,7 @@ def campaign_2x2(
     exclusion: float = 0.0,
     actual_holdout_share: float | None = None,
     always_taker_effect: float = 1.0,
+    pre_period: float | None = None,
     random_state: int | None = None,
 ) -> CampaignDataset:
     """Simulate a rule-versus-model campaign test with holdouts, contamination and non-delivery.
@@ -160,11 +161,19 @@ def campaign_2x2(
     always_taker_effect
         Multiplies the contact effect for always-takers (effect
         heterogeneity across compliance types).
+    pre_period : float, optional
+        Adds a ``pre_period`` column (and covariate): the same metric before
+        the test, with correlation ``pre_period`` with each customer's
+        outcome without contact, within each arm. Adjusting for it alone
+        (CUPED) cuts the holdouts' outcome variance by about
+        ``pre_period ** 2``. ``None`` (default) leaves the data as before.
     """
     if arms not in ("split", "overlap"):
         raise ValueError("arms is 'split' or 'overlap'")
     if outcome not in ("binary", "continuous"):
         raise ValueError("outcome is 'binary' or 'continuous'")
+    if pre_period is not None and not -1 < pre_period < 1:
+        raise ValueError("pre_period is a correlation between -1 and 1")
     rng = check_random_state(random_state)
     n = n_base
     f = pd.DataFrame(
@@ -256,11 +265,26 @@ def campaign_2x2(
     p_obs = p(z, d)
     scale = 1.0 if outcome == "binary" else 100.0
     if outcome == "binary":
-        y = (rng.random(m) < p_obs).astype(int)
+        u = rng.random(m)
+        y = (u < p_obs).astype(int)
+        y_none = (u < p(0, 0)).astype(float)  # the outcome without contact, same draw
         yname = "converted"
     else:
-        y = scale * p_obs + 10 * rng.standard_normal(m)
+        noise = 10 * rng.standard_normal(m)
+        y = scale * p_obs + noise
+        y_none = scale * p(0, 0) + noise
         yname = "spend"
+    extra = {}
+    if pre_period is not None:  # drawn last, so the other columns match runs without it
+        eta = rng.standard_normal(m)
+        pre = np.empty(m)
+        for a in ARMS:
+            rows = sel["selection_arm"].to_numpy() == a
+            v = y_none[rows]
+            sd = v.std()
+            std = (v - v.mean()) / sd if sd > 0 else np.zeros(rows.sum())
+            pre[rows] = pre_period * std + np.sqrt(1 - pre_period**2) * eta[rows]
+        extra["pre_period"] = pre
 
     response = np.where(
         sel["uplift"] < -0.005,
@@ -278,6 +302,7 @@ def campaign_2x2(
         p_if_holdout=p_z0 * scale,
         contact_effect=(p(1, 1) - p(1, 0)) * scale,
         **{yname: y},
+        **extra,
     ).reset_index(drop=True)
     full.index.name = "customer"
 
@@ -341,6 +366,7 @@ def campaign_2x2(
         "activity",
         "model_score",
         "selected_by_both",
+        *extra,
     ]
     design = FactorialCampaign(
         selection="selection_arm",
@@ -355,6 +381,6 @@ def campaign_2x2(
         full[observed].copy(),
         treatment="contacted",
         outcome=yname,
-        covariates=["value", "tenure", "engagement", "activity"],
+        covariates=["value", "tenure", "engagement", "activity", *extra],
     )
     return CampaignDataset(data=data, design=design, full=full, truth=CampaignTruth(per_arm, inter))
