@@ -1048,6 +1048,191 @@ Section 12):
   (one list, one channel, one date)? It decides whether contamination looks
   random or targeted.
 
+### 10.9 Planning a test: power, MDE and sample size (proposed, Phase 8)
+
+*Status: proposed 2026-12-18, for review before any code.*
+
+**The question.** Before a campaign runs: can this test detect the effects we
+care about, above all the model effect? If not, how many customers, what
+holdout share or how much variance reduction would it take?
+
+**Why the model effect is the hard one.** With two arms of equal size and
+variance, the model effect `(B4 − B3) − (B2 − B1)` adds the variances of two
+independent arm effects, so its standard error is √2 times one arm's. Against
+the campaign effect pooled over both arms (the number teams usually power
+for), it is 2 times, so detecting it at the same effect size and power needs
+about 4 times the customers. Two things make it worse in practice: the model
+effect is usually smaller than the campaign effect itself, and holdouts are
+small. Holdout share enters as `1/h + 1/(1 − h)`: 4 at 50%, 6.25 at 20%,
+11.1 at 10%.
+
+A worked example (normal approximation, two-sided α = 0.05): 20,000
+customers per arm, 20% holdout, 5% conversion without contact, campaign
+effect 1.0 pp (rule) and 1.5 pp (model), so a model effect of 0.5 pp.
+
+| Quantity | SE | Power | MDE at 80% power |
+|---|---|---|---|
+| campaign effect, rule arm | 0.39 pp | 72% | 1.10 pp |
+| campaign effect, model arm | 0.40 pp | 97% | 1.11 pp |
+| **model effect** | 0.56 pp | **15%** | 1.56 pp |
+
+Detecting the 0.5 pp model effect at 80% power needs about 195,000 customers
+per arm (9.8 times). A 50% holdout raises power to 19%; covariates that explain
+30% of the outcome variance raise it to 19%. With 5% and 15% contamination and
+10% non-delivery, the ITT model effect shrinks to 0.27 pp and power to 8%.
+The test as planned cannot answer the model question, and the tool should say
+so before the money is spent.
+
+**Interface.** A plan describes sizes and assumptions; it does not need data.
+`FactorialCampaign` stays what it is (which column is which).
+
+```python
+# template: proposed interface, not built yet
+plan = cf.experiments.CampaignPlan(
+    arms={"rule": 20_000, "model": 20_000},   # customers per selection arm; one arm = plain A/B test
+    holdout_share=0.2,                        # or {arm: share}
+    outcome="binary",                         # or "continuous" (then sd= per arm)
+    baseline=0.05,                            # holdout mean (rate) per arm, or {arm: value}
+    effect={"rule": 0.010, "model": 0.015},   # assumed campaign effect per arm
+    effect_scale="itt",                       # or "contact": effect of actual contact on compliers
+    contamination={"rule": 0.05, "model": 0.15},
+    non_delivery=0.10,
+    r2=0.0,                                   # outcome variance explained by pre-period covariates (10.10)
+    design_effect=1.0,                        # > 1 when customers repeat across waves or cluster
+    reference_arm="rule",
+)
+pw = cf.experiments.power(plan, alpha=0.05, target_power=0.8)
+pw.table()   # one row per quantity, below
+cf.experiments.power_curve(plan, vary="holdout_share", values=[0.1, 0.2, 0.3, 0.5])   # what-ifs
+plan = cf.experiments.CampaignPlan.from_history(history, design, arms=..., effect=...)  # inputs from data
+res.mde(power=0.8)   # on a finished CampaignResult: the effect it could have detected (10.9, last point)
+```
+
+`pw.table()` rows: campaign effect per arm, campaign effect pooled over arms
+(for contrast), model effect per non-reference arm; all ITT. Columns: assumed
+effect, SE, power, MDE at the target power, customers per arm needed for the
+target power (all arms scaled by one factor, keeping their ratio), and the MDE
+on the contact scale (MDE / complier share). The result carries the plan, the
+formulas' assumptions and warnings (below).
+
+**Formulas.** For arm *a* with `n_a` customers, holdout share `h_a`, holdout
+mean `μ_a0` and ITT `τ_a`:
+
+- `Var(τ̂_a) = deff · (1 − R²_a) · ( v_a0 / (n_a h_a) + v_a1 / (n_a (1 − h_a)) )`,
+  with `v = μ(1 − μ)` for a binary outcome (so the campaign group's variance
+  uses `μ_a0 + τ_a`) and `v = sd²` for a continuous one.
+- Model effect: `Var(τ̂_m − τ̂_r) = Var(τ̂_m) + Var(τ̂_r)` (arms are
+  independent samples under A2).
+- Contact scale: `τ_a = κ_a · δ_a`, with complier share
+  `κ_a = 1 − non_delivery_a − contamination_a` and `δ_a` the effect of contact
+  on compliers. The test of "no effect" is the same for the ITT and the CACE,
+  so contamination does not change *which* test to run: it lowers power for
+  both by shrinking the ITT, and the CACE's MDE is the ITT's divided by `κ_a`.
+- Power: two-sided Wald test with the unpooled variance under the
+  alternative, `Φ(|τ|/SE − z) + Φ(−|τ|/SE − z)`, `z = z_{1−α/2}`. This is the
+  test `CampaignEstimator` runs (HC2 errors are unpooled). One-sided via
+  `alternative=`. MDE and sample size are found by root-finding, because the
+  binary variance depends on the effect.
+- `method="simulate"` instead draws the four cells (with contamination and
+  non-delivery) `n_sims` times, runs `CampaignEstimator`, and reports the
+  rejection rate with its Monte Carlo interval. Slower; for rare outcomes,
+  small cells, or CACE power with a weak first stage.
+
+**Inputs from history.** `CampaignPlan.from_history(history, design, ...)`
+takes a frame from a comparable earlier period (or the previous campaign's
+holdouts) and fills `baseline`, `sd` and `r2` per arm. `r2` is the
+**cross-fitted** R² of the outcome on the pre-period covariates (5 folds),
+never in-sample, which overstates the gain. Contamination and non-delivery can
+come from a previous `CampaignResult`.
+
+**Achieved MDE, not observed power.** For a finished test, `res.mde()` gives
+the smallest effect each row could have detected at the stated power, from
+the test's own SEs. "Observed power" (power at the estimated effect) is not
+offered: it is a function of the p-value and adds nothing.
+
+**Assumes.** Randomised holdout within each arm (A1); independent customers
+(or a stated `design_effect`); arms that are independent samples (A2;
+overlapping picks make them dependent, ignored here); one analysis at the end;
+for `effect_scale="contact"`, exclusion and monotonicity, and the planned
+contact effect is the compliers' effect.
+
+**Fails when (and says so).**
+- The assumed effect and variance are wrong. They are the largest source of
+  error; `from_history` and `power_curve` over the effect are the remedy.
+- Rare outcomes or small cells: warns when a cell expects fewer than 10
+  events (or non-events) and points to `method="simulate"`.
+- Repeated looks at the data (peeking) inflate the false-positive rate; this
+  plans one look. Several quantities tested together: lower `alpha` yourself.
+- Contamination turns out higher than planned: the ITT shrinks further.
+
+**Known-truth tests.**
+1. Single arm, continuous outcome: equal to statsmodels `NormalIndPower`
+   (checked: identical to 1e-15 on one case). Binary: equal to statsmodels
+   `normal_power_het` with the unpooled SD; `power_proportions_2indep`
+   (pooled SD under the null) differs slightly and the test bounds the gap.
+2. Monte Carlo against `CampaignEstimator` on simulated 2 × 2 tests
+   (`campaign_2x2` and the plan's own generator): the rejection rate is within
+   3 Monte Carlo SEs of the predicted power at predicted powers near 0.2, 0.5
+   and 0.8, and equals α under no effect; with contamination, and with
+   `adjust="lin"` and a known R².
+3. Round trips: power at the MDE equals the target; power at the returned
+   sample size equals the target.
+4. Property tests: power rises with customers, effect and R², falls with
+   contamination, non-delivery and `design_effect`.
+
+### 10.10 Variance reduction: CUPED and CUPAC (proposed, Phase 8)
+
+*Status: proposed 2026-12-18, for review before any code.*
+
+**What already exists.** CUPED (Deng et al., 2013) subtracts
+`θ (X − mean X)` from the outcome, with `X` a pre-period covariate (often the
+same metric before the test) and `θ` the pooled regression slope. That is
+regression adjustment with one slope for both groups. `CampaignEstimator`'s
+`adjust="lin"` already does the version with a slope per group (Lin, 2013),
+which is never less efficient asymptotically and stays consistent when
+effects vary with `X`. So the core of CUPED is in place for the ITT, and
+`adjust="lin"` also adds the covariates to the CACE's two-stage least squares.
+What is missing is everything around it:
+
+| Addition | What it does |
+|---|---|
+| `cf.experiments.cuped(frame, outcome, covariates, groups=None)` | the textbook transform: adjusted outcome column, `θ`, variance reduction. For dashboards and to reconcile with other A/B tools' numbers. |
+| `adjust="cupac"` (Li, Tang and Bauman, 2020; Guo et al., 2021) | a cross-fitted machine-learning prediction of the outcome from pre-period covariates, used as the one covariate in Lin's adjustment. For non-linear signal (balances, transaction counts) and many covariates. Learner set by `adjust_learner=` (default scikit-learn `HistGradientBoostingRegressor`, 5 folds). The learner never sees assignment or contact. |
+| missing pre-period values | `missing="indicator"`: fill with the mean and add a missing flag (new customers have no pre-period). |
+| `variance_reduction[arm]` check | adjusted versus unadjusted SE and the cross-fitted R² per arm, so a finished test shows what adjustment bought, and the next plan's `r2` can come from it. |
+| one-arm designs | `CampaignEstimator` accepts a single selection arm (a plain A/B test); model-effect rows are then left out. |
+| simulator knob | `campaign_2x2(pre_period=ρ)` adds a pre-period outcome with known correlation `ρ` to the outcome without contact, so the expected SE ratio `√(1 − ρ²)` is known. |
+
+No new dependency. `experiments` already may import `estimation` (for
+cross-fitting) and `validate`.
+
+**Assumes.** Covariates measured before assignment; for `cupac`, out-of-fold
+predictions (cross-fitting) and a learner that never uses assignment, contact
+or the outcome window.
+
+**Fails when (and says so).**
+- A covariate is affected by the campaign (for example a balance measured
+  after the first contact): the estimate is biased. `holdout_balance[arm]`
+  warns when a "pre-period" covariate differs between holdout and campaign.
+- Many covariates relative to customers: HC2 errors can under-cover; prefer
+  `cupac`, which uses one covariate.
+- Binary outcomes such as conversion usually have low R² from the pre-period,
+  so expect small gains there; balances and transaction counts gain the most.
+  No claim of a size of gain without the `variance_reduction` check.
+- Winsorising heavy-tailed balances is the user's choice and changes the
+  estimand to the winsorised outcome; the library does not do it silently.
+
+**Known-truth tests.**
+1. With `pre_period=ρ`: unadjusted, `cuped`, `lin` and `cupac` estimates are
+   unbiased (mean over replications within 3 Monte Carlo SEs of the true ITT),
+   95% intervals cover 93% to 97%, and the SE ratio is close to `√(1 − ρ²)`.
+2. `cuped()` `θ` and estimate equal statsmodels OLS (ANCOVA) on the same data;
+   the one-arm Lin estimate equals statsmodels OLS with interactions and HC2.
+3. A post-treatment covariate gives the predicted bias and the balance check
+   fires (documented failure mode).
+4. Closing the loop: `CampaignPlan.from_history` on a simulated pre-period
+   predicts the SE of the next simulated test within 10%.
+
 ---
 
 ## 11. Roadmap
@@ -1228,6 +1413,30 @@ mkdocstrings (`docs` extra): the guides in docs/, an API reference per
 subpackage generated from the numpy-style docstrings, and this document. CI
 builds it with `--strict`. Where it is hosted is not decided yet.
 
+### Phase 8: test planning, variance reduction, public benchmarks (proposed)
+
+Calvin's order, 2026-12-18: 1 → 2 → 3, then 4 if time allows. Power and
+CUPED change decisions before money is spent; the benchmark suite is what
+makes the library citable.
+
+1. **Power, MDE and sample size** in `experiments` (Section 10.9).
+2. **CUPED and CUPAC** in `experiments` (Section 10.10).
+3. **A public benchmark suite** in `benchmarks/`, not a new module: fixed,
+   versioned, named tasks with frozen seeds (estimation, uplift, the 2 × 2
+   campaign, discovery), run against EconML, CausalML and DoWhy from the
+   `reference` extra, results stored per release. Dataset snapshots with
+   checksums, ready for Calvin to publish on Hugging Face or Zenodo (from his
+   account; publishing is his step). Gets its own short design note before
+   building.
+4. **Optional: `experiments.report()`**, one readout for a campaign that
+   collects the plan, the estimates, the checks and the achieved MDE.
+   Convenience only; last.
+
+Done when: every method has the known-truth and reference tests listed in
+10.9 and 10.10, each with a section in `causal_finder/experiments/README.md`
+whose examples run in CI, and the suite's first results are recorded. The
+release (0.2.0) is Calvin's to publish.
+
 ---
 
 ## 12. Open questions
@@ -1259,6 +1468,11 @@ builds it with `--strict`. Where it is hosted is not decided yet.
    arms were formed, whether the first arm is random or a rule, holdout
    randomisation, contact records, and how holdouts came to be contacted)
    decide which estimates in Section 10 are valid for real campaigns.
+7. **Phase 8 planning inputs (proposed defaults).** Effects are given as
+   absolute differences (percentage points for rates), with `lift=` accepted
+   for relative effects; α = 0.05 two-sided and 80% power by default; plain
+   A/B tests go through the same estimator with one arm; `cupac` defaults to
+   scikit-learn's `HistGradientBoostingRegressor` with 5 folds.
 
 ---
 
@@ -1296,12 +1510,15 @@ builds it with `--strict`. Where it is hosted is not decided yet.
 - Chickering, D. M. (2002). Optimal structure identification with greedy search. *JMLR*.
 - Cinelli, C. and Hazlett, C. (2020). Making sense of sensitivity: extending omitted variable bias. *JRSS B*.
 - Colombo, D. and Maathuis, M. (2014). Order-independent constraint-based causal structure learning. *JMLR*.
+- Deng, A., Xu, Y., Kohavi, R. and Walker, T. (2013). Improving the sensitivity of online controlled experiments by utilizing pre-experiment data. *WSDM*.
 - Dudík, M., Langford, J. and Li, L. (2011). Doubly robust policy evaluation and learning. *ICML*.
+- Guo, Y., Coey, D., Konutgan, M., Li, W., Schoener, C. and Goldman, M. (2021). Machine learning for variance reduction in online experiments. *NeurIPS*.
 - Hudgens, M. and Halloran, M. E. (2008). Toward causal inference with interference. *JASA*.
 - Hyvärinen, A. et al. (2010). Estimation of a structural vector autoregression model using non-Gaussianity. *JMLR*.
 - Kennedy, E. H. (2023). Towards optimal doubly robust estimation of heterogeneous causal effects. *Electronic Journal of Statistics*.
 - Künzel, S. et al. (2019). Metalearners for estimating heterogeneous treatment effects using machine learning. *PNAS*.
 - Lei, L. and Candès, E. (2021). Conformal inference of counterfactuals and individual treatment effects. *JRSS B*.
+- Li, J., Tang, Y. and Bauman, J. (2020). Improving experimental power through control using predictions as covariate (CUPAC). DoorDash Engineering blog.
 - Lin, W. (2013). Agnostic notes on regression adjustments to experimental data. *Annals of Applied Statistics*.
 - Nie, X. and Wager, S. (2021). Quasi-oracle estimation of heterogeneous treatment effects. *Biometrika*.
 - Pearl, J. (2009). *Causality*, 2nd edition.
