@@ -98,7 +98,8 @@ jobs:
 
   extras:
     # Optional extras: the Spark backend on a local session (same numbers as a sequential run),
-    # MLflow logging round trips on a local SQLite store, and every example in README.md and docs/.
+    # MLflow logging round trips on a local SQLite store, and every example in README.md, docs/ and the
+    # package folders' README.md files.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
