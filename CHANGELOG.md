@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Documentation
+- Examples print their results, so they show output when run as a script, not
+  only in a notebook. The bootstrap examples set `random_state` so their numbers
+  repeat.
+
 ## 0.1.1 (2026-12-18)
 
 ### Fixed

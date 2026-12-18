@@ -59,18 +59,18 @@ draws raises a `common_random_numbers` warning.
 import causal_finder as cf
 
 m = cf.futures.TemporalSCM(horizon=range(24), draws=2000, random_state=3)
-m.parameter("decay", "uniform", low=0.7, high=0.9)       # prior on a parameter
-m.parameter("lift", "normal", loc=0.5, scale=0.1)
-m.lever("outreach", default=0.0)                           # a policy variable
-m.state("engaged", lambda c: c.p.decay * c.lag("engaged") + c.p.lift * c["outreach"] + 0.1 * c.normal(),
-        parents=["engaged:lag(1)", "outreach"], init=lambda p: 1.0)
-m.mechanism("engaged ~ outreach", valid_range=(0, 0.3), outside="flag")
+print(m.parameter("decay", "uniform", low=0.7, high=0.9))       # prior on a parameter
+print(m.parameter("lift", "normal", loc=0.5, scale=0.1))
+print(m.lever("outreach", default=0.0))                           # a policy variable
+print(m.state("engaged", lambda c: c.p.decay * c.lag("engaged") + c.p.lift * c["outreach"] + 0.1 * c.normal(),
+        parents=["engaged:lag(1)", "outreach"], init=lambda p: 1.0))
+print(m.mechanism("engaged ~ outreach", valid_range=(0, 0.3), outside="flag"))
 
 base = m.run()
 push = m.run(cf.Scenario("push").at(3, outreach=cf.Ramp(0.4, over=3)))
-push.contrast(base).mean("engaged")   # effect per month, paired draw by draw
-push.ci(0.9)                          # 90% interval per month and variable
-push.diagnostics["support"]           # warns: outreach went past 0.3, where the mechanism is assumed
+print(push.contrast(base).mean("engaged"))   # effect per month, paired draw by draw
+print(push.ci(0.9))                          # 90% interval per month and variable
+print(push.diagnostics["support"])           # warns: outreach went past 0.3, where the mechanism is assumed
 ```
 
 Parameters can be `normal`, `lognormal`, `uniform`, `fixed` or `choice`.
@@ -80,7 +80,7 @@ changes the graph when a condition fires, per draw:
 
 ```python
 from causal_finder.futures import StructuralIntervention as SI
-m.structural_rule(when="engaged > 3", apply=SI.remove_edge("outreach", "engaged"), note="saturated")
+print(m.structural_rule(when="engaged > 3", apply=SI.remove_edge("outreach", "engaged"), note="saturated"))
 ```
 
 ## Fitted models
@@ -104,9 +104,9 @@ history = cf.CausalData(ds.frame[ds.frame.time < 30], unit="unit", time="time")
 sim = cf.futures.ScenarioSimulator(world.graph, horizon=8, draws=400, random_state=0).fit(history)
 ramp = cf.Scenario("ramp").at(32, x=cf.Ramp(3.0, over=3))
 res = sim.estimate(ramp)
-res.unit_interval("y", 0.9)                   # each unit's 90% forecast interval, steps x units
-res.contrast(sim.estimate()).mean("y")        # average effect of the ramp per step
-ds.trajectory(ramp, "y")[30:]                 # the true counterfactual trajectories
+print(res.unit_interval("y", 0.9))                   # each unit's 90% forecast interval, steps x units
+print(res.contrast(sim.estimate()).mean("y"))        # average effect of the ramp per step
+print(ds.trajectory(ramp, "y")[30:])                 # the true counterfactual trajectories
 ```
 
 Each draw uses coefficients drawn from their sampling distribution and noise
@@ -129,8 +129,8 @@ import causal_finder as cf
 data = cf.CausalData(ds.frame, unit="unit", time="time")
 bt = cf.futures.rolling_origin(cf.futures.ScenarioSimulator(world.graph, draws=300), data,
                                origins=[25, 30, 34], horizon=5)
-bt.summary()      # MAE, bias, coverage and whether it is consistent with 90% (binomial test)
-bt.by_origin()
+print(bt.summary())      # MAE, bias, coverage and whether it is consistent with 90% (binomial test)
+print(bt.by_origin())
 ```
 
 At each origin the simulator is cloned and refitted on the rows **before**

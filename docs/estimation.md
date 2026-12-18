@@ -11,10 +11,10 @@ import causal_finder as cf
 ds = cf.simulate.worlds.churn(n=20_000, random_state=0)
 q = cf.ATE("offer", "churned_6m", contrast=("fee_waiver", "none"))
 res = cf.estimation.AIPW(random_state=0).fit(ds.data, graph=ds.graph).estimate(q)
-res.estimate  # -0.036
-res.ci()  # (-0.048, -0.024); the true effect in this sample is -0.042
-res.diagnostics  # nuisance fit, overlap, clipping, effective sample size, balance
-res.assumptions  # what the estimate rests on, and what was checked
+print(res.estimate)  # -0.036
+print(res.ci())  # (-0.048, -0.024); the true effect in this sample is -0.042
+print(res.diagnostics)  # nuisance fit, overlap, clipping, effective sample size, balance
+print(res.assumptions)  # what the estimate rests on, and what was checked
 print(res.summary())
 ```
 
@@ -25,9 +25,9 @@ three populations, without refitting:
 import causal_finder as cf
 
 est = cf.estimation.AIPW(random_state=0).fit(ds.data)
-est.estimate(cf.ATE("offer", "churned_6m", ("rate_bump", "none")))
-est.estimate(cf.ATT("offer", "churned_6m", ("fee_waiver", "none")))  # effect on those who got it
-est.estimate(cf.ATE("offer", "churned_6m", ("rate_bump", "fee_waiver")))
+print(est.estimate(cf.ATE("offer", "churned_6m", ("rate_bump", "none"))))
+print(est.estimate(cf.ATT("offer", "churned_6m", ("fee_waiver", "none"))))  # effect on those who got it
+print(est.estimate(cf.ATE("offer", "churned_6m", ("rate_bump", "fee_waiver"))))
 ```
 
 ## Estimators

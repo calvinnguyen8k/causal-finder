@@ -86,7 +86,7 @@ import causal_finder as cf
 from causal_finder.estimation import AIPW, DRLearner
 
 mlflow.set_tracking_uri("sqlite:///mlflow.db")  # or your tracking server
-mlflow.set_experiment("churn-offers")
+print(mlflow.set_experiment("churn-offers"))
 
 ds = cf.simulate.worlds.churn(n=5_000, random_state=0)
 q = cf.ATE("offer", "churned_6m", ("fee_waiver", "none"))

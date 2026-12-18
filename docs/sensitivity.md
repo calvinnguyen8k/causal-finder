@@ -18,12 +18,12 @@ q = cf.ATE("offer", "churned_6m", contrast=("fee_waiver", "none"))
 
 s = est.sensitivity(q, cf_y=0.03, cf_d=0.03, benchmarks=["engagement"], data=ds.data)
 print(s.summary())
-s.scenarios  # bounds for each hypothetical confounder
+print(s.scenarios)  # bounds for each hypothetical confounder
 
 base = ds.data.frame.query("offer == 'none'")["churned_6m"].mean()
-cf.validate.e_value(est.estimate(q), kind="risk_difference", baseline=base)
+print(cf.validate.e_value(est.estimate(q), kind="risk_difference", baseline=base))
 
-cf.validate.refute(AIPW(random_state=0), ds.data, q, graph=ds.graph)  # four refuters
+print(cf.validate.refute(AIPW(random_state=0), ds.data, q, graph=ds.graph))  # four refuters
 ```
 
 In this world the fee waiver lowers six-month churn by 3.6 points (the truth is

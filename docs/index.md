@@ -18,8 +18,8 @@ from causal_finder.estimation import AIPW
 
 ds = cf.simulate.worlds.churn(n=20_000, random_state=0)  # a world with known effects
 res = AIPW(random_state=0).fit(ds.data).estimate(cf.ATE("offer", "churned_6m", ("fee_waiver", "none")))
-res.summary()                           # estimate, interval, diagnostics, assumptions
-ds.truth.answer(res.query)              # the true effect in this world
+print(res.summary())                           # estimate, interval, diagnostics, assumptions
+print(ds.truth.answer(res.query))              # the true effect in this world
 ```
 
 ## Guides

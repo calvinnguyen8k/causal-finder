@@ -20,14 +20,14 @@ query = cf.Policy(
     max_share={"personal_loan": 0.10},       # at most 10% of customers get a loan offer
 )
 res = cf.futures.DRPolicyLearner(random_state=0).fit(train).estimate(query)
-res.estimate                       # share of customers given each arm
-res.assign(test.frame.iloc[:1000])            # arms for new customers, by the learned rule
-res.assign(test.frame.iloc[:5000], exact=True)  # meet the budget and limits exactly on this list
+print(res.estimate)                       # share of customers given each arm
+print(res.assign(test.frame.iloc[:1000]))            # arms for new customers, by the learned rule
+print(res.assign(test.frame.iloc[:5000], exact=True))  # meet the budget and limits exactly on this list
 
 ev = cf.futures.evaluate_policies(test, {"learned": res, "loan for all": "personal_loan"}, cost=query.cost)
-ev.estimate                        # value, se, shares and mean cost per policy (and "observed")
-ev.interval("learned", 0.9)
-ev.difference("learned", "observed")   # paired difference with an interval
+print(ev.estimate)                        # value, se, shares and mean cost per policy (and "observed")
+print(ev.interval("learned", 0.9))
+print(ev.difference("learned", "observed"))   # paired difference with an interval
 ```
 
 ## The query

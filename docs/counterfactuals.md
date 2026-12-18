@@ -24,10 +24,10 @@ churned = f.index[(f["offer"] == "none") & (f["churned_6m"] == 1)][:2000].tolist
 q = cf.Counterfactual(do={"offer": "fee_waiver"}, outcome="churned_6m", units=churned)
 
 res = cf.counterfactual.FittedSCM(G, random_state=0).fit(ds.data).estimate(q)
-res.bounds          # per customer: bounds on P(would still have churned), valid under any noise model
+print(res.bounds)          # per customer: bounds on P(would still have churned), valid under any noise model
 res = cf.counterfactual.FittedSCM(G, discrete="noise-model", random_state=0).fit(ds.data).estimate(q)
-res.estimate        # per customer: P(would still have churned), under the assumed threshold noise
-ds.truth.counterfactual(q)  # what each customer would really have done, from their stored noise
+print(res.estimate)        # per customer: P(would still have churned), under the assumed threshold noise
+print(ds.truth.counterfactual(q))  # what each customer would really have done, from their stored noise
 ```
 
 For these 2,000 churners, the average bound is [0, 0.71]; under the threshold
@@ -146,8 +146,8 @@ import causal_finder as cf
 
 two = ds.data.subset(f["offer"].isin(["none", "fee_waiver"]).to_numpy())
 q = cf.ProbabilityOfCausation("offer", "churned_6m", ("fee_waiver", "none"), measure="pns", outcome_value=0)
-cf.counterfactual.PNSBounds(random_state=0).fit(two).estimate(q)                 # [0.040, 0.147]
-cf.counterfactual.PNSBounds(monotone=True, random_state=0).fit(two).estimate(q)  # 0.040, CI 0.028 to 0.052
+print(cf.counterfactual.PNSBounds(random_state=0).fit(two).estimate(q))                 # [0.040, 0.147]
+print(cf.counterfactual.PNSBounds(monotone=True, random_state=0).fit(two).estimate(q))  # 0.040, CI 0.028 to 0.052
 ```
 
 The fee waiver keeps about 4% of customers who would otherwise churn within
@@ -215,9 +215,9 @@ scm = cf.simulate.SCM({"z": Linear(), "t": Threshold({"z": 0.8}), "y": Custom(ou
 ds = cf.simulate.simulate(scm, 6_000, random_state=0, treatment="t", outcome="y", covariates=["z"])
 train, test = ds.split(test_size=0.25, random_state=0)
 m = cf.counterfactual.ConformalITE(score="normalized", random_state=0).fit(train.data)
-m.predict_interval(test.data, cf.ITE("t", "y"), level=0.9)  # new units: ite, lower, upper
+print(m.predict_interval(test.data, cf.ITE("t", "y"), level=0.9))  # new units: ite, lower, upper
 res = m.estimate(cf.ITE("t", "y"))                           # calibration units, observed outcome plugged in
-res.ci(0.9)
+print(res.ci(0.9))
 ```
 
 - **New units** (`predict_interval`): both outcomes are unseen; the effect

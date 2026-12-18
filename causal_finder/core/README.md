@@ -48,11 +48,11 @@ frame = pd.DataFrame({
 frame["spend"] = 2.0 * frame["offer"] + 0.1 * frame["age"] + rng.normal(size=n)
 
 data = cf.CausalData(frame, treatment="offer", outcome="spend", covariates=["age", "segment"])
-data.kind("segment"), data.kind("offer")       # inferred: categorical, binary
+print(data.kind("segment"), data.kind("offer"))       # inferred: categorical, binary
 train, test = data.split(0.3, random_state=0)  # roles carry over
-data.subset(frame["segment"] == "mass")        # a row subset
-data.with_roles(outcome="age", covariates=["segment"])   # same data, other roles
-data.with_columns({"log_age": np.log(frame["age"])}, covariates=["log_age", "segment"])
+print(data.subset(frame["segment"] == "mass"))        # a row subset
+print(data.with_roles(outcome="age", covariates=["segment"]))   # same data, other roles
+print(data.with_columns({"log_age": np.log(frame["age"])}, covariates=["log_age", "segment"]))
 for train_rows, test_rows in data.folds(k=5, random_state=0, stratify="offer"):
     pass                                       # index arrays for cross-fitting
 ```
@@ -85,19 +85,19 @@ import causal_finder as cf
 
 G = cf.DAG(["age", "segment", "offer", "spend"],
            [("age", "offer"), ("segment", "offer"), ("age", "spend"), ("offer", "spend")])
-G.parents("spend"), G.children("age"), G.ancestors("spend"), G.descendants("offer")
-G.d_separated("segment", "spend", ["offer", "age"])     # True
-G.d_separated("segment", "spend", ["age"])              # False: segment -> offer -> spend is open
-G.topological_order()
-G.to_cpdag()                                            # its Markov equivalence class
-G.has_directed_path("age", "spend")
-G.adjacency_matrix()
+print(G.parents("spend"), G.children("age"), G.ancestors("spend"), G.descendants("offer"))
+print(G.d_separated("segment", "spend", ["offer", "age"]))     # True
+print(G.d_separated("segment", "spend", ["age"]))              # False: segment -> offer -> spend is open
+print(G.topological_order())
+print(G.to_cpdag())                                            # its Markov equivalence class
+print(G.has_directed_path("age", "spend"))
+print(G.adjacency_matrix())
 
 A = cf.ADMG(["x", "y", "z"], [("x", "y"), ("y", "z"), ("x", "z", "<->")])   # x and z share a hidden cause
-A.district("x")
+print(A.district("x"))
 
-cf.DAG.from_parents({"spend": ["offer", "age"], "offer": ["age"]})
-G.latent_projection(["age"])                            # what the graph looks like if age is hidden
+print(cf.DAG.from_parents({"spend": ["offer", "age"], "offer": ["age"]}))
+print(G.latent_projection(["age"]))                            # what the graph looks like if age is hidden
 ```
 
 `Edge(u, v, mark_u, mark_v)` is one edge with its end marks. `to_networkx()`
@@ -110,9 +110,9 @@ edges must be acyclic.
 import causal_finder as cf
 
 TG = cf.TimeGraph(["x", "y"], [("x", "x", 1), ("x", "y", 0), ("y", "y", 1)])
-TG.parents("y"), TG.max_lag
-TG.unroll(3)                 # the DAG over x_t, y_t for 3 steps
-TG.summary_graph()
+print(TG.parents("y"), TG.max_lag)
+print(TG.unroll(3))                 # the DAG over x_t, y_t for 3 steps
+print(TG.summary_graph())
 ```
 
 ## Identification
@@ -123,15 +123,15 @@ Is the effect of a treatment on an outcome identified by the graph, and how?
 import causal_finder as cf
 
 ident = cf.identify(G, "offer", "spend")
-ident.strategy                 # "backdoor"
-ident.adjustment               # the optimal adjustment set: {"age"}
-ident.alternatives             # other valid sets
-cf.is_valid_adjustment(G, "offer", "spend", ["age"])          # True
-cf.is_valid_adjustment(G, "offer", "spend", [])               # False: age confounds
+print(ident.strategy)                 # "backdoor"
+print(ident.adjustment)               # the optimal adjustment set: {"age"}
+print(ident.alternatives)             # other valid sets
+print(cf.is_valid_adjustment(G, "offer", "spend", ["age"]))          # True
+print(cf.is_valid_adjustment(G, "offer", "spend", []))               # False: age confounds
 
 H = cf.DAG(["u", "t", "m", "y"], [("u", "t"), ("u", "y"), ("t", "m"), ("m", "y")])
-cf.identify(H, "t", "y", hidden=["u"]).strategy               # "frontdoor"
-cf.is_frontdoor(H, "t", "y", ["m"])
+print(cf.identify(H, "t", "y", hidden=["u"]).strategy)               # "frontdoor"
+print(cf.is_frontdoor(H, "t", "y", ["m"]))
 ```
 
 Estimators call `identify` for you when you pass `graph=` to `fit`; they
@@ -163,9 +163,9 @@ be explicit.
 import causal_finder as cf
 
 q = cf.ATE("offer", "spend", contrast=(1, 0))
-cf.ATT("offer", "spend"), cf.Uplift("offer", "spend", arms=(1,), control=0)
+print(cf.ATT("offer", "spend"), cf.Uplift("offer", "spend", arms=(1,), control=0))
 plan = cf.Scenario("push").at(3, outreach=cf.Ramp(0.4, over=3)).at(12, outreach=None)
-plan.variables()
+print(plan.variables())
 ```
 
 `scope="sample"` (the default) targets the effect in these units;
@@ -179,15 +179,15 @@ Every method returns a `Result` (or a subclass) with the same parts:
 import causal_finder as cf
 
 res = cf.estimation.AIPW(random_state=0).fit(data, graph=G).estimate(q)
-res.estimate                   # the answer
-res.ci(0.95)                   # interval (from res.uncertainty)
-res.diagnostics                # Diagnostics: an ordered set of Check, by name
-res.diagnostics.warnings()     # the checks that warned
-res.diagnostics.to_frame()
-res.assumptions                # Assumption(name, testable, status, note)
-res.provenance                 # method, settings, seed, versions, rows fitted on, runtime
+print(res.estimate)                   # the answer
+print(res.ci(0.95))                   # interval (from res.uncertainty)
+print(res.diagnostics)                # Diagnostics: an ordered set of Check, by name
+print(res.diagnostics.warnings())     # the checks that warned
+print(res.diagnostics.to_frame())
+print(res.assumptions)                # Assumption(name, testable, status, note)
+print(res.provenance)                 # method, settings, seed, versions, rows fitted on, runtime
 print(res.summary())
-res.to_json()                  # everything, for logging
+print(res.to_json())                  # everything, for logging
 ```
 
 - `EffectResult`: a scalar effect.
@@ -203,7 +203,7 @@ res.to_json()                  # everything, for logging
 ```python
 import causal_finder as cf
 
-cf.check_no_leakage(res.provenance, test.frame.index, allow_in_sample=True)   # True: test rows were fitted on
+print(cf.check_no_leakage(res.provenance, test.frame.index, allow_in_sample=True))   # True: test rows were fitted on
 ```
 
 ## The method interface
@@ -217,7 +217,7 @@ constructor arguments are settings, `fit(data, graph=None)` learns,
 ```python
 import causal_finder as cf
 
-cf.estimation.DifferenceInMeans().fit_estimate(data, q).estimate
+print(cf.estimation.DifferenceInMeans().fit_estimate(data, q).estimate)
 ```
 
 To add a method, subclass `Estimator` and implement `_fit(data, graph)`,
@@ -233,10 +233,10 @@ results for the same seeds.
 ```python
 import causal_finder as cf
 
-cf.parallel_map(lambda x: x**2, [1, 2, 3])          # sequential by default
+print(cf.parallel_map(lambda x: x**2, [1, 2, 3]))          # sequential by default
 with cf.parallel_backend("joblib", n_jobs=2):        # processes on this machine
-    cf.parallel_map(abs, [-1, -2, -3])
-cf.get_backend()                                     # SequentialBackend()
+    print(cf.parallel_map(abs, [-1, -2, -3]))
+print(cf.get_backend())                                     # SequentialBackend()
 previous = cf.set_backend("sequential")              # set until changed
 ```
 

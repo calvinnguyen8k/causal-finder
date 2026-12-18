@@ -50,7 +50,7 @@ world = NetworkSCM(
 )
 ds = simulate(world, n, random_state=0, treatment="t", outcome="y")
 q = cf.NetworkEffects("t", "y", saturation=0.5, baseline=0.0)
-ds.truth.answer(q)            # the true direct, spillover, total and overall effects
+print(ds.truth.answer(q))            # the true direct, spillover, total and overall effects
 ```
 
 ## Designs
@@ -69,10 +69,10 @@ two_stage = agents.TwoStageSaturation(clusters=community, saturations=(0.0, 0.5)
 # two-stage: each community gets a saturation (0% or 50%), then units within it are randomised
 
 assignment = two_stage.draw(random_state=1)
-assignment.treatment                 # 0/1 per unit, read-only
-assignment.cluster_saturation        # the saturation each community got
+print(assignment.treatment)                 # 0/1 per unit, read-only
+print(assignment.cluster_saturation)        # the saturation each community got
 print(two_stage.describe())
-two_stage.treated_probability()[:5]  # P(treated) per unit
+print(two_stage.treated_probability()[:5])  # P(treated) per unit
 ```
 
 - `draw_many(n_draws)` gives many assignments at once.
@@ -96,9 +96,9 @@ through a summary of the neighbours' treatments:
 ```python
 from causal_finder import agents
 
-agents.NeighbourCount()                     # each number of treated neighbours is its own level (default)
-agents.FractionTreatedNeighbours(bins=3)    # share treated, in 3 bins on [0, 1]
-agents.AnyTreatedNeighbour()                # at least one treated neighbour, or not
+print(agents.NeighbourCount())                     # each number of treated neighbours is its own level (default)
+print(agents.FractionTreatedNeighbours(bins=3))    # share treated, in 3 bins on [0, 1]
+print(agents.AnyTreatedNeighbour())                # at least one treated neighbour, or not
 ```
 
 Subclass `ExposureMapping` (implement `level(k, d)` and `n_levels`) for your
@@ -119,9 +119,9 @@ data = ds.with_assignment("t", np.asarray(assignment.treatment)).data   # outcom
 # with real data: cf.CausalData(frame, treatment="t", outcome="y", network=adj)
 
 res = agents.HajekExposure(two_stage, random_state=0).fit(data).estimate(q)
-res.table(0.9)                   # direct, spillover, total, overall: estimate, se, interval
-res.interval("spillover", 0.9)
-res.diagnostics                  # network_overlap, effective_sample_size, variance
+print(res.table(0.9))                   # direct, spillover, total, overall: estimate, se, interval
+print(res.interval("spillover", 0.9))
+print(res.diagnostics)                  # network_overlap, effective_sample_size, variance
 ```
 
 - **Options:** `design` (required: the one that was actually used),
@@ -145,8 +145,8 @@ neighbours and their interaction (plus centred covariates).
 from causal_finder import agents
 
 reg = agents.ExposureRegression(two_stage).fit(data)
-reg.estimate(q).table(0.9)
-reg.coefficients()               # intercept, own treatment, share, interaction
+print(reg.estimate(q).table(0.9))
+print(reg.coefficients())               # intercept, own treatment, share, interaction
 ```
 
 - **Assumes:** the outcome is linear in the treated share.
@@ -180,11 +180,11 @@ x = np.random.default_rng(0).normal(size=500)
 dyn = agents.NetworkDynamics(ws, update, init={"spend": 0.0}, steps=10, covariates={"x": x})
 
 treated = np.asarray(agents.Bernoulli(n=500, p=0.5).draw(5).treatment)
-dyn.run(treated)["spend"]                                     # final spend of every agent
+print(dyn.run(treated)["spend"])                                     # final spend of every agent
 dyn_data = dyn.data(treated, outcome="spend")                 # a CausalData with the network attached
 dq = cf.NetworkEffects("treated", "spend", saturation=0.5, baseline=0.25)
-dyn.network_effects(dq, n_draws=20)                            # exact effects for this population
-agents.HajekExposure(agents.Bernoulli(n=500, p=0.5)).fit(dyn_data).estimate(dq).table(0.9)
+print(dyn.network_effects(dq, n_draws=20))                            # exact effects for this population
+print(agents.HajekExposure(agents.Bernoulli(n=500, p=0.5)).fit(dyn_data).estimate(dq).table(0.9))
 ```
 
 `Context` gives `step`, `state`, `treatment`, `covariates`,
@@ -201,7 +201,7 @@ import causal_finder as cf
 from causal_finder import agents
 
 cw = agents.contagion_world(ws, direct=1.0, spillover=1.0, contagion=0.5, random_state=1)
-cw.network_effects(cf.NetworkEffects("treated", "activity", saturation=0.5, baseline=0.25), n_draws=10)
+print(cw.network_effects(cf.NetworkEffects("treated", "activity", saturation=0.5, baseline=0.25), n_draws=10))
 ```
 
 ## Networks
@@ -212,10 +212,10 @@ self-loops (also importable from `cf.simulate.networks`).
 ```python
 from causal_finder import agents
 
-agents.erdos_renyi(200, mean_degree=4, random_state=0)
-agents.watts_strogatz(200, k=4, p=0.1, random_state=0)    # small world
-agents.barabasi_albert(200, m=2, random_state=0)          # scale free
-agents.grid(200)                                          # 4-neighbour lattice
+print(agents.erdos_renyi(200, mean_degree=4, random_state=0))
+print(agents.watts_strogatz(200, k=4, p=0.1, random_state=0))    # small world
+print(agents.barabasi_albert(200, m=2, random_state=0))          # scale free
+print(agents.grid(200))                                          # 4-neighbour lattice
 adj2, blocks = agents.stochastic_block([50, 50], p_in=0.1, p_out=0.01, random_state=0)   # communities
 ```
 
@@ -228,5 +228,5 @@ common randomisation block. The estimators use it for their variances.
 from causal_finder import agents
 
 D = agents.dependency_matrix(adj, bern.blocks())
-D.sum(axis=1).mean()          # average number of units each unit's estimate depends on
+print(D.sum(axis=1).mean())          # average number of units each unit's estimate depends on
 ```

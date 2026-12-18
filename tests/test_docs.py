@@ -3,7 +3,8 @@ extras job runs them).
 
 The blocks of one file run in order in one namespace, as a reader would run them. Each block also has
 its own imports, so it can be copied on its own (a fast test checks this); a block may reuse data, such
-as `ds`, made by an earlier block of the same file. A block whose first
+as `ds`, made by an earlier block of the same file. Results are printed, so a block shows them when run
+as a script and not only in a notebook. A block whose first
 line starts with "# template" needs the reader's own data and is skipped. docs/design.md is the design
 proposal, not user documentation, and is not run.
 """

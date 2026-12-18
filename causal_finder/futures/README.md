@@ -59,21 +59,21 @@ import causal_finder as cf
 from causal_finder import futures
 
 m = futures.TemporalSCM(horizon=range(24), draws=500, random_state=3)
-m.parameter("decay", "uniform", low=0.7, high=0.9)          # prior on a parameter
-m.parameter("lift", "normal", loc=0.5, scale=0.1)
-m.lever("outreach", default=0.0)                              # a policy variable
-m.state(
+print(m.parameter("decay", "uniform", low=0.7, high=0.9))          # prior on a parameter
+print(m.parameter("lift", "normal", loc=0.5, scale=0.1))
+print(m.lever("outreach", default=0.0))                              # a policy variable
+print(m.state(
     "engaged",
     lambda c: c.p.decay * c.lag("engaged") + c.p.lift * c["outreach"] + 0.1 * c.normal(),
     parents=["engaged:lag(1)", "outreach"],
     init=lambda p: 1.0,
-)
-m.mechanism("engaged ~ outreach", valid_range=(0, 0.3), outside="flag")
+))
+print(m.mechanism("engaged ~ outreach", valid_range=(0, 0.3), outside="flag"))
 
 base = m.run()
 pushed = m.run(cf.Scenario("push").at(3, outreach=cf.Ramp(0.4, over=3)))
-pushed.contrast(base).mean("engaged")    # effect per month, paired draw by draw
-pushed.diagnostics["support"]            # warns: outreach went past 0.3, outside the declared range
+print(pushed.contrast(base).mean("engaged"))    # effect per month, paired draw by draw
+print(pushed.diagnostics["support"])            # warns: outreach went past 0.3, outside the declared range
 ```
 
 Building blocks:
@@ -114,8 +114,8 @@ history = cf.CausalData(panel.frame[panel.frame.time < 30], unit="unit", time="t
 sim = futures.ScenarioSimulator(world.graph, horizon=8, draws=200, random_state=0).fit(history)
 ramp = cf.Scenario("ramp").at(32, x=cf.Ramp(3.0, over=3))
 res = sim.estimate(ramp)                  # the scenario
-res.contrast(sim.estimate()).mean("y")    # average effect of the ramp per step
-panel.trajectory(ramp, "y")[30:]          # simulation only: the true counterfactual trajectories
+print(res.contrast(sim.estimate()).mean("y"))    # average effect of the ramp per step
+print(panel.trajectory(ramp, "y")[30:])          # simulation only: the true counterfactual trajectories
 ```
 
 - **Options:** `graph` (a `TimeGraph`, for example from
@@ -133,12 +133,12 @@ panel.trajectory(ramp, "y")[30:]          # simulation only: the true counterfac
 What `TemporalSCM.run` and `ScenarioSimulator.estimate` return.
 
 ```python
-res.mean("y")                   # mean trajectory (per step)
-res.interval("y", 0.9)          # interval of the mean trajectory
-res.unit_interval("y", 0.9)     # each unit's own forecast interval (fitted simulator)
-res.at("y", 33)                 # all draws at one step
-res.window("y", 32, 37)         # average over a window, per draw
-res.to_frame().head()           # tidy table: variable, step, mean, lower, upper
+print(res.mean("y"))                   # mean trajectory (per step)
+print(res.interval("y", 0.9))          # interval of the mean trajectory
+print(res.unit_interval("y", 0.9))     # each unit's own forecast interval (fitted simulator)
+print(res.at("y", 33))                 # all draws at one step
+print(res.window("y", 32, 37))         # average over a window, per draw
+print(res.to_frame().head())           # tidy table: variable, step, mean, lower, upper
 print(res.summary(variables=["y"]))
 ```
 
@@ -155,8 +155,8 @@ For declared models: score the forecast against observed anchors
 from causal_finder import futures
 
 bt = futures.backtest(m, {"engaged": {6: 0.9, 12: 0.7}})
-bt.summary()
-futures.rolling_backtest([("2025", m, {"engaged": {6: 0.9}}), ("2026", m, {"engaged": {12: 0.7}})]).scores
+print(bt.summary())
+print(futures.rolling_backtest([("2025", m, {"engaged": {6: 0.9}}), ("2026", m, {"engaged": {12: 0.7}})]).scores)
 ```
 
 Steps outside the horizon are counted as `skipped`, not dropped silently. For
@@ -177,8 +177,8 @@ data = cf.CausalData(panel.frame, unit="unit", time="time")
 bt = futures.rolling_origin(
     futures.ScenarioSimulator(world.graph, draws=100), data, origins=[25, 30], horizon=4, variables=["y"]
 )
-bt.summary()          # MAE, bias, coverage, and whether coverage is consistent with 90%
-bt.by_origin()
+print(bt.summary())          # MAE, bias, coverage, and whether coverage is consistent with 90%
+print(bt.by_origin())
 ```
 
 `BacktestResult` has `scores` (one row per observed value), `by_origin()`,
@@ -196,7 +196,7 @@ observations as independent; correlated units make it optimistic.
 - `outside="error"`: the run raises `OutOfSupport`.
 
 ```python
-pushed.diagnostics["support"].status, pushed.diagnostics["support"].message
+print(pushed.diagnostics["support"].status, pushed.diagnostics["support"].message)
 ```
 
 ### Structural rules
@@ -209,8 +209,8 @@ condition first holds. `StructuralIntervention` has `remove_edge(u, v)`,
 import causal_finder as cf
 from causal_finder.futures import StructuralIntervention as SI
 
-m.structural_rule(when="engaged > 3", apply=SI.remove_edge("outreach", "engaged"), note="saturated")
-m.run(cf.Scenario("big push").at(3, outreach=2.0)).fired   # share of draws where each rule fired, per step
+print(m.structural_rule(when="engaged > 3", apply=SI.remove_edge("outreach", "engaged"), note="saturated"))
+print(m.run(cf.Scenario("big push").at(3, outreach=2.0)).fired)   # share of draws where each rule fired, per step
 ```
 
 ---
@@ -246,9 +246,9 @@ Estimates each arm's gain with a CATE learner (default
 from causal_finder import futures
 
 pol = futures.DRPolicyLearner(random_state=0).fit(train).estimate(query)
-pol.estimate                                  # share of customers given each arm
-pol.assign(test.frame.iloc[:500])             # arms for new customers, by the learned rule
-pol.assign(test.frame.iloc[:500], exact=True) # meet the budget and limits exactly on this list
+print(pol.estimate)                                  # share of customers given each arm
+print(pol.assign(test.frame.iloc[:500]))             # arms for new customers, by the learned rule
+print(pol.assign(test.frame.iloc[:500], exact=True)) # meet the budget and limits exactly on this list
 ```
 
 - **Options:** `cate_estimator` (any learner from `cf.estimation`).
@@ -271,7 +271,7 @@ tree = futures.PolicyTree(depth=1, random_state=0).fit(train).estimate(
               cost={"credit_card": 15.0, "personal_loan": 25.0, "savings_plus": 5.0})
 )
 print(tree.summary())                         # the splits, e.g. "if age <= 29.6: credit_card, else none"
-tree.rule(test.frame.iloc[:5])                # a PolicyRule is a function of the covariates
+print(tree.rule(test.frame.iloc[:5]))                # a PolicyRule is a function of the covariates
 ```
 
 - **Options:** `depth` (1 or 2), `split_features`, `n_bins`, `min_leaf`,
@@ -298,10 +298,10 @@ ev = futures.evaluate_policies(
     cost=query.cost,
     random_state=0,
 )
-ev.estimate                                # value, se, shares and mean cost per policy (and "observed")
+print(ev.estimate)                                # value, se, shares and mean cost per policy (and "observed")
                                            # compare values at similar mean cost: "loan for all" spends 25 per customer
-ev.interval("learned", 0.9)
-ev.difference("learned", "observed")       # paired difference with an interval
+print(ev.interval("learned", 0.9))
+print(ev.difference("learned", "observed"))       # paired difference with an interval
 ```
 
 It returns a `PolicyEvaluation`: `estimate` (the table), `scores` (per-row
@@ -325,7 +325,7 @@ from causal_finder import futures
 rng = np.random.default_rng(0)
 gains = np.column_stack([np.zeros(1_000), rng.normal(1.0, 1.0, (1_000, 2))])   # arm 0 is the control
 a = futures.solve_assignment(gains, cost=[0.0, 2.0, 1.0], budget_per_unit=0.5, max_share=[np.inf, 0.1, np.inf])
-a.arms[:10], a.shares, a.mean_cost         # an Assignment: arm per unit, shares, cost
+print(a.arms[:10], a.shares, a.mean_cost)         # an Assignment: arm per unit, shares, cost
 ```
 
 The control arm must cost nothing and have no share limit (`np.inf`), so the

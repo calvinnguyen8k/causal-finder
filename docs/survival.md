@@ -15,9 +15,9 @@ ds = cf.simulate.worlds.churn(n=20_000, dropout=0.04, dropout_by=1.0, random_sta
 
 q = cf.SurvivalEffect("offer", "churn", contrast=("fee_waiver", "none"), horizon=6.0, measure="risk")
 est = SurvivalAIPW(horizon=6.0, random_state=0).fit(ds.data)
-est.estimate(q)                                   # change in the probability of churning by month 6
-est.estimate(cf.SurvivalEffect("offer", "churn", ("fee_waiver", "none"), horizon=6.0, measure="rmst"))
-ds.truth.answer(q)                                # the true effect, from every customer's latent churn time
+print(est.estimate(q))                                   # change in the probability of churning by month 6
+print(est.estimate(cf.SurvivalEffect("offer", "churn", ("fee_waiver", "none"), horizon=6.0, measure="rmst")))
+print(ds.truth.answer(q))                                # the true effect, from every customer's latent churn time
 ```
 
 The time-to-event variable is declared on the data

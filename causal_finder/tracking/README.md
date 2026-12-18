@@ -28,7 +28,7 @@ import causal_finder as cf
 from causal_finder.estimation import AIPW, DRLearner
 
 mlflow.set_tracking_uri("sqlite:///mlflow.db")     # or your tracking server
-mlflow.set_experiment("churn-offers")
+print(mlflow.set_experiment("churn-offers"))
 
 ds = cf.simulate.worlds.churn(n=2_000, random_state=0)
 q = cf.ATE("offer", "churned_6m", ("fee_waiver", "none"))
@@ -55,7 +55,7 @@ with mlflow.start_run(run_name="offer effect"):
     run_id = mlflow.active_run().info.run_id
 
 record = cf.tracking.load_result(run_id, key="aipw")    # equal to the result's to_dict()
-record["estimate"]
+print(record["estimate"])
 ```
 
 ## log_coverage_study and load_coverage_study
@@ -70,7 +70,7 @@ study = cf.validate.coverage_study(
     n_reps=10,
 )
 study_run = cf.tracking.log_coverage_study(study, run_name="dim coverage")
-cf.tracking.load_coverage_study(study_run)["summary"]       # also "level", "query", "replicates"
+print(cf.tracking.load_coverage_study(study_run)["summary"])       # also "level", "query", "replicates"
 ```
 
 ## log_benchmark and load_benchmark
@@ -84,7 +84,7 @@ import causal_finder as cf
 
 bench_run = cf.tracking.log_benchmark({"shd": 2.0, "runtime_s": 1.3, "grid": {"n": [500, 2000]}},
                                       name="discovery-small", metrics={"f1": 0.9})
-cf.tracking.load_benchmark(bench_run, name="discovery-small")
+print(cf.tracking.load_benchmark(bench_run, name="discovery-small"))
 ```
 
 For running many fits in parallel (joblib or Spark) see

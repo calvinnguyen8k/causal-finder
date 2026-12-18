@@ -68,7 +68,7 @@ from causal_finder.estimation import DifferenceInMeans
 
 rct = cf.simulate.worlds.churn(n=4_000, randomized=True, random_state=1)
 res = DifferenceInMeans().fit(rct.data).estimate(q)
-res.estimate, res.ci()
+print(res.estimate, res.ci())
 ```
 
 - **Assumes:** treatment was randomised.
@@ -98,7 +98,7 @@ Inverse propensity weighting.
 from causal_finder.estimation import IPW
 
 res = IPW(random_state=0).fit(ds.data).estimate(q)
-res.diagnostics["weighted_balance"]   # do the weights balance the covariates?
+print(res.diagnostics["weighted_balance"])   # do the weights balance the covariates?
 ```
 
 - **Options:** `propensity_model` (`"linear"`, `"boosting"` or any
@@ -121,8 +121,8 @@ from causal_finder.estimation import AIPW
 est = AIPW(random_state=0).fit(ds.data, graph=ds.graph)
 res = est.estimate(q)
 print(res.summary())
-est.estimate(cf.ATT("offer", "churned_6m", ("fee_waiver", "none")))   # effect on those who got it
-est.estimate(cf.ATE("offer", "churned_6m", ("rate_bump", "fee_waiver")))
+print(est.estimate(cf.ATT("offer", "churned_6m", ("fee_waiver", "none"))))   # effect on those who got it
+print(est.estimate(cf.ATE("offer", "churned_6m", ("rate_bump", "fee_waiver"))))
 ```
 
 - **Options:** `outcome_model` (default `"boosting"`), `propensity_model`
@@ -157,7 +157,7 @@ price = 0.8 * x + rng.normal(size=3_000)
 sales = 1.5 * price + np.sin(x) + rng.normal(size=3_000)
 dose = cf.CausalData(pd.DataFrame({"x": x, "price": price, "sales": sales}),
                      treatment="price", outcome="sales", covariates=["x"])
-DML(model="plr", random_state=0).fit(dose).estimate(cf.ATE("price", "sales")).estimate   # about 1.5
+print(DML(model="plr", random_state=0).fit(dose).estimate(cf.ATE("price", "sales")).estimate)   # about 1.5
 ```
 
 - **Options:** `model`, `outcome_model`, `treatment_model`, `n_folds`, `n_rep`, `clip`.
@@ -176,7 +176,7 @@ covariate.
 ```python
 s = est.sensitivity(q, cf_y=0.03, cf_d=0.03, benchmarks=["engagement"], data=ds.data)
 print(s.summary())
-s.scenarios           # bounds for each hypothetical confounder
+print(s.scenarios)           # bounds for each hypothetical confounder
 ```
 
 `cf_y`: share of the outcome's residual variance the confounder explains;
@@ -219,9 +219,9 @@ dr = DRLearner(random_state=0).fit(train.data)
 res = dr.estimate(uq)
 scores = res.predict(test.data)                  # predicted uplift per offer, for new customers
 best = scores.idxmax(axis=1).where(scores.max(axis=1) > 0, "none")   # next best offer
-dr.coefficients("credit_card")                   # linear CATE: coefficient, se per modifier
-dr.predict_interval(test.data, arm="credit_card").head()
-cf.evaluate.uplift_report(res, test.data)        # Qini, AUUC, uplift in the top 10%
+print(dr.coefficients("credit_card"))                   # linear CATE: coefficient, se per modifier
+print(dr.predict_interval(test.data, arm="credit_card").head())
+print(cf.evaluate.uplift_report(res, test.data))        # Qini, AUUC, uplift in the top 10%
 ```
 
 - **Options:** `final_model` (`"linear"` default, or `"boosting"` / any
@@ -298,8 +298,8 @@ from causal_finder.estimation import cate_calibration
 
 report = cate_calibration(dr.estimate(uq), test.data, arm="credit_card", random_state=0)
 print(report.summary())
-report.blp      # slope about 1: score differences match effect differences; 0: no real signal
-report.gates    # effects by score quintile; should increase
+print(report.blp)      # slope about 1: score differences match effect differences; 0: no real signal
+print(report.gates)    # effects by score quintile; should increase
 ```
 
 It returns a `CalibrationReport` (`blp`, `gates`, `checks`, `in_sample`, `summary()`).
@@ -335,8 +335,8 @@ import causal_finder as cf
 from causal_finder.estimation import SurvivalAIPW
 
 est = SurvivalAIPW(horizon=6.0, random_state=0).fit(cens.data)
-est.estimate(sq)                                                   # change in P(churn by month 6)
-est.estimate(cf.SurvivalEffect("offer", "churn", ("fee_waiver", "none"), horizon=6.0, measure="rmst"))
+print(est.estimate(sq))                                                   # change in P(churn by month 6)
+print(est.estimate(cf.SurvivalEffect("offer", "churn", ("fee_waiver", "none"), horizon=6.0, measure="rmst")))
 ```
 
 - **Assumes:** no unmeasured confounding; non-informative censoring given the
@@ -353,7 +353,7 @@ Propensity and censoring weights only.
 ```python
 from causal_finder.estimation import SurvivalIPW
 
-SurvivalIPW(horizon=6.0, random_state=0).fit(cens.data).estimate(sq)
+print(SurvivalIPW(horizon=6.0, random_state=0).fit(cens.data).estimate(sq))
 ```
 
 - **Fails when:** censoring depends on covariates and `censoring_model=None`.
@@ -366,7 +366,7 @@ Difference between the arms' Kaplan-Meier curves.
 ```python
 from causal_finder.estimation import KaplanMeierEffect
 
-KaplanMeierEffect(horizon=6.0).fit(cens.data).estimate(sq)
+print(KaplanMeierEffect(horizon=6.0).fit(cens.data).estimate(sq))
 ```
 
 - **Assumes:** randomised treatment; censoring independent of churn within each arm.
@@ -381,8 +381,8 @@ from causal_finder.estimation import kaplan_meier
 
 f = cens.data.frame
 curve = kaplan_meier(f["months_observed"], f["churned"])
-curve.at(6.0), curve.variance_at(6.0)     # P(still a customer at month 6) and its variance
-curve.rmst(6.0)                          # expected months as a customer in the first 6
+print(curve.at(6.0), curve.variance_at(6.0))     # P(still a customer at month 6) and its variance
+print(curve.rmst(6.0))                          # expected months as a customer in the first 6
 ```
 
 ---
@@ -416,9 +416,9 @@ from causal_finder.estimation import TwoStageLS
 
 est = TwoStageLS("z").fit(iv)
 res = est.estimate()
-res.estimate, res.ci()                 # about 2; least squares of y on d would be biased upward
-res.diagnostics["first_stage"]         # robust first-stage F
-est.anderson_rubin(0.95)               # ARSet: valid however weak the instrument
+print(res.estimate, res.ci())                 # about 2; least squares of y on d would be biased upward
+print(res.diagnostics["first_stage"])         # robust first-stage F
+print(est.anderson_rubin(0.95))               # ARSet: valid however weak the instrument
 ```
 
 - **Options:** `instrument` (a name or a list), `covariates`, `cov_type`
@@ -447,7 +447,7 @@ db = ((0.8 * zb + u + rng.normal(size=n)) > 0.5).astype(int)
 yb = 2.0 * db + u + rng.normal(size=n)
 binary = cf.CausalData(pd.DataFrame({"z": zb, "d": db, "y": yb}), treatment="d", outcome="y")
 w = Wald("z").fit(binary)
-w.estimate().estimate        # the compliers' effect (2 here, since the effect is constant)
+print(w.estimate().estimate)        # the compliers' effect (2 here, since the effect is constant)
 ```
 
 ### anderson_rubin and ARSet
@@ -462,7 +462,7 @@ import numpy as np
 from causal_finder.estimation import anderson_rubin
 
 ar = anderson_rubin(y, d, z, np.column_stack([np.ones(n), x]))
-ar.shape, ar.contains(2.0)
+print(ar.shape, ar.contains(2.0))
 ```
 
 ---
@@ -484,11 +484,11 @@ For writing your own estimators:
 import numpy as np
 from causal_finder.estimation import aipw_score, make_model
 
-make_model("boosting", "binary", random_state=0)        # HistGradientBoostingClassifier, tuned for low signal
+print(make_model("boosting", "binary", random_state=0))        # HistGradientBoostingClassifier, tuned for low signal
 
 # with known nuisances, AIPW is a mean of the influence-function terms
 t = rng.integers(0, 2, n)
 yy = 1.0 * t + x + rng.normal(size=n)
 est_, phi = aipw_score(yy, t == 1, t == 0, x + 1.0, x, np.full(n, 0.5), np.full(n, 0.5), "all")
-est_, phi.std() / np.sqrt(n)          # estimate (about 1) and its standard error
+print(est_, phi.std() / np.sqrt(n))          # estimate (about 1) and its standard error
 ```
