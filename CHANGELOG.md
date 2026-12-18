@@ -1,6 +1,25 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.1 (2026-12-18)
+
+### Fixed
+- `BacktestResult.coverage_p_value()` (used by `summary()` and
+  `calibration_note()`) no longer raises `OverflowError` for backtests with
+  1,030 to 2,000 scored observations. The exact binomial test now uses
+  `scipy.stats.binom.pmf`.
+
+### Documentation
+- The README installs from PyPI (`pip install causal-finder` and the `viz`,
+  `spark` and `mlflow` extras), lists what is inside, and introduces uplift
+  modelling (S, T, X, R and DR learners; Qini, AUUC and uplift at top k%).
+- A usage guide (`README.md`) in every package folder, with runnable examples,
+  the options that matter, assumptions and failure modes. CI runs every example.
+
+### Project
+- The repository is public. CI workflows run with read-only permissions; the
+  PyPI publish jobs keep only the token permission trusted publishing needs.
+
+## 0.1.0 (2026-12-18)
 
 The first release. Every method is tested against simulated worlds with known
 truth and, where one exists, against a reference library.

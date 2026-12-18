@@ -13,7 +13,7 @@ validation built into every result. The architecture is in
 [![tests](https://github.com/calvinnguyen8k/causal-finder/actions/workflows/test.yml/badge.svg)](https://github.com/calvinnguyen8k/causal-finder/actions/workflows/test.yml)
 [![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](https://github.com/calvinnguyen8k/causal-finder/blob/main/LICENSE)
 
-**Status:** alpha (0.1.0). Simulation, discovery, effect estimation,
+**Status:** alpha. Simulation, discovery, effect estimation,
 counterfactuals, scenarios and policy, network effects, validation and
 evaluation are all in place, and every method is tested against known truth.
 The API may still change between minor versions. See the
