@@ -173,3 +173,21 @@ def test_declared_backtest_scores_anchors():
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         assert "too few" in bt.calibration_note()
+
+
+@pytest.mark.parametrize("n", [5, 40, 1_500, 2_000, 2_500])
+def test_coverage_p_value_is_an_exact_binomial_test_at_any_size(n):
+    """1,030 to 2,000 scored values used to overflow (math.comb as a float); the exact test now uses log-space pmf."""
+    import pandas as pd
+    from scipy import stats
+
+    from causal_finder.futures.backtest import _COLUMNS, BacktestResult
+
+    k = int(0.88 * n)
+    rows = [(0, "y", i, 0, 0.0, 0.0, -1.0, 1.0, i < k) for i in range(n)]
+    bt = BacktestResult(pd.DataFrame(rows, columns=_COLUMNS), level=0.9)
+    p = bt.coverage_p_value()
+    assert 0.0 <= p <= 1.0
+    if n <= 2_000:  # exact branch: equals scipy's two-sided exact binomial test
+        assert p == pytest.approx(stats.binomtest(k, n, 0.9).pvalue, rel=1e-6)
+    assert "observations" in bt.calibration_note()
