@@ -24,6 +24,7 @@ It answers:
 | [`FactorialCampaign`](#factorialcampaign) | describes which columns hold selection, assignment and contact |
 | [`CampaignEstimator`](#campaignestimator) | estimates the effects and runs the design checks |
 | [`CampaignResult`](#campaignresult) | the table of effects, with diagnostics |
+| [`CampaignPlan`, `power`](#campaignplan-and-power-before-the-test) | power, minimum detectable effect (MDE) and sample size before the test runs |
 
 The longer guide is [docs/experiments.md](../../docs/experiments.md).
 
@@ -123,3 +124,89 @@ model effect (ITT and CACE). Columns: `estimate`, `se`, `ci_low`, `ci_high`,
 `estimand`, `causal`, `note`. Rows marked `causal=False` (per-protocol,
 as-treated, selection differences) are descriptive or biased and say so in
 their `note`.
+
+`res.mde()` gives the smallest effect each causal row could have detected,
+from the test's own standard errors (see below).
+
+## CampaignPlan and power: before the test
+
+Can the test detect the effects you care about, above all the model effect?
+A plan states sizes and assumptions; it needs no data.
+
+```python
+from causal_finder.experiments import CampaignPlan, power
+
+plan = CampaignPlan(
+    arms={"rule": 20_000, "model": 20_000},   # customers per selection arm (one arm: a plain A/B test)
+    holdout_share=0.2,
+    baseline=0.05,                            # holdout conversion rate (or {arm: rate})
+    effect={"rule": 0.010, "model": 0.015},   # assumed campaign effect (ITT), absolute: 0.01 = 1 point
+    reference_arm="rule",
+)
+pw = power(plan)                    # alpha=0.05 two-sided, target_power=0.8
+print(pw.table()[["effect", "se", "power", "mde", "n_required"]])
+print(pw.diagnostics.warnings())    # quantities below the target power
+```
+
+Here the campaign effects are well powered but the model effect (0.5 points)
+has about 15% power; detecting it at 80% needs about 390,000 customers. Its
+standard error is the two arms' combined (about 1.4 times one arm's, twice
+the pooled campaign effect's).
+
+What-ifs and inputs from data:
+
+```python
+import dataclasses
+
+from causal_finder.experiments import CampaignPlan, power, power_curve
+
+plan = CampaignPlan(arms={"rule": 20_000, "model": 20_000}, holdout_share=0.2, baseline=0.05,
+                    effect={"rule": 0.010, "model": 0.015}, reference_arm="rule")
+curve = power_curve(plan, "holdout_share", [0.1, 0.2, 0.3, 0.5])
+print(curve[curve["quantity"].str.startswith("model")][["holdout_share", "power", "mde"]])
+
+# the effect of actual contact on compliers, with contamination and non-delivery
+contact = dataclasses.replace(plan, effect_scale="contact", contamination={"rule": 0.05, "model": 0.15},
+                              non_delivery=0.1)
+print(power(contact).table()[["effect", "power", "mde", "mde_contact"]])
+
+# a pre-period covariate explaining 30% of the variance (analyse with adjust="lin")
+print(power(dataclasses.replace(plan, r2=0.3)).row("model effect (model - rule), ITT")["power"])
+```
+
+```python
+# template: needs your own earlier data (history) with pre-period covariates
+plan = CampaignPlan.from_history(history, arms={"rule": 20_000, "model": 20_000}, design=design,
+                                 holdout_share=0.2, effect={"rule": 0.010, "model": 0.015})
+```
+
+- **Options:** `outcome` (`"binary"` or `"continuous"` with `sd=`), `effect`
+  or `lift=` (relative to `baseline`), `effect_scale` (`"itt"` or
+  `"contact"`), `contamination`, `non_delivery`, `r2`, `design_effect`
+  (clustered customers); in `power`: `alpha`, `target_power`, `alternative`
+  (`"smaller"` for churn), `method="simulate"` (runs `CampaignEstimator` on
+  `n_sims` simulated tests; for rare outcomes and small cells).
+- **Table columns:** `effect` (assumed ITT), `se`, `power`, `mde`,
+  `mde_contact` (MDE / complier share), `n_required` (customers over all
+  arms for the target power, arms scaled together), `size_factor`.
+- **`from_history`** takes baseline, SD and `r2` from earlier data; `r2` is
+  cross-fitted (in-sample R-squared overstates the gain).
+- **Assumes:** randomised holdout in each arm, independent customers (or a
+  `design_effect`), independent arms, one analysis at the end; for
+  `effect_scale="contact"`, exclusion and monotonicity.
+- **Fails when:** the assumed effect, base rate or `r2` are wrong (the
+  largest source of error: use `from_history` and `power_curve`); cells with
+  fewer than 10 expected events (`small_cells` warns; use
+  `method="simulate"`); the data are looked at repeatedly before the end
+  (peeking); contamination ends up higher than planned.
+
+After the test:
+
+```python
+import causal_finder as cf
+from causal_finder.experiments import CampaignEstimator
+
+ds = cf.simulate.worlds.campaign_2x2(n_base=50_000, volume=8_000, holdout_share=0.2, random_state=0)
+res = CampaignEstimator(ds.design).fit(ds.data).estimate()
+print(res.mde(power=0.8))   # the effect each row could have detected; no "observed power"
+```

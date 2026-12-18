@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Added
+- Planning a campaign test before it runs (`cf.experiments`): `CampaignPlan`,
+  `power()` (power, minimum detectable effect and sample size for each
+  campaign effect and the model effect), `power_curve()` for what-ifs,
+  `CampaignPlan.from_history()` (base rate, SD and cross-fitted R-squared
+  from earlier data), `method="simulate"`, and `CampaignResult.mde()` for the
+  sensitivity of a finished test.
+- `CampaignEstimator` accepts a single selection arm (a plain A/B test).
+
+### Fixed
+- `CausalData` no longer fails on a text column with a single value (for
+  example a group column holding only holdouts); such a column is left
+  untyped and cannot be a covariate.
+
 ### Documentation
 - Examples print their results, so they show output when run as a script, not
   only in a notebook. The bootstrap examples set `random_state` so their numbers

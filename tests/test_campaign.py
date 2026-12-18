@@ -262,9 +262,6 @@ def test_errors():
     with pytest.raises(ValueError, match="adjust"):
         CampaignEstimator(ds.design, adjust="ipw").fit(ds.data)
     f = ds.data.frame
-    one_arm = f[f["selection_arm"] == "rule"].assign(selection_arm=pd.Categorical(["rule"] * 20_000, ["rule", "x"]))
-    with pytest.raises(ValueError, match="two selection arms"):
-        CampaignEstimator(ds.design).fit(cf.CausalData(one_arm, treatment="contacted", outcome="converted"))
     missing = cf.CausalData(f.drop(columns="group"), treatment="contacted", outcome="converted")
     with pytest.raises(KeyError):
         CampaignEstimator(ds.design).fit(missing)

@@ -4,5 +4,15 @@
 
 from ..core.campaign import FactorialCampaign
 from .campaign import CampaignEstimator, CampaignResult
+from .power import CampaignPlan, PowerResult, power, power_curve, simulate_plan
 
-__all__ = ["FactorialCampaign", "CampaignEstimator", "CampaignResult"]
+__all__ = [
+    "FactorialCampaign",
+    "CampaignEstimator",
+    "CampaignResult",
+    "CampaignPlan",
+    "PowerResult",
+    "power",
+    "power_curve",
+    "simulate_plan",
+]

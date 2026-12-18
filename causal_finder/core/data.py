@@ -73,6 +73,8 @@ class CausalData:
         for col in self._frame.columns:
             if col not in covered and col not in self.specs:
                 kind = infer_kind(self._frame[col])
+                if _constant_label(self._frame[col], kind):
+                    continue  # a text column with one value (e.g. only holdouts) carries no information
                 self.specs[col] = VariableSpec(col, kind, levels=_levels_of(self._frame, col, kind))
         self._validate()
         self.network = _as_sparse(network, len(self._frame)) if network is not None else None
@@ -104,6 +106,8 @@ class CausalData:
                 raise KeyError(f"{role} {name!r} is not a column or declared variable")
         for c in self.covariates:
             if c not in self.specs:
+                if c in cols:
+                    raise ValueError(f"covariate {c!r} holds a single value, so it cannot be adjusted for")
                 raise KeyError(f"covariate {c!r} is not in the data")
         if self.treatment is not None and self.treatment in self.covariates:
             raise ValueError("the treatment cannot also be a covariate")
@@ -174,6 +178,8 @@ class CausalData:
             frame[name] = vals
             if name not in new_specs:
                 kind = infer_kind(frame[name])
+                if _constant_label(frame[name], kind):
+                    continue
                 new_specs[name] = VariableSpec(name, kind, levels=_levels_of(frame, name, kind))
         out = self._with_frame(frame, self.network)
         out.specs = new_specs
@@ -258,6 +264,11 @@ class CausalData:
         if self.unit is not None:
             return self._frame[self.unit].to_numpy()
         return np.arange(len(self))
+
+
+def _constant_label(values: pd.Series, kind: VarKind) -> bool:
+    """A non-numeric column with fewer than two distinct values: no categorical type fits it."""
+    return kind is VarKind.CATEGORICAL and not isinstance(values.dtype, pd.CategoricalDtype) and values.nunique() < 2
 
 
 def _levels_of(frame: pd.DataFrame, name: Hashable, kind: Any) -> tuple | None:
