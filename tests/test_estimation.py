@@ -410,3 +410,23 @@ def test_plr_reports_little_treatment_variation():
     ds = simulate(scm, 2_000, 0, treatment="d", outcome="y", covariates=["x"])
     res = DML("plr", outcome_model="linear", treatment_model="linear").fit(ds.data).estimate()
     assert res.diagnostics["treatment_variation"].status is cf.Status.WARN
+
+
+def test_linear_propensity_shortcut_is_the_unpenalised_mle_without_deprecation_warnings():
+    """scikit-learn 1.10 deprecated LogisticRegression's C (removed in 1.14); the shortcut must not use it there."""
+    from causal_finder.estimation import make_model
+
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(2_000, 3))
+    y = (rng.random(2_000) < 1 / (1 + np.exp(-(0.3 + X @ [1.0, -0.5, 0.2])))).astype(int)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FutureWarning)
+        warnings.simplefilter("error", DeprecationWarning)
+        model = make_model("linear", "binary", 0).fit(X, y)
+    # Newton-Raphson maximum likelihood by hand
+    Z = np.column_stack([np.ones(len(X)), X])
+    beta = np.zeros(4)
+    for _ in range(25):
+        p = 1 / (1 + np.exp(-Z @ beta))
+        beta += np.linalg.solve(Z.T @ (Z * (p * (1 - p))[:, None]), Z.T @ (y - p))
+    np.testing.assert_allclose(model.predict_proba(X)[:, 1], 1 / (1 + np.exp(-Z @ beta)), atol=1e-5)

@@ -6,7 +6,7 @@ A Python library for the whole causal workflow: simulate data whose causal
 truth is known, discover structure, estimate effects (ATE, CATE, ITE, uplift),
 answer unit-level counterfactuals, and simulate scenarios and agents, with
 validation built into every result. The architecture is in
-[docs/design.md](docs/design.md).
+[docs/design.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/design.md).
 
 **Status:** pre-alpha. Phase 1 (core types and simulation with known truth),
 Phase 2 (causal discovery), and from Phase 3 the average-effect estimators,
@@ -69,7 +69,7 @@ BootstrapEnsemble(GES(), n_bootstrap=50).fit(ds.data).estimate().edge_confidence
 PC, GES, a GES/PC hybrid, DirectLiNGAM, ICA-LiNGAM, NOTEARS, VAR-LiNGAM and
 Granger, with mixed-type tests and scores, background knowledge and bootstrap
 edge stability. What each assumes, how each fails, and the benchmark are in
-[docs/discovery.md](docs/discovery.md).
+[docs/discovery.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/discovery.md).
 
 ## Effect estimation
 
@@ -89,7 +89,7 @@ learning (interactive and partially linear models), with cross-fitting, any
 number of arms, ATE/ATT/ATC, overlap and balance diagnostics, and Monte Carlo
 coverage checks (`cf.validate.coverage_study`). Assumptions, failure modes,
 coverage results and the comparisons with DoubleML, EconML and DoWhy are in
-[docs/estimation.md](docs/estimation.md).
+[docs/estimation.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/estimation.md).
 
 ## Heterogeneous effects and uplift
 
@@ -112,7 +112,7 @@ S, T, X, R and DR learners for any number of arms, DR pointwise intervals with
 a linear final stage, Qini/AUUC/uplift-at-k, PEHE and policy value against the
 truth, and a calibration check (best linear predictor and sorted group effects).
 Details, failure modes and the comparisons with CausalML and EconML are in
-[docs/uplift.md](docs/uplift.md).
+[docs/uplift.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/uplift.md).
 
 ## Sensitivity and refutation
 
@@ -128,7 +128,7 @@ cf.validate.refute(AIPW(random_state=0), ds.data, query=q, graph=ds.graph)  # pl
 Omitted-variable bounds for AIPW and DML with any models (Chernozhukov et al.,
 2022), Cinelli–Hazlett sensitivity for linear regression, E-values, and four
 refuters. Each is checked against known truth and against DoubleML,
-PySensemakr or DoWhy; see [docs/sensitivity.md](docs/sensitivity.md).
+PySensemakr or DoWhy; see [docs/sensitivity.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/sensitivity.md).
 
 ## Campaign experiments
 
@@ -150,7 +150,7 @@ contamination, who was contaminated, contamination gaps between arms, weak
 first stages, imbalance and sample ratio mismatch. `TwoStageLS` and `Wald`
 are also available on their own. All eight known-truth scenarios of the
 design, and the comparisons with linearmodels and DoWhy, are in
-[docs/experiments.md](docs/experiments.md).
+[docs/experiments.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/experiments.md).
 
 ## Time to churn
 
@@ -166,7 +166,7 @@ Kaplan-Meier contrasts, inverse probability of censoring weighting and the
 doubly robust estimator, for survival and risk at a horizon and restricted
 mean survival time. Customers whose follow-up ended early are censored, not
 counted as non-churners. Coverage, failure modes and the comparison with
-lifelines are in [docs/survival.md](docs/survival.md).
+lifelines are in [docs/survival.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/survival.md).
 
 ## Counterfactuals
 
@@ -187,7 +187,7 @@ probability when a noise model is asserted). `PNSBounds` bounds the
 probabilities of causation (did the offer cause this customer to stay?), and
 `ConformalITE` gives each customer's effect an interval with a coverage
 guarantee. Assumptions, checks against the truth and the comparison with
-DoWhy are in [docs/counterfactuals.md](docs/counterfactuals.md).
+DoWhy are in [docs/counterfactuals.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/counterfactuals.md).
 
 ## Scenarios over time
 
@@ -213,7 +213,7 @@ equations, parameter priors and levers (`cf.futures.TemporalSCM`, ported from
 PyCausalSim's futures engine). Every scenario runs on the same parameter
 draws and noise, so contrasts are causal and identical scenarios differ by
 exactly zero; extrapolation is flagged; backtests refit on what was known at
-each origin. See [docs/futures.md](docs/futures.md).
+each origin. See [docs/futures.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/futures.md).
 
 ## Next best offer under a budget
 
@@ -233,7 +233,7 @@ learner with exact constrained assignment or as a short, readable policy
 tree. Their values are estimated on held-out rows only, with intervals. In
 the next-best-offer world the regret against the true optimum and the
 coverage of the value intervals are measured; see
-[docs/policy.md](docs/policy.md).
+[docs/policy.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/policy.md).
 
 ## Direct and spillover effects on networks
 
@@ -258,7 +258,7 @@ design-based Hájek estimator and an exposure regression give each effect
 with standard errors that allow for dependence between neighbours, checked
 for coverage against simulated networks. Agent dynamics over time keep the
 treatment frozen and give exact effects by rerunning each agent with its own
-treatment flipped. See [docs/agents.md](docs/agents.md).
+treatment flipped. See [docs/agents.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/agents.md).
 
 ## Running at scale
 
@@ -279,11 +279,11 @@ replicates run on the backend you choose: a plain loop, joblib on one
 machine, or Spark. The same seeds give the same numbers on every backend
 (checked in CI, Spark included). `cf.tracking.log_result(result)` logs any
 result to MLflow (estimate, interval, diagnostics, settings, and the full
-record, which loads back unchanged). See [docs/scale.md](docs/scale.md).
+record, which loads back unchanged). See [docs/scale.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/scale.md).
 
 ## Documentation
 
-The guides are in [docs/](docs/) and every example in them runs in CI. To
+The guides are in [docs/](https://github.com/calvinnguyen8k/causal-finder/tree/main/docs) and every example in them runs in CI. To
 browse them with the API reference generated from the docstrings:
 
 ```bash
@@ -296,4 +296,4 @@ are used anywhere in this project.
 
 ## Licence
 
-Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Apache-2.0. See [LICENSE](https://github.com/calvinnguyen8k/causal-finder/blob/main/LICENSE) and [NOTICE](https://github.com/calvinnguyen8k/causal-finder/blob/main/NOTICE).

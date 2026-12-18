@@ -1,0 +1,61 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+The first release. Every method is tested against simulated worlds with known
+truth and, where one exists, against a reference library.
+
+### Simulation
+- Structural causal models with mixed variable types, time lags, hidden
+  confounders, interventions and network spillover, with the true graph and
+  true effects stored (`cf.simulate`).
+- Worlds for next best offer, churn (yes/no and time to churn) and campaign
+  tests with holdouts and contamination (`cf.simulate.worlds`).
+
+### Discovery
+- PC, GES, DirectLiNGAM, ICA-LiNGAM, VARLiNGAM, NOTEARS, Granger and bootstrap
+  ensembles, for continuous, categorical, mixed and time-series data.
+
+### Estimation
+- Average effects: difference in means, regression adjustment, IPW, AIPW and
+  DML with cross-fitting and influence-function intervals.
+- Heterogeneous effects and uplift: S, T, X, R and DR learners; Qini, AUUC
+  and calibration (BLP, GATES) on held-out data.
+- Instrumental variables (2SLS, Wald, Anderson-Rubin intervals), campaign
+  experiments (ITT, CACE, contamination), survival effects under censoring
+  (Kaplan-Meier, IPW, AIPW).
+
+### Counterfactuals
+- Unit-level counterfactuals by abduction, action and prediction
+  (`FittedSCM`), bounds on probabilities of causation, conformal intervals for
+  individual effects.
+
+### Futures and policy
+- Scenario simulation (a temporal SCM engine and a simulator fitted to panel
+  data), rolling-origin backtests.
+- Treatment rules under budgets and share limits, policy trees, doubly robust
+  off-policy evaluation.
+
+### Agents and networks
+- Network designs (Bernoulli, cluster, two-stage saturation), exposure
+  mappings, Hájek and regression estimators that separate direct, spillover,
+  total and overall effects.
+- Agent dynamics with the treatment frozen, and exact effects by flipping each
+  agent's own treatment.
+
+### Validation and evaluation
+- Overlap, balance and effective sample size diagnostics; sensitivity
+  analysis (omitted-variable bounds); refutation tests; coverage studies.
+- SHD and edge metrics, bias and RMSE against the truth, leakage checks.
+
+### Operations
+- Execution backends (sequential, joblib, Spark) with the same results for
+  the same seeds; MLflow logging; a documentation site whose examples all run
+  in CI.
+
+### Known limitations
+- FCI and PCMCI are not included.
+- With contagion, the 1-hop network estimators underestimate spillover
+  (documented in docs/agents.md).
+- Conformal intervals for new units are conservative (about 99% at a 90%
+  target).
