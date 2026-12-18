@@ -1048,9 +1048,9 @@ Section 12):
   (one list, one channel, one date)? It decides whether contamination looks
   random or targeted.
 
-### 10.9 Planning a test: power, MDE and sample size (proposed, Phase 8)
+### 10.9 Planning a test: power, MDE and sample size (Phase 8)
 
-*Status: proposed 2026-12-18, for review before any code.*
+*Status: accepted 2026-12-18 (PR 24); built in Phase 8, part 1.*
 
 **The question.** Before a campaign runs: can this test detect the effects we
 care about, above all the model effect? If not, how many customers, what
@@ -1180,9 +1180,17 @@ contact effect is the compliers' effect.
 4. Property tests: power rises with customers, effect and R², falls with
    contamination, non-delivery and `design_effect`.
 
-### 10.10 Variance reduction: CUPED and CUPAC (proposed, Phase 8)
+As built (Phase 8, part 1): `cf.experiments.CampaignPlan`, `power`,
+`power_curve`, `simulate_plan` and `CampaignResult.mde` as above. The table's
+scale column is named `size_factor`; MDE and required size stay analytic with
+`method="simulate"`, which reports the simulated power next to the formula's.
+`CampaignEstimator` accepts one selection arm. `CausalData` now leaves a text
+column with a single value untyped (a history of holdouts only has a constant
+group column). Validation numbers are in docs/experiments.md.
 
-*Status: proposed 2026-12-18, for review before any code.*
+### 10.10 Variance reduction: CUPED and CUPAC (Phase 8)
+
+*Status: accepted 2026-12-18 (PR 24).*
 
 **What already exists.** CUPED (Deng et al., 2013) subtracts
 `θ (X − mean X)` from the outcome, with `X` a pre-period covariate (often the
@@ -1413,7 +1421,7 @@ mkdocstrings (`docs` extra): the guides in docs/, an API reference per
 subpackage generated from the numpy-style docstrings, and this document. CI
 builds it with `--strict`. Where it is hosted is not decided yet.
 
-### Phase 8: test planning, variance reduction, public benchmarks (proposed)
+### Phase 8: test planning, variance reduction, public benchmarks
 
 Calvin's order, 2026-12-18: 1 → 2 → 3, then 4 if time allows. Power and
 CUPED change decisions before money is spent; the benchmark suite is what

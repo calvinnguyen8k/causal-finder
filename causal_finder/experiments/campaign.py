@@ -39,6 +39,7 @@ from ..core.query import CampaignEffects, Query
 from ..core.result import Assumption, Check, Diagnostics, Result
 from ..estimation.iv import anderson_rubin, first_stage, ols, tsls
 from ..validate.balance import balance_check, standardized_mean_differences
+from ._power_math import check_alternative, z_for_power
 
 
 @dataclass(frozen=True)
@@ -55,6 +56,21 @@ class CampaignResult(Result):
 
     def row(self, name: str) -> pd.Series:
         return self.estimate.loc[name]
+
+    def mde(self, power: float = 0.8, alpha: float = 0.05, alternative: str = "two-sided") -> pd.DataFrame:
+        """The smallest effect each causal row could have detected, from this test's own standard errors.
+
+        ``mde = x * se``, with ``x`` the standardised effect a z-test at level
+        ``alpha`` detects with probability ``power`` (2.80 for 80% power at
+        5%, two-sided). This is the sensitivity of the finished test. Power at
+        the estimated effect ("observed power") is not given: it is a
+        function of the p-value and says nothing new (docs/design.md, 10.9).
+        """
+        check_alternative(alternative)
+        x = abs(z_for_power(power, alpha, alternative))
+        t = self.estimate.loc[self.estimate["causal"].astype(bool), ["estimate", "se", "estimand"]].copy()
+        t["mde"] = x * t["se"]
+        return t
 
 
 def _wilson(k: int, n: int, level: float = 0.95) -> tuple[float, float]:
@@ -144,8 +160,6 @@ class CampaignEstimator(Estimator):
             raise ValueError(f"{dz.contacted!r} must be 0/1")
         self.s_ = frame[dz.selection].to_numpy()
         self.arms_ = dz.arms(frame)
-        if len(self.arms_) < 2:
-            raise ValueError("the design needs at least two selection arms")
         covs = [c for c in data.covariates if c not in dz.columns()]
         X, self.cov_names_ = design_matrix(data, covs)
         self.X_ = X

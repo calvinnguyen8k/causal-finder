@@ -151,6 +151,49 @@ exclusion; monotonicity (for the complier reading); relevance (the only one
 the data can check). With a binary instrument and heterogeneous effects the
 estimate is the compliers' average effect, not the average effect.
 
+## Planning a test: power, MDE and sample size
+
+Before a campaign runs, `cf.experiments.power` says whether the test can
+detect each campaign effect and, above all, the model effect
+`(B4 - B3) - (B2 - B1)` ([design.md](design.md), Section 10.9).
+
+```python
+from causal_finder.experiments import CampaignPlan, power
+
+plan = CampaignPlan(
+    arms={"rule": 20_000, "model": 20_000},
+    holdout_share=0.2,
+    baseline=0.05,
+    effect={"rule": 0.010, "model": 0.015},
+    reference_arm="rule",
+)
+print(power(plan).summary())
+```
+
+| Quantity | Assumed effect | SE | Power | MDE (80%) | Customers needed |
+|---|---|---|---|---|---|
+| campaign effect, rule | 1.0 pt | 0.39 pt | 72% | 1.10 pt | 48,350 |
+| campaign effect, model | 1.5 pt | 0.40 pt | 97% | 1.10 pt | 21,870 |
+| campaign effect, pooled | 1.25 pt | 0.28 pt | 99% | 0.77 pt | 15,610 |
+| **model effect** | 0.5 pt | 0.56 pt | **15%** | 1.58 pt | 390,226 |
+
+The model effect adds the variances of two arms, so its standard error is
+about 1.4 times one arm's and twice the pooled campaign effect's: at the
+same effect size it needs about four times the customers of the pooled
+effect, and it is usually smaller. The levers are size, holdout share
+(variance grows with `1/h + 1/(1-h)`: 4 at 50%, 6.25 at 20%, 11.1 at 10%),
+pre-period covariates (`r2`, analysed with `adjust="lin"`) and less
+contamination (the ITT shrinks with the complier share).
+
+The formula is the test `CampaignEstimator` runs: a Wald test with unpooled
+(HC2) variances, `Var = deff (1 - R2) (v0 / (n h) + v1 / (n (1 - h)))` per
+arm, `v = mu (1 - mu)` for rates. MDE and size are solved exactly (for rates
+the variance depends on the effect). `method="simulate"` instead runs the
+estimator on simulated tests.
+
+Not offered: "observed power" after a test, which is a function of the
+p-value. `CampaignResult.mde()` gives the achieved sensitivity instead.
+
 ## Validation
 
 Known truth (tests/test_campaign.py, tests/test_iv.py):
@@ -169,6 +212,21 @@ Known truth (tests/test_campaign.py, tests/test_iv.py):
 | IV, weak instrument (500 replications, concentration about 1) | Anderson-Rubin covers 94.8%, Wald 84.2% |
 | IV, compliers | `Wald` and `TwoStageLS` recover the compliers' effect, far from the average effect |
 | Anderson-Rubin set | equal, point by point on a grid, to a direct robust test of each value, for strong, weak and absent instruments and for two instruments |
+
+Power (tests/test_power.py):
+
+| Check | Result |
+|---|---|
+| rejection rate of `CampaignEstimator` on 400 tests drawn from each plan | binary: 82% (predicted 82%) rule arm, 52% (52%) model effect; continuous with `r2=0.5`, contamination and non-delivery: 27% (26%), 93% (94%), 31% (34%) |
+| no effect | rejection rates 4% to 5% (alpha 5%) |
+| `campaign_2x2` world, heterogeneous customers (300 tests) | rule arm 83% (predicted 79%), model effect 89% (91%) |
+| round trips | power at the MDE and at the required size equals the target (1e-6) |
+| `from_history` | cross-fitted `r2` within 0.03 of the true 0.36; about 0 with 50 useless covariates; predicts the next test's standard errors within 10% |
+
+Power references: one arm with a continuous outcome equals statsmodels'
+`NormalIndPower` (power and sample size) to 1e-12; with a rate, statsmodels'
+`normal_power_het` with the unpooled SD to 1e-12 (`power_proportions_2indep`
+pools the SD under the null and differs by up to a few points).
 
 References (tests/test_reference_iv.py): two-stage least squares estimates
 and HC0, HC1 and cluster-robust (CR1) errors equal linearmodels' `IV2SLS`
