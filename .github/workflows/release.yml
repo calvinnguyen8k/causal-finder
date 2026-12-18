@@ -15,6 +15,11 @@ on:
         options: [testpypi, pypi]
         default: testpypi
 
+# Least privilege: jobs only read the repository. The publish jobs replace this with id-token: write alone,
+# which trusted publishing needs to get a short-lived PyPI token.
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
