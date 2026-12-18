@@ -56,6 +56,8 @@ draws raises a `common_random_numbers` warning.
 ## Declared models
 
 ```python
+import causal_finder as cf
+
 m = cf.futures.TemporalSCM(horizon=range(24), draws=2000, random_state=3)
 m.parameter("decay", "uniform", low=0.7, high=0.9)       # prior on a parameter
 m.parameter("lift", "normal", loc=0.5, scale=0.1)
@@ -89,6 +91,7 @@ variable on its parents in a `TimeGraph` (with lags), from a panel with
 history:
 
 ```python
+import causal_finder as cf
 from causal_finder.simulate.mechanisms import Gaussian, Linear
 
 world = cf.simulate.TemporalSCM({
@@ -121,6 +124,8 @@ time, and the mean trajectory 90.3%, over 150 simulated worlds of 200 units.
 ## Backtests
 
 ```python
+import causal_finder as cf
+
 data = cf.CausalData(ds.frame, unit="unit", time="time")
 bt = cf.futures.rolling_origin(cf.futures.ScenarioSimulator(world.graph, draws=300), data,
                                origins=[25, 30, 34], horizon=5)

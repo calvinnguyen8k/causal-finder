@@ -55,6 +55,9 @@ that depend on their own past, and the ranges where each mechanism is trusted.
 Ported from PyCausalSim's futures engine (Apache 2.0, see NOTICE).
 
 ```python
+import causal_finder as cf
+from causal_finder import futures
+
 m = futures.TemporalSCM(horizon=range(24), draws=500, random_state=3)
 m.parameter("decay", "uniform", low=0.7, high=0.9)          # prior on a parameter
 m.parameter("lift", "normal", loc=0.5, scale=0.1)
@@ -97,6 +100,8 @@ lags), from a panel with `unit` and `time` roles, then forecasts every unit
 from the end of its own history.
 
 ```python
+import causal_finder as cf
+from causal_finder import futures
 from causal_finder.simulate.mechanisms import Gaussian, Linear
 
 world = cf.simulate.TemporalSCM({                 # a known world, to compare with
@@ -147,6 +152,8 @@ For declared models: score the forecast against observed anchors
 `{node: {step: value}}`.
 
 ```python
+from causal_finder import futures
+
 bt = futures.backtest(m, {"engaged": {6: 0.9, 12: 0.7}})
 bt.summary()
 futures.rolling_backtest([("2025", m, {"engaged": {6: 0.9}}), ("2026", m, {"engaged": {12: 0.7}})]).scores
@@ -163,6 +170,9 @@ For fitted simulators: at each origin, clone the simulator, refit it on rows
 value against its unit's interval.
 
 ```python
+import causal_finder as cf
+from causal_finder import futures
+
 data = cf.CausalData(panel.frame, unit="unit", time="time")
 bt = futures.rolling_origin(
     futures.ScenarioSimulator(world.graph, draws=100), data, origins=[25, 30], horizon=4, variables=["y"]
@@ -196,6 +206,7 @@ condition first holds. `StructuralIntervention` has `remove_edge(u, v)`,
 `add_edge(u, v)` and `rewire(u, v, to)`.
 
 ```python
+import causal_finder as cf
 from causal_finder.futures import StructuralIntervention as SI
 
 m.structural_rule(when="engaged > 3", apply=SI.remove_edge("outreach", "engaged"), note="saturated")
@@ -209,6 +220,8 @@ m.run(cf.Scenario("big push").at(3, outreach=2.0)).fired   # share of draws wher
 A policy gives each unit one arm. The query is `cf.Policy`:
 
 ```python
+import causal_finder as cf
+
 nba = cf.simulate.worlds.nba_nbo(n=8_000, random_state=1)    # four arms; "none" is the control
 data = nba.data.with_roles(outcome="margin")                  # value net of the offer's cost
 train, test = data.split(0.5, random_state=0)
@@ -230,6 +243,8 @@ Estimates each arm's gain with a CATE learner (default
 `DRLearner(final_model="boosting")`), then solves the constrained assignment.
 
 ```python
+from causal_finder import futures
+
 pol = futures.DRPolicyLearner(random_state=0).fit(train).estimate(query)
 pol.estimate                                  # share of customers given each arm
 pol.assign(test.frame.iloc[:500])             # arms for new customers, by the learned rule
@@ -248,6 +263,9 @@ A depth-1 or depth-2 tree on cross-fitted doubly robust scores (Athey and
 Wager, 2021): a rule you can read and explain.
 
 ```python
+import causal_finder as cf
+from causal_finder import futures
+
 tree = futures.PolicyTree(depth=1, random_state=0).fit(train).estimate(
     cf.Policy("offer", "margin", budget_per_unit=6.0,
               cost={"credit_card": 15.0, "personal_loan": 25.0, "savings_plus": 5.0})
@@ -272,6 +290,8 @@ and paired differences. A policy is a learned result, an arm name (everyone
 gets it), or a function of the covariates.
 
 ```python
+from causal_finder import futures
+
 ev = futures.evaluate_policies(
     test,
     {"learned": pol, "tree": tree, "loan for all": "personal_loan"},
@@ -299,6 +319,9 @@ and per-arm shares (a linear program solved by prices). The policy learners
 call it; use it directly with your own gain matrix.
 
 ```python
+import numpy as np
+from causal_finder import futures
+
 rng = np.random.default_rng(0)
 gains = np.column_stack([np.zeros(1_000), rng.normal(1.0, 1.0, (1_000, 2))])   # arm 0 is the control
 a = futures.solve_assignment(gains, cost=[0.0, 2.0, 1.0], budget_per_unit=0.5, max_share=[np.inf, 0.1, np.inf])

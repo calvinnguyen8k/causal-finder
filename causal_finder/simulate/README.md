@@ -32,6 +32,8 @@ A dict of `{variable: mechanism}`. The graph is read from each mechanism's
 parents, so it must be acyclic. Mechanisms can be listed in any order.
 
 ```python
+from causal_finder.simulate import Categorical, Gaussian, Linear, SCM, Threshold
+
 scm = SCM({
     "age": Linear(intercept=40, noise=Gaussian(10)),
     "segment": Categorical.from_probs(["mass", "affluent"], [0.7, 0.3]),
@@ -71,7 +73,8 @@ noise. Categorical parents take one coefficient per level:
 | `Custom(fn, parents, noise)` | any | `fn(parents, noise)` |
 
 ```python
-from causal_finder.simulate import Additive, Bernoulli, Custom, Deterministic, Poisson, WeibullTime
+import numpy as np
+from causal_finder.simulate import Additive, Bernoulli, Custom, Deterministic, Gaussian, Poisson, SCM, WeibullTime
 
 world = SCM({
     "vip": Bernoulli(0.2),
@@ -96,7 +99,8 @@ Passed as `noise=` to mechanisms that take it: `Gaussian(scale)`,
 values, such as residuals).
 
 ```python
-from causal_finder.simulate import Empirical, Laplace, StudentT, Uniform
+import numpy as np
+from causal_finder.simulate import Empirical, Laplace, Linear, StudentT, Uniform
 
 heavy = Linear({"age": 0.1}, noise=StudentT(df=3, scale=2.0))      # heavy tails
 lingam_friendly = Linear({"age": 0.1}, noise=Uniform(-1, 1))       # non-Gaussian: LiNGAM can orient it
@@ -115,6 +119,9 @@ returns a `SimulatedDataset`:
   different treatment assignment (for designed experiments).
 
 ```python
+import causal_finder as cf
+from causal_finder import simulate as sim
+
 ds = sim.simulate(scm, 5_000, random_state=0, treatment="offer", outcome="spend", covariates=["age", "segment"])
 q = cf.ATE("offer", "spend")
 ds.truth.answer(q)                      # exact effect in this sample (2.0)
@@ -135,6 +142,8 @@ train, test = ds.split(0.3, random_state=0)
 ## Random graphs and models
 
 ```python
+from causal_finder import simulate as sim
+
 dag = sim.random_dag(10, expected_degree=2.0, kind="er", random_state=0)     # also "scale_free", "layered"
 lin = sim.linear_gaussian_scm(dag, coef_range=(0.5, 1.5), noise="gaussian", random_state=0)
 mixed = sim.random_scm(dag, kinds={"binary": 0.3, "continuous": 0.7}, nonlinear=0.3, noise="mixed", random_state=0)
@@ -156,6 +165,8 @@ the way are `Linear`: the sum over directed paths of the products of
 coefficients.
 
 ```python
+from causal_finder import simulate as sim
+
 sim.linear_total_effect(lin, "x0", "x9")
 ```
 
@@ -164,6 +175,10 @@ sim.linear_total_effect(lin, "x0", "x9")
 Mechanisms can read lags with `"name[t-k]"`; `init` gives starting values.
 
 ```python
+import causal_finder as cf
+from causal_finder import simulate as sim
+from causal_finder.simulate import Gaussian, Linear
+
 tw = sim.TemporalSCM(
     {
         "x": Linear({"x[t-1]": 0.6}, intercept=0.5),
@@ -187,7 +202,9 @@ is a unit's neighbours' average of `source`, which is how spillover enters.
 The number of units is fixed by the network.
 
 ```python
-from causal_finder.simulate import NeighbourMean, NetworkSCM
+import causal_finder as cf
+from causal_finder import simulate as sim
+from causal_finder.simulate import Bernoulli, Gaussian, Linear, NeighbourMean, NetworkSCM
 
 adj = sim.networks.watts_strogatz(500, k=4, p=0.1, random_state=0)
 nw = NetworkSCM(
@@ -214,6 +231,9 @@ targeted on engagement and balance, and a Weibull churn time. Outcomes: yes/no
 `churned`) with optional censoring.
 
 ```python
+import causal_finder as cf
+from causal_finder import simulate as sim
+
 ch = sim.worlds.churn(n=4_000, random_state=0)
 ch.data.frame.head()
 ch.truth.answer(cf.ATE("offer", "churned_6m", ("fee_waiver", "none")))   # about -0.04
@@ -231,6 +251,8 @@ Next best offer: four arms (`none`, `credit_card`, `personal_loan`,
 Outcomes `converted` and `margin` (value net of the offer's cost).
 
 ```python
+from causal_finder import simulate as sim
+
 nb = sim.worlds.nba_nbo(n=4_000, random_state=0)
 sim.worlds.NBA_OFFERS
 sim.worlds.nba_expected_outcomes(nb.data.frame.head(), outcome="margin")   # exact E[margin | covariates] per offer
@@ -245,6 +267,8 @@ contacted anyway) and non-delivery. Returns a `CampaignDataset` with `data`,
 `truth` (a `CampaignTruth` with `per_arm` and `interaction`).
 
 ```python
+from causal_finder import simulate as sim
+
 camp = sim.worlds.campaign_2x2(n_base=50_000, volume=8_000, contamination={"model": 0.1}, random_state=0)
 camp.truth.per_arm        # true ITT, CACE, ... per selection arm
 camp.truth.interaction    # true model effect (model minus rule)

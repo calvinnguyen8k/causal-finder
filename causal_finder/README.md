@@ -31,6 +31,8 @@ method assumes and when it fails.
 ## One pattern everywhere
 
 ```python
+import causal_finder as cf
+
 ds = cf.simulate.worlds.churn(n=4_000, random_state=0)       # data with a known answer
 q = cf.ATE("offer", "churned_6m", contrast=("fee_waiver", "none"))
 

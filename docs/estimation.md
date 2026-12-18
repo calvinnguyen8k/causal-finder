@@ -22,6 +22,8 @@ The same fitted estimator answers any contrast between arms and any of the
 three populations, without refitting:
 
 ```python
+import causal_finder as cf
+
 est = cf.estimation.AIPW(random_state=0).fit(ds.data)
 est.estimate(cf.ATE("offer", "churned_6m", ("rate_bump", "none")))
 est.estimate(cf.ATT("offer", "churned_6m", ("fee_waiver", "none")))  # effect on those who got it

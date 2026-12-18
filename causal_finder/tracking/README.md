@@ -45,6 +45,10 @@ MLflow can search and plot:
 - **tags:** the result type, the worst diagnostic and the library version.
 
 ```python
+import causal_finder as cf
+import mlflow
+from causal_finder.estimation import AIPW, DRLearner
+
 with mlflow.start_run(run_name="offer effect"):
     for name, method in {"aipw": AIPW(random_state=0), "dr": DRLearner(random_state=0)}.items():
         cf.tracking.log_result(method.fit(ds.data).estimate(q), key=name)
@@ -57,6 +61,8 @@ record["estimate"]
 ## log_coverage_study and load_coverage_study
 
 ```python
+import causal_finder as cf
+
 study = cf.validate.coverage_study(
     make_data=lambda seed: cf.simulate.worlds.churn(n=1_000, randomized=True, random_state=seed),
     make_method=lambda: cf.estimation.DifferenceInMeans(),
@@ -74,6 +80,8 @@ Logs a JSON-like mapping, or the path of a JSON file such as
 become metrics; pass headline numbers with `metrics=`.
 
 ```python
+import causal_finder as cf
+
 bench_run = cf.tracking.log_benchmark({"shd": 2.0, "runtime_s": 1.3, "grid": {"n": [500, 2000]}},
                                       name="discovery-small", metrics={"f1": 0.9})
 cf.tracking.load_benchmark(bench_run, name="discovery-small")

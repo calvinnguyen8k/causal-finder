@@ -60,6 +60,8 @@ afterwards (causalsim's simulator let treatment drift into the control group;
 here a write raises an error).
 
 ```python
+from causal_finder import agents
+
 bern = agents.Bernoulli(n=n, p=0.5)                        # each unit independently
 complete = agents.CompleteRandomization(n=n, n_treated=n // 2)   # exactly n_treated units
 cluster = agents.ClusterRandomization(n=n, clusters=community, p=0.5)   # whole communities
@@ -92,6 +94,8 @@ The estimators assume a customer's outcome depends on others' treatments only
 through a summary of the neighbours' treatments:
 
 ```python
+from causal_finder import agents
+
 agents.NeighbourCount()                     # each number of treated neighbours is its own level (default)
 agents.FractionTreatedNeighbours(bins=3)    # share treated, in 3 bins on [0, 1]
 agents.AnyTreatedNeighbour()                # at least one treated neighbour, or not
@@ -108,6 +112,9 @@ the target allocation over its probability under the design (Aronow and
 Samii, 2017). No outcome model.
 
 ```python
+import numpy as np
+from causal_finder import agents
+
 data = ds.with_assignment("t", np.asarray(assignment.treatment)).data   # outcomes under the design's draw
 # with real data: cf.CausalData(frame, treatment="t", outcome="y", network=adj)
 
@@ -135,6 +142,8 @@ Least squares of the outcome on own treatment, the share of treated
 neighbours and their interaction (plus centred covariates).
 
 ```python
+from causal_finder import agents
+
 reg = agents.ExposureRegression(two_stage).fit(data)
 reg.estimate(q).table(0.9)
 reg.coefficients()               # intercept, own treatment, share, interaction
@@ -157,6 +166,10 @@ population, even with contagion, by rerunning the dynamics under the target
 allocation with the same noise.
 
 ```python
+import causal_finder as cf
+import numpy as np
+from causal_finder import agents
+
 def update(ctx):     # ctx is a Context: read anything, write only the states
     a = ctx.state["spend"]
     target = ctx.covariates["x"] + ctx.treatment + ctx.neighbour_mean(ctx.treatment)
@@ -184,6 +197,9 @@ neighbours' activity, which breaks the exposure-mapping assumption on
 purpose, to show the failure.
 
 ```python
+import causal_finder as cf
+from causal_finder import agents
+
 cw = agents.contagion_world(ws, direct=1.0, spillover=1.0, contagion=0.5, random_state=1)
 cw.network_effects(cf.NetworkEffects("treated", "activity", saturation=0.5, baseline=0.25), n_draws=10)
 ```
@@ -194,6 +210,8 @@ All generators return undirected 0/1 sparse adjacency matrices with no
 self-loops (also importable from `cf.simulate.networks`).
 
 ```python
+from causal_finder import agents
+
 agents.erdos_renyi(200, mean_degree=4, random_state=0)
 agents.watts_strogatz(200, k=4, p=0.1, random_state=0)    # small world
 agents.barabasi_albert(200, m=2, random_state=0)          # scale free
@@ -207,6 +225,8 @@ Units `i` and `j` are dependent when their closed neighbourhoods touch a
 common randomisation block. The estimators use it for their variances.
 
 ```python
+from causal_finder import agents
+
 D = agents.dependency_matrix(adj, bern.blocks())
 D.sum(axis=1).mean()          # average number of units each unit's estimate depends on
 ```

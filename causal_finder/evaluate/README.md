@@ -29,6 +29,10 @@ Scores any result against a `Truth`: a graph result gets graph metrics; an
 effect gets its error and, with an interval, whether it covered the truth.
 
 ```python
+import causal_finder as cf
+from causal_finder import evaluate
+from causal_finder.estimation import AIPW
+
 ds = cf.simulate.worlds.churn(n=4_000, random_state=0)
 res = AIPW(random_state=0).fit(ds.data).estimate(cf.ATE("offer", "churned_6m", ("fee_waiver", "none")))
 evaluate.score(res, ds.truth)     # estimate, truth, error, abs_error, covered, ci_width
@@ -42,6 +46,8 @@ DAG, so a method is not penalised for edges the data cannot orient.
 The same for plain numbers.
 
 ```python
+from causal_finder import evaluate
+
 evaluate.score_effect(-0.035, truth=-0.042, ci=(-0.05, -0.02))
 ```
 
@@ -50,6 +56,10 @@ evaluate.score_effect(-0.035, truth=-0.042, ci=(-0.05, -0.02))
 Structural Hamming distance plus adjacency and arrowhead precision, recall and F1.
 
 ```python
+import causal_finder as cf
+from causal_finder import evaluate
+from causal_finder.discovery import PC
+
 dag = cf.simulate.random_dag(6, random_state=0)
 sim = cf.simulate.simulate(cf.simulate.linear_gaussian_scm(dag, random_state=0), 2_000, random_state=0)
 learned = PC(alpha=0.01).fit(sim.data).estimate().estimate
@@ -65,6 +75,8 @@ Number of node pairs whose edges differ (a missing, extra or wrongly oriented
 edge each count 1).
 
 ```python
+from causal_finder import evaluate
+
 evaluate.shd(learned, dag.to_cpdag())
 ```
 
@@ -75,6 +87,10 @@ and its random-targeting value, and the uplift in the top `k` share with a
 standard error.
 
 ```python
+import causal_finder as cf
+from causal_finder import evaluate
+from causal_finder.estimation import DRLearner
+
 nba = cf.simulate.worlds.nba_nbo(n=8_000, random_state=5)
 train, test = nba.split(0.5, random_state=0)
 uq = cf.Uplift("offer", "converted", arms=("credit_card", "personal_loan", "savings_plus"), control="none")
@@ -96,6 +112,8 @@ The pieces of the report, on arrays: `scores` (predicted uplift),
 `treated` (0/1) and `outcome`.
 
 ```python
+from causal_finder import evaluate
+
 cc = test.data.frame["offer"].isin(["credit_card", "none"]).to_numpy()
 frame = test.data.frame[cc]
 scores = up.predict(test.data)["credit_card"].to_numpy()[cc]
@@ -114,6 +132,8 @@ The curves themselves (cumulative counts, lift, gain and Qini), units taken in
 order of decreasing score. Equal to CausalML's `get_qini` and `get_cumgain`.
 
 ```python
+from causal_finder import evaluate
+
 curves = evaluate.uplift_curves(scores, treated, outcome)
 curves.tail()
 ```
@@ -127,6 +147,8 @@ For simulations, where every unit's true effect is known.
   for targeting.
 
 ```python
+from causal_finder import evaluate
+
 true_uplift = test.truth.answer(uq)          # true CATE per customer and offer
 pred = up.predict(test.data)
 evaluate.pehe(pred["credit_card"], true_uplift["credit_card"])
@@ -139,6 +161,8 @@ The true mean outcome if every unit got its recommended arm (simulation only:
 needs potential outcomes).
 
 ```python
+from causal_finder import evaluate
+
 po = test.truth.potential_outcomes("offer", "converted", arms=nba.data.frame["offer"].cat.categories)
 best = pred.idxmax(axis=1).where(pred.max(axis=1) > 0, "none")
 evaluate.policy_value(best, po)                   # targeted

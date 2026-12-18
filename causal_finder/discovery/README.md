@@ -50,6 +50,9 @@ PC-stable: removes edges between variables that a conditional independence
 test finds independent, then orients colliders and applies Meek's rules.
 
 ```python
+import causal_finder as cf
+from causal_finder.discovery import PC
+
 res = PC(alpha=0.01).fit(gauss.data).estimate()
 res.estimate                       # a PDAG: undirected edges are the ones the data cannot orient
 res.represents                     # "cpdag"
@@ -74,6 +77,8 @@ cf.evaluate.score(res, gauss.truth)  # SHD, adjacency and arrowhead precision/re
 Greedy equivalence search: adds, then removes, edges while a score improves.
 
 ```python
+from causal_finder.discovery import GES
+
 res = GES().fit(gauss.data).estimate()
 res.estimate
 ```
@@ -92,6 +97,8 @@ res.estimate
 GES first, then every edge that PC's tests separate is removed.
 
 ```python
+from causal_finder.discovery import Hybrid
+
 res = Hybrid(alpha=0.01).fit(gauss.data).estimate()
 ```
 
@@ -106,6 +113,8 @@ Finds a full causal order, then prunes, when the relations are linear and the
 noise is non-Gaussian. Can orient every edge, which no CPDAG method can.
 
 ```python
+from causal_finder.discovery import DirectLiNGAM
+
 res = DirectLiNGAM().fit(uniform.data).estimate()
 res.estimate                         # a DAG with every edge oriented
 res.diagnostics["noise_gaussianity"] # warns if residuals look Gaussian
@@ -124,6 +133,8 @@ res.diagnostics["noise_gaussianity"] # warns if residuals look Gaussian
 The original LiNGAM, by independent component analysis.
 
 ```python
+from causal_finder.discovery import ICALiNGAM
+
 res = ICALiNGAM(random_state=0).fit(uniform.data).estimate()
 ```
 
@@ -137,6 +148,8 @@ res = ICALiNGAM(random_state=0).fit(uniform.data).estimate()
 Linear NOTEARS: least squares with a smooth acyclicity constraint.
 
 ```python
+from causal_finder.discovery import NOTEARS
+
 res = NOTEARS(standardize=True, w_threshold=0.3).fit(gauss.data).estimate()
 res.diagnostics["convergence"]
 ```
@@ -155,6 +168,8 @@ VAR model plus LiNGAM on its residuals: lagged and within-step effects for
 series or panels. The data needs `unit=` and `time=` roles.
 
 ```python
+import causal_finder as cf
+from causal_finder.discovery import VARLiNGAM
 from causal_finder.simulate.mechanisms import Laplace, Linear
 
 world = cf.simulate.TemporalSCM(
@@ -184,6 +199,8 @@ F-tests of whether a variable's past improves the prediction of another,
 given the other variables' past.
 
 ```python
+from causal_finder.discovery import Granger
+
 res = Granger(lags=1, alpha=0.01).fit(series).estimate()
 res.estimate          # lagged edges only
 ```
@@ -202,6 +219,8 @@ Refits any discoverer on resamples and keeps edges found often enough. A single
 run has no uncertainty; this gives edge frequencies.
 
 ```python
+from causal_finder.discovery import BootstrapEnsemble, PC
+
 stable = BootstrapEnsemble(PC(alpha=0.01), n_bootstrap=20, random_state=0).fit(gauss.data).estimate()
 stable.edge_confidence   # {(u, edge type, v): share of resamples}
 stable.estimate          # edges found in at least `threshold` (default 0.5) of resamples
@@ -220,6 +239,8 @@ and DirectLiNGAM. NOTEARS accepts `tiers` and `forbidden`; ICALiNGAM accepts
 `forbidden`. Contradictory knowledge raises an error.
 
 ```python
+from causal_finder.discovery import PC
+
 # x5 is an outcome: nothing points out of it
 tiers = {v: (1 if v == "x5" else 0) for v in gauss.data.frame.columns}
 res = PC(alpha=0.01, tiers=tiers).fit(gauss.data).estimate()
@@ -245,6 +266,9 @@ To use your own test or score, subclass `CITest` (implement `_pvalue`) or
 `Score` (implement `local`) and pass the class.
 
 ```python
+import causal_finder as cf
+from causal_finder.discovery import GES, PC
+
 mixed = cf.simulate.simulate(
     cf.simulate.random_scm(dag, kinds={"binary": 0.3, "continuous": 0.7}, random_state=0), 3_000, random_state=0
 )

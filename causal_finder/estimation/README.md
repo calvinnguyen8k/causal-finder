@@ -63,6 +63,9 @@ contrast and population without refitting.
 Mean outcome in one arm minus another, with Neyman's standard error.
 
 ```python
+import causal_finder as cf
+from causal_finder.estimation import DifferenceInMeans
+
 rct = cf.simulate.worlds.churn(n=4_000, randomized=True, random_state=1)
 res = DifferenceInMeans().fit(rct.data).estimate(q)
 res.estimate, res.ci()
@@ -78,6 +81,8 @@ G-computation with a least-squares model per arm (Lin, 2013). Under
 randomisation it is usually narrower than `DifferenceInMeans`.
 
 ```python
+from causal_finder.estimation import RegressionAdjustment
+
 res = RegressionAdjustment().fit(rct.data).estimate(q)
 ```
 
@@ -90,6 +95,8 @@ res = RegressionAdjustment().fit(rct.data).estimate(q)
 Inverse propensity weighting.
 
 ```python
+from causal_finder.estimation import IPW
+
 res = IPW(random_state=0).fit(ds.data).estimate(q)
 res.diagnostics["weighted_balance"]   # do the weights balance the covariates?
 ```
@@ -108,6 +115,9 @@ propensity model, both cross-fitted. **The default choice for observational
 data.**
 
 ```python
+import causal_finder as cf
+from causal_finder.estimation import AIPW
+
 est = AIPW(random_state=0).fit(ds.data, graph=ds.graph)
 res = est.estimate(q)
 print(res.summary())
@@ -133,6 +143,11 @@ Double machine learning with cross-fitting.
   binary, multi-arm or **continuous** treatments.
 
 ```python
+import causal_finder as cf
+import numpy as np
+import pandas as pd
+from causal_finder.estimation import DML
+
 res = DML(model="irm", random_state=0).fit(ds.data).estimate(q)
 
 # a continuous treatment (a price) with a constant effect of 1.5
@@ -183,6 +198,8 @@ set). Two queries:
 **not** fitted on (`cf.evaluate.uplift_report` refuses training rows).
 
 ```python
+import causal_finder as cf
+
 nba = cf.simulate.worlds.nba_nbo(n=8_000, random_state=5)
 train, test = nba.split(0.5, random_state=0)
 uq = cf.Uplift("offer", "converted", arms=("credit_card", "personal_loan", "savings_plus"), control="none")
@@ -195,6 +212,9 @@ Regresses doubly robust pseudo-outcomes on the effect modifiers (Kennedy,
 final stage).
 
 ```python
+import causal_finder as cf
+from causal_finder.estimation import DRLearner
+
 dr = DRLearner(random_state=0).fit(train.data)
 res = dr.estimate(uq)
 scores = res.predict(test.data)                  # predicted uplift per offer, for new customers
@@ -215,6 +235,8 @@ Imputes each unit's effect from cross-fitted outcome models, regresses it on
 the modifiers in each arm, and combines by the propensity (Künzel et al., 2019).
 
 ```python
+from causal_finder.estimation import XLearner
+
 res = XLearner(random_state=0).fit(train.data).estimate(uq)
 ```
 
@@ -226,6 +248,8 @@ res = XLearner(random_state=0).fit(train.data).estimate(uq)
 Residual-on-residual loss (Nie and Wager, 2021).
 
 ```python
+from causal_finder.estimation import RLearner
+
 res = RLearner(random_state=0).fit(train.data).estimate(uq)
 ```
 
@@ -237,6 +261,8 @@ res = RLearner(random_state=0).fit(train.data).estimate(uq)
 One outcome model per arm; the effect is their difference.
 
 ```python
+from causal_finder.estimation import TLearner
+
 res = TLearner(random_state=0).fit(train.data).estimate(uq)
 ```
 
@@ -248,6 +274,8 @@ res = TLearner(random_state=0).fit(train.data).estimate(uq)
 One outcome model with the arm as a feature.
 
 ```python
+from causal_finder.estimation import SLearner
+
 res = SLearner(random_state=0).fit(train.data).estimate(uq)
 ```
 
@@ -266,6 +294,8 @@ pseudo-outcomes on the model's scores (best linear predictor) and reports
 group effects by score quantile (GATES).
 
 ```python
+from causal_finder.estimation import cate_calibration
+
 report = cate_calibration(dr.estimate(uq), test.data, arm="credit_card", random_state=0)
 print(report.summary())
 report.blp      # slope about 1: score differences match effect differences; 0: no real signal
@@ -289,6 +319,8 @@ event="churned")`), or passed as `outcome=`. Queries are
 survival time: months gained before the horizon).
 
 ```python
+import causal_finder as cf
+
 cens = cf.simulate.worlds.churn(n=4_000, dropout=0.04, dropout_by=1.0, random_state=0)
 sq = cf.SurvivalEffect("offer", "churn", contrast=("fee_waiver", "none"), horizon=6.0, measure="risk")
 ```
@@ -299,6 +331,9 @@ Doubly robust survival effect with inverse probability of censoring weights.
 **Recommended.**
 
 ```python
+import causal_finder as cf
+from causal_finder.estimation import SurvivalAIPW
+
 est = SurvivalAIPW(horizon=6.0, random_state=0).fit(cens.data)
 est.estimate(sq)                                                   # change in P(churn by month 6)
 est.estimate(cf.SurvivalEffect("offer", "churn", ("fee_waiver", "none"), horizon=6.0, measure="rmst"))
@@ -316,6 +351,8 @@ est.estimate(cf.SurvivalEffect("offer", "churn", ("fee_waiver", "none"), horizon
 Propensity and censoring weights only.
 
 ```python
+from causal_finder.estimation import SurvivalIPW
+
 SurvivalIPW(horizon=6.0, random_state=0).fit(cens.data).estimate(sq)
 ```
 
@@ -327,6 +364,8 @@ SurvivalIPW(horizon=6.0, random_state=0).fit(cens.data).estimate(sq)
 Difference between the arms' Kaplan-Meier curves.
 
 ```python
+from causal_finder.estimation import KaplanMeierEffect
+
 KaplanMeierEffect(horizon=6.0).fit(cens.data).estimate(sq)
 ```
 
@@ -354,6 +393,10 @@ When a hidden confounder affects both treatment and outcome but an instrument
 moves the treatment and affects the outcome only through it.
 
 ```python
+import causal_finder as cf
+import numpy as np
+import pandas as pd
+
 rng = np.random.default_rng(0)
 n = 5_000
 z, u, x = rng.normal(size=n), rng.normal(size=n), rng.normal(size=n)   # u is hidden
@@ -369,6 +412,8 @@ instruments, robust or clustered errors, and Anderson-Rubin intervals when the
 instrument is weak.
 
 ```python
+from causal_finder.estimation import TwoStageLS
+
 est = TwoStageLS("z").fit(iv)
 res = est.estimate()
 res.estimate, res.ci()                 # about 2; least squares of y on d would be biased upward
@@ -393,6 +438,10 @@ The ratio estimator for one binary instrument: effect of the instrument on the
 outcome over its effect on the treatment.
 
 ```python
+import causal_finder as cf
+import pandas as pd
+from causal_finder.estimation import Wald
+
 zb = (z > 0).astype(int)
 db = ((0.8 * zb + u + rng.normal(size=n)) > 0.5).astype(int)
 yb = 2.0 * db + u + rng.normal(size=n)
@@ -409,6 +458,7 @@ arrays; `TwoStageLS.anderson_rubin` calls it for you. An `ARSet` has a `shape`
 `.contains(value)` and `.as_interval()`.
 
 ```python
+import numpy as np
 from causal_finder.estimation import anderson_rubin
 
 ar = anderson_rubin(y, d, z, np.column_stack([np.ones(n), x]))
@@ -431,6 +481,7 @@ For writing your own estimators:
 - `plr_score(y_res, d_res)`: the partialling-out estimate from residuals.
 
 ```python
+import numpy as np
 from causal_finder.estimation import aipw_score, make_model
 
 make_model("boosting", "binary", random_state=0)        # HistGradientBoostingClassifier, tuned for low signal

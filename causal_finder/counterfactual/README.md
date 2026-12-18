@@ -36,6 +36,9 @@ noise, given what was observed?), **action** (set the `do` values) and
 **prediction** (recompute the descendants with each unit's own noise).
 
 ```python
+import causal_finder as cf
+from causal_finder.counterfactual import FittedSCM
+
 # the true graph over the observed variables used here
 sub = ds.truth.admg.subgraph(["tenure", "segment", "log_balance", "engagement", "offer", "churned_6m"])
 G = cf.DAG(sub.nodes, sub.edges)
@@ -81,6 +84,9 @@ Probabilities of causation for a binary treatment and outcome:
 None is identified even by an experiment, so the default is bounds.
 
 ```python
+import causal_finder as cf
+from causal_finder.counterfactual import PNSBounds
+
 two = ds.data.subset(f["offer"].isin(["none", "fee_waiver"]).to_numpy())
 pq = cf.ProbabilityOfCausation("offer", "churned_6m", ("fee_waiver", "none"), measure="pns", outcome_value=0)
 
@@ -107,6 +113,8 @@ nobody saw, with a finite-sample guarantee on average over units (weighted
 split conformal; Lei and Candès, 2021).
 
 ```python
+import causal_finder as cf
+from causal_finder.counterfactual import ConformalITE
 from causal_finder.simulate.mechanisms import Custom, Gaussian, Linear, Threshold
 
 def outcome(pa, u):   # effect 1 + z; noise grows with |z|
@@ -137,6 +145,7 @@ The weighted conformal quantile for each test point (Tibshirani et al.,
 2019): the building block for covariate-shifted conformal intervals.
 
 ```python
+import numpy as np
 from causal_finder.counterfactual import weighted_conformal_quantile
 
 rng = np.random.default_rng(0)

@@ -81,6 +81,8 @@ allows undirected edges `"--"`; `ADMG` allows bidirected edges `"<->"` for
 hidden common causes; `Graph` is the general base.
 
 ```python
+import causal_finder as cf
+
 G = cf.DAG(["age", "segment", "offer", "spend"],
            [("age", "offer"), ("segment", "offer"), ("age", "spend"), ("offer", "spend")])
 G.parents("spend"), G.children("age"), G.ancestors("spend"), G.descendants("offer")
@@ -105,6 +107,8 @@ converts (needs networkx).
 edges must be acyclic.
 
 ```python
+import causal_finder as cf
+
 TG = cf.TimeGraph(["x", "y"], [("x", "x", 1), ("x", "y", 0), ("y", "y", 1)])
 TG.parents("y"), TG.max_lag
 TG.unroll(3)                 # the DAG over x_t, y_t for 3 steps
@@ -116,6 +120,8 @@ TG.summary_graph()
 Is the effect of a treatment on an outcome identified by the graph, and how?
 
 ```python
+import causal_finder as cf
+
 ident = cf.identify(G, "offer", "spend")
 ident.strategy                 # "backdoor"
 ident.adjustment               # the optimal adjustment set: {"age"}
@@ -154,6 +160,8 @@ be explicit.
 | `Structure()` | the causal graph | `discovery` |
 
 ```python
+import causal_finder as cf
+
 q = cf.ATE("offer", "spend", contrast=(1, 0))
 cf.ATT("offer", "spend"), cf.Uplift("offer", "spend", arms=(1,), control=0)
 plan = cf.Scenario("push").at(3, outreach=cf.Ramp(0.4, over=3)).at(12, outreach=None)
@@ -168,6 +176,8 @@ plan.variables()
 Every method returns a `Result` (or a subclass) with the same parts:
 
 ```python
+import causal_finder as cf
+
 res = cf.estimation.AIPW(random_state=0).fit(data, graph=G).estimate(q)
 res.estimate                   # the answer
 res.ci(0.95)                   # interval (from res.uncertainty)
@@ -191,6 +201,8 @@ res.to_json()                  # everything, for logging
   the rows a result was fitted on; use it in your own metrics.
 
 ```python
+import causal_finder as cf
+
 cf.check_no_leakage(res.provenance, test.frame.index, allow_in_sample=True)   # True: test rows were fitted on
 ```
 
@@ -203,6 +215,8 @@ constructor arguments are settings, `fit(data, graph=None)` learns,
 `get_params` / `set_params` / `clone` work.
 
 ```python
+import causal_finder as cf
+
 cf.estimation.DifferenceInMeans().fit_estimate(data, q).estimate
 ```
 
@@ -217,6 +231,8 @@ benchmarks use it, so changing the backend spreads them out without changing
 results for the same seeds.
 
 ```python
+import causal_finder as cf
+
 cf.parallel_map(lambda x: x**2, [1, 2, 3])          # sequential by default
 with cf.parallel_backend("joblib", n_jobs=2):        # processes on this machine
     cf.parallel_map(abs, [-1, -2, -3])

@@ -54,6 +54,9 @@ contaminated"), `selected_by_both` (customers both methods picked),
 ## CampaignEstimator
 
 ```python
+import causal_finder as cf
+from causal_finder.experiments import CampaignEstimator
+
 # a simulated test: 20% holdouts; 5% of rule holdouts and 15% of model holdouts
 # were contacted anyway, mostly customers likely to convert
 ds = cf.simulate.worlds.campaign_2x2(
