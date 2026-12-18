@@ -25,6 +25,7 @@ It answers:
 | [`CampaignEstimator`](#campaignestimator) | estimates the effects and runs the design checks |
 | [`CampaignResult`](#campaignresult) | the table of effects, with diagnostics |
 | [`CampaignPlan`, `power`](#campaignplan-and-power-before-the-test) | power, minimum detectable effect (MDE) and sample size before the test runs |
+| [`cuped`, `adjust="cupac"`](#variance-reduction-cuped-and-cupac) | narrower intervals from pre-period data |
 
 The longer guide is [docs/experiments.md](../../docs/experiments.md).
 
@@ -80,7 +81,8 @@ res = CampaignEstimator(design, adjust="lin").fit(data).estimate()
 
 - **Options:** `estimands` (`("itt",)` or `("itt", "cace")`), `adjust`
   (`"lin"`: regression adjustment on pre-period covariates, usually narrower
-  intervals), `naive` (also report per-protocol and as-treated comparisons,
+  intervals; `"cupac"`: on a cross-fitted prediction from them, see below),
+  `missing="indicator"` (pre-period gaps), `naive` (also report per-protocol and as-treated comparisons,
   labelled as biased), `cov_type`, `cluster`, thresholds for the checks,
   `level`.
 - **Covariates** must be measured **before assignment**. They are used for
@@ -210,3 +212,63 @@ ds = cf.simulate.worlds.campaign_2x2(n_base=50_000, volume=8_000, holdout_share=
 res = CampaignEstimator(ds.design).fit(ds.data).estimate()
 print(res.mde(power=0.8))   # the effect each row could have detected; no "observed power"
 ```
+
+## Variance reduction: CUPED and CUPAC
+
+Adjusting for pre-period data (the same metric before the test, balances,
+transactions) narrows the intervals without moving the estimate, because
+assignment was random. `adjust="lin"` is CUPED with one slope per group;
+`adjust="cupac"` adjusts for a cross-fitted machine-learning prediction of
+the outcome from the covariates instead (for non-linear signal or many
+covariates). Each arm's `variance_reduction[arm]` check says what the
+adjustment bought, and that number is the `r2` for the next `CampaignPlan`.
+
+```python
+import causal_finder as cf
+from causal_finder.experiments import CampaignEstimator
+
+# spend, with last quarter's spend (correlation 0.8 with spend without contact)
+ds = cf.simulate.worlds.campaign_2x2(
+    n_base=60_000, volume=6_000, holdout_share=0.5, outcome="continuous", pre_period=0.8, random_state=0
+)
+data = cf.CausalData(ds.data.frame, treatment="contacted", outcome="spend", covariates=["pre_period"])
+for adjust in (None, "lin", "cupac"):
+    res = CampaignEstimator(ds.design, estimands=("itt",), adjust=adjust, random_state=0).fit(data).estimate()
+    print(adjust, res.row("campaign effect (rule), ITT")[["estimate", "se"]].round(3).to_dict())
+print(res.diagnostics["variance_reduction[rule]"].message)
+```
+
+The textbook transform, for adjusted metric columns or to match other A/B
+tools:
+
+```python
+import causal_finder as cf
+from causal_finder.experiments import cuped
+
+ds = cf.simulate.worlds.campaign_2x2(
+    n_base=60_000, volume=6_000, holdout_share=0.5, outcome="continuous", pre_period=0.8, random_state=0
+)
+f = ds.data.frame
+rule = f[f["selection_arm"] == "rule"]
+c = cuped(rule, outcome="spend", covariates=["pre_period"], groups="group")
+print(c.theta, c.variance_reduction, c.effect)   # effect: campaign minus holdout, adjusted
+rule = rule.assign(spend_cuped=c.adjusted)
+```
+
+- **Options:** `adjust_learner` (any scikit-learn regressor; default
+  `HistGradientBoostingRegressor`), `n_folds` (5), `random_state`,
+  `missing="indicator"` (fill a missing pre-period with the mean and add a
+  missing flag). `cuped(groups=...)` takes the slope within groups.
+- **Assumes:** the covariates were measured **before assignment**. For
+  `cupac`, the learner never sees assignment or contact, and each
+  customer's prediction comes from a model fitted without them.
+- **Fails when:**
+  - a covariate was affected by the campaign (a balance measured after the
+    first contact): the estimate is biased. `holdout_balance[arm]` warns.
+  - many covariates for few customers: the adjustment can widen the
+    interval (`variance_reduction[arm]` warns); use fewer, or `cupac`.
+  - the outcome is a rare conversion: pre-period data usually explain
+    little of it, so expect small gains. Balances and transaction counts
+    gain the most.
+  - winsorising heavy-tailed balances is your choice and changes the
+    estimand to the winsorised outcome; nothing here does it silently.

@@ -194,6 +194,40 @@ estimator on simulated tests.
 Not offered: "observed power" after a test, which is a function of the
 p-value. `CampaignResult.mde()` gives the achieved sensitivity instead.
 
+## Variance reduction: CUPED and CUPAC
+
+Pre-period data shrink the variance of the ITT without moving it, because
+assignment was random ([design.md](design.md), Section 10.10). Three ways in
+`cf.experiments`:
+
+| | What it adjusts for | When |
+|---|---|---|
+| `CampaignEstimator(adjust="lin")` | the covariates, one slope per group (Lin, 2013); with the pre-period outcome this is CUPED, and never less efficient asymptotically | a few covariates with linear signal |
+| `CampaignEstimator(adjust="cupac")` | one covariate: a cross-fitted prediction of the outcome from the covariates (CUPAC; MLRATE) | non-linear signal, many covariates |
+| `cuped(data, outcome, covariates, groups=...)` | the textbook transform: an adjusted outcome column and `theta` | dashboards, matching another A/B tool |
+
+```python
+import causal_finder as cf
+from causal_finder.experiments import CampaignEstimator
+
+ds = cf.simulate.worlds.campaign_2x2(
+    n_base=60_000, volume=6_000, holdout_share=0.5, outcome="continuous", pre_period=0.8, random_state=0
+)
+data = cf.CausalData(ds.data.frame, treatment="contacted", outcome="spend", covariates=["pre_period"])
+res = CampaignEstimator(ds.design, adjust="lin").fit(data).estimate()
+print(res.diagnostics["variance_reduction[model]"].message)
+```
+
+`variance_reduction[arm]` compares the adjusted and unadjusted standard
+errors; its `variance_reduction` value is the `r2` to plan the next test
+with. With `missing="indicator"`, customers without a pre-period stay in,
+with a missing flag.
+
+The covariates must be measured before assignment: a balance measured after
+the first contact absorbs part of the effect and biases it, and
+`holdout_balance[arm]` warns. With many covariates and few customers the
+adjustment can widen the interval; the check warns then too.
+
 ## Validation
 
 Known truth (tests/test_campaign.py, tests/test_iv.py):
@@ -223,6 +257,21 @@ Power (tests/test_power.py):
 | round trips | power at the MDE and at the required size equals the target (1e-6) |
 | `from_history` | cross-fitted `r2` within 0.03 of the true 0.36; about 0 with 50 useless covariates; predicts the next test's standard errors within 10% |
 
+Variance reduction (tests/test_cuped.py):
+
+| Check | Result |
+|---|---|
+| `campaign_2x2(pre_period=0.8)`, 200 tests, continuous outcome | bias within Monte Carlo error for unadjusted, `lin` and `cupac`; 95% intervals cover 95.5%, 95.0% and 96.5%; standard error 0.52 unadjusted, 0.32 with `lin` or `cupac` |
+| the same, binary outcome (conversion) | bias within Monte Carlo error; coverage 97.5%, 95.0% and 92.0% (200 tests, Monte Carlo error about 1.5 points); standard error 0.0126 unadjusted, 0.0084 `lin`, 0.0060 `cupac` |
+| one large test | `lin` and `cupac` standard errors within 0.05 of `sqrt(1 - 0.8^2)` = 0.6 times the unadjusted |
+| outcome depends on `abs(x)` | `lin` gains nothing, `cupac` cuts the standard error by more than 75% |
+| 20% missing pre-period, `missing="indicator"` | unbiased; interval between the full-data and unadjusted ones |
+| balance measured after contact | estimate biased by more than 4 standard errors; `holdout_balance` warns |
+| 60 noise covariates, 400 customers | `variance_reduction` warns |
+| `cupac` predictions | identical when assignment is shuffled (the learner never sees it) |
+
+`cuped()` equals ANCOVA by least squares (and statsmodels' OLS) to 1e-9.
+
 Power references: one arm with a continuous outcome equals statsmodels'
 `NormalIndPower` (power and sample size) to 1e-12; with a rate, statsmodels'
 `normal_power_het` with the unpooled SD to 1e-12 (`power_proportions_2indep`
@@ -239,3 +288,5 @@ equals DoWhy's instrumental-variable estimate.
 - A bootstrap option for the relative lift.
 - More than one campaign arm (several offers): the design names one
   campaign value; several selection arms already work.
+- Sequential (always-valid) tests for looking at results before the end.
+- Ratio metrics (per-transaction values) with the delta method.

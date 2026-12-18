@@ -29,9 +29,11 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from scipy import stats
+from sklearn.ensemble import HistGradientBoostingRegressor
 
 from ..core.base import Estimator
 from ..core.campaign import FactorialCampaign
+from ..core.crossfit import predict_out_of_fold
 from ..core.data import CausalData
 from ..core.design import design_matrix
 from ..core.graph import Graph
@@ -40,6 +42,7 @@ from ..core.result import Assumption, Check, Diagnostics, Result
 from ..estimation.iv import anderson_rubin, first_stage, ols, tsls
 from ..validate.balance import balance_check, standardized_mean_differences
 from ._power_math import check_alternative, z_for_power
+from .cuped import fill_missing
 
 
 @dataclass(frozen=True)
@@ -92,10 +95,26 @@ class CampaignEstimator(Estimator):
         Which columns hold selection, assignment and contact.
     estimands : ("itt",) or ("itt", "cace")
         CACE needs the design's ``contacted`` column.
-    adjust : None or "lin"
+    adjust : None, "lin" or "cupac"
         ``"lin"``: regression adjustment on the data's (pre-period) covariates
         with treatment-by-covariate interactions (Lin, 2013) for the ITT, and
-        the covariates as controls in the two-stage least squares.
+        the covariates as controls in the two-stage least squares. With the
+        pre-period value of the outcome as covariate this is CUPED with one
+        slope per group. ``"cupac"``: the same adjustment on one covariate, a
+        cross-fitted prediction of the outcome from the covariates by
+        ``adjust_learner`` (CUPAC, docs/design.md 10.10); for non-linear
+        signal and many covariates. The learner never sees assignment or
+        contact, and each customer's prediction comes from a model fitted
+        without them.
+    adjust_learner : scikit-learn regressor, optional
+        For ``"cupac"``. Default ``HistGradientBoostingRegressor``.
+    n_folds : int
+        Cross-fitting folds for ``"cupac"``.
+    missing : None or "indicator"
+        ``"indicator"``: fill missing covariate values with the mean and add
+        a missing flag (new customers have no pre-period). ``None`` raises.
+    random_state : optional
+        Seeds the ``"cupac"`` folds and learner.
     naive : bool
         Also report per-protocol and as-treated comparisons, labelled as
         biased sensitivity analyses.
@@ -126,6 +145,10 @@ class CampaignEstimator(Estimator):
         weak_f: float = 10.0,
         srm_alpha: float = 0.001,
         level: float = 0.95,
+        adjust_learner: Any = None,
+        n_folds: int = 5,
+        missing: str | None = None,
+        random_state: Any = None,
     ) -> None:
         self.design = design
         self.estimands = estimands
@@ -138,19 +161,28 @@ class CampaignEstimator(Estimator):
         self.weak_f = weak_f
         self.srm_alpha = srm_alpha
         self.level = level
+        self.adjust_learner = adjust_learner
+        self.n_folds = n_folds
+        self.missing = missing
+        self.random_state = random_state
 
     # ------------------------------------------------------------------ fit
     def _fit(self, data: CausalData, graph: Graph | None) -> None:
         est = tuple(self.estimands)
         if not set(est) <= {"itt", "cace"} or "itt" not in est:
             raise ValueError("estimands are ('itt',) or ('itt', 'cace')")
-        if self.adjust not in (None, "lin"):
-            raise ValueError("adjust is None or 'lin'")
+        if self.adjust not in (None, "lin", "cupac"):
+            raise ValueError("adjust is None, 'lin' or 'cupac'")
+        if self.missing not in (None, "indicator"):
+            raise ValueError("missing is None or 'indicator'")
         dz = self.design
         if "cace" in est and dz.contacted is None:
             raise ValueError("the CACE needs the design's contacted column")
         if data.outcome is None:
             raise ValueError("the data needs an outcome= role")
+        covs = [c for c in data.covariates if c not in dz.columns()]
+        if self.missing == "indicator":
+            data, covs = fill_missing(data, covs)
         frame = data.frame
         dz.validate(frame, [data.outcome])
         self.y_ = frame[data.outcome].to_numpy(dtype=float)
@@ -160,9 +192,17 @@ class CampaignEstimator(Estimator):
             raise ValueError(f"{dz.contacted!r} must be 0/1")
         self.s_ = frame[dz.selection].to_numpy()
         self.arms_ = dz.arms(frame)
-        covs = [c for c in data.covariates if c not in dz.columns()]
         X, self.cov_names_ = design_matrix(data, covs)
-        self.X_ = X
+        self.X_ = X  # the covariates as given: balance checks
+        self.Xadj_ = X if self.adjust == "lin" else np.zeros((len(X), 0))  # what the adjustment uses
+        if self.adjust == "cupac" and X.shape[1]:
+            learner = self.adjust_learner
+            if learner is None:
+                learner = HistGradientBoostingRegressor(max_iter=200, random_state=self.random_state)
+            folds = list(data.folds(self.n_folds, random_state=self.random_state))
+            pred, _ = predict_out_of_fold(learner, X, self.y_, folds, proba=False)
+            self.Xadj_ = pred[:, None]
+            self.cupac_prediction_ = pred
         self.covariates_ = covs
         self.groups_ = frame[self.cluster].to_numpy() if self.cluster is not None else None
         self.outcome_ = data.outcome
@@ -174,29 +214,29 @@ class CampaignEstimator(Estimator):
         return CampaignEffects(self.outcome_)
 
     # ------------------------------------------------------------------ pieces
-    def _arm_blocks(self) -> tuple[list[np.ndarray], list[np.ndarray]]:
-        """Per arm: indicator, and covariates centred within the arm (zero outside it)."""
+    def _arm_blocks(self, adjusted: bool = True) -> tuple[list[np.ndarray], list[np.ndarray]]:
+        """Per arm: indicator, and adjustment covariates centred within the arm (zero outside it)."""
         ind, cov = [], []
-        lin = self.adjust == "lin" and self.X_.shape[1] > 0
+        lin = adjusted and self.Xadj_.shape[1] > 0
         for arm in self.arms_:
             r = (self.s_ == arm).astype(float)
             ind.append(r)
             if lin:
                 rows = r == 1
-                Xc = np.zeros_like(self.X_)
-                Xc[rows] = self.X_[rows] - self.X_[rows].mean(axis=0)
+                Xc = np.zeros_like(self.Xadj_)
+                Xc[rows] = self.Xadj_[rows] - self.Xadj_[rows].mean(axis=0)
                 cov.append(Xc)
             else:
                 cov.append(np.zeros((len(r), 0)))
         return ind, cov
 
-    def _stacked_itt(self) -> dict:
+    def _stacked_itt(self, adjusted: bool = True) -> dict:
         """One regression for all arms: per arm a constant, the assignment and (Lin) centred covariates
         and their interactions with assignment. Equivalent to the saturated ``Y ~ S * Z`` (plus covariates
         within each arm), so the arms' effects and their contrasts share one robust covariance, also when
         clusters span arms."""
         z = self.z_.astype(float)
-        ind, cov = self._arm_blocks()
+        ind, cov = self._arm_blocks(adjusted)
         cols, base_idx, z_idx = [], [], []
         for r, Xc in zip(ind, cov, strict=True):
             base_idx.append(len(cols))
@@ -225,8 +265,8 @@ class CampaignEstimator(Estimator):
         y, z, d = self.y_[rows], self.z_[rows].astype(float), self.d_[rows]
         g = self.groups_[rows] if self.groups_ is not None else None
         W = np.ones((len(y), 1))
-        if self.adjust == "lin" and self.X_.shape[1]:
-            W = np.column_stack([W, self.X_[rows] - self.X_[rows].mean(axis=0)])
+        if self.Xadj_.shape[1]:
+            W = np.column_stack([W, self.Xadj_[rows] - self.Xadj_[rows].mean(axis=0)])
         ct = "HC1" if self.cov_type == "HC2" else self.cov_type
         fs = first_stage(d, z, W, ct, g)
         out = {"first_stage_F": fs["F"], "itt_contact": float(fs["coef"][0]), "ar": None}
@@ -267,6 +307,7 @@ class CampaignEstimator(Estimator):
             if n_c in (0, int(rows.sum())):
                 raise ValueError(f"arm {arm!r} has no {'holdout' if n_c else 'campaign'} customers")
         itt_fit = self._stacked_itt()
+        raw_fit = self._stacked_itt(adjusted=False) if self.Xadj_.shape[1] else None
         cace_fit = self._stacked_cace() if cace_on else None
         bI, VI = itt_fit["beta"], itt_fit["cov"]
         for k, arm in enumerate(self.arms_):
@@ -285,6 +326,8 @@ class CampaignEstimator(Estimator):
                 itt_index=i1,
                 arm_index=k,
             )
+            if raw_fit is not None:
+                checks.append(self._variance_reduction_check(arm, info["se"], raw_fit, k))
             add(
                 f"campaign effect ({arm}), ITT",
                 info["itt"],
@@ -560,6 +603,27 @@ class CampaignEstimator(Estimator):
                 )
             )
         return out
+
+    def _variance_reduction_check(self, arm, se_adj: float, raw_fit: dict, k: int) -> Check:
+        i = raw_fit["z"][k]
+        se_raw = float(np.sqrt(raw_fit["cov"][i, i]))
+        ratio = se_adj / se_raw if se_raw > 0 else float("nan")
+        vr = 1 - ratio**2
+        worse = ratio > 1.02
+        how = "CUPAC prediction" if self.adjust == "cupac" else "covariates"
+        return Check(
+            f"variance_reduction[{arm}]",
+            "warn" if worse else "pass",
+            {"se_adjusted": se_adj, "se_unadjusted": se_raw, "se_ratio": ratio, "variance_reduction": vr},
+            threshold=1.02,
+            message=(
+                f"adjusting for the {how} made the ITT's standard error larger (ratio {ratio:.2f}): "
+                "the covariates carry little signal for this many parameters; use fewer, or adjust='cupac'"
+                if worse
+                else f"adjusting for the {how} cut the ITT's variance by {vr:.0%} (SE ratio {ratio:.2f}); "
+                f"a similar test can be planned with r2={max(vr, 0):.2f}"
+            ),
+        )
 
     def _contamination_gap_check(self, arm, ref, a, r) -> Check:
         gap = a["contamination"] - r["contamination"]

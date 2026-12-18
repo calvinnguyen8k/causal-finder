@@ -1241,6 +1241,14 @@ or the outcome window.
 4. Closing the loop: `CampaignPlan.from_history` on a simulated pre-period
    predicts the SE of the next simulated test within 10%.
 
+As built (Phase 8, part 2): as above. `cupac` fits the learner on all arms'
+rows together with `CausalData.folds`, and the predictions replace the
+covariates in the adjustment only; the balance checks still use the
+covariates as given. `cuped()` returns a `CupedResult` (adjusted column,
+`theta`, in-sample variance reduction, adjusted effect with two groups).
+`pre_period` is drawn after every other random number, so worlds without it
+are unchanged. Validation numbers are in docs/experiments.md.
+
 ---
 
 ## 11. Roadmap
