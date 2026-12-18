@@ -811,6 +811,79 @@ regimes that matter for banking: binary outcomes with low base rates (churn),
 several treatment arms with unequal sizes (NBO), weak overlap, moderate hidden
 confounding and heterogeneous effects.
 
+### 9.1 Public benchmark suite (proposed, Phase 8)
+
+*Status: proposed 2026-12-18, for review before any code.*
+
+**Goal.** A fixed, versioned set of named tasks with frozen seeds that anyone
+can rerun and cite: causal-finder and EconML, CausalML and DoWhy (the
+`reference` extra) on identical data, scored against known truth. It lives in
+`benchmarks/suite/`, not in the package: library code never imports it.
+
+**Tasks, version 1** (names are stable; a change to a task's data or scoring
+makes a new version, `v2`, and `v1` stays reproducible):
+
+| Task | World | Estimand | Scored on | Compared |
+|---|---|---|---|---|
+| `ate-churn-confounded` | `churn` (observational, one offer versus none) | ATE on the churn rate | bias, RMSE, 95% coverage, width | cf AIPW and DML; EconML `LinearDML`, `DRLearner`; CausalML meta-learner ATE; DoWhy backdoor (regression, weighting) |
+| `ate-weak-overlap` | generator with propensities near 0 and 1 | ATE | as above, plus failures | as above |
+| `ate-hidden-confounder` | `churn(hidden_confounding=...)` | ATE | bias (every method should be biased); whether cf's sensitivity bounds contain the truth | as above |
+| `cate-nbo-multiarm` | `nba_nbo` (observational, four arms) | CATE of each offer versus none | PEHE and policy value on held-out rows | cf DR and X learners; EconML `DRLearner`; CausalML X and DR learners |
+| `uplift-random-campaign` | `nba_nbo(randomized=True)` | uplift ranking | Qini, AUUC, uplift at top 10% and 30% on held-out rows, against the true uplift | cf T, X, DR learners; CausalML uplift tree and forest, meta-learners; EconML |
+| `campaign-2x2-contaminated` | `campaign_2x2` (10% random, 15% targeted contamination) | ITT, CACE, model effect | bias, coverage | cf `CampaignEstimator`; DoWhy instrumental variable for the CACE |
+| `discovery-linear-gaussian` | random linear-Gaussian SCM, 10 nodes | CPDAG | SHD, adjacency and orientation F1, runtime | cf PC, GES; causal-learn PC, GES |
+| `discovery-linear-nongaussian` | random linear non-Gaussian SCM, 10 nodes | DAG | as above | cf DirectLiNGAM, NOTEARS; lingam DirectLiNGAM |
+
+**Protocol** (Section 9's rules, made concrete):
+- 50 seeds per task, frozen (`1000` to `1049`); data drawn once per seed and
+  shared by every method.
+- CATE and uplift are fitted on 70% of the rows and scored on the other 30%;
+  never on training rows.
+- Two configurations per method: the library's defaults, and a shared one
+  (the same scikit-learn gradient boosting with fixed, stated
+  hyperparameters for every nuisance model, where the library allows it).
+  Nothing is tuned on the benchmark seeds.
+- Every comparison is paired by seed, reported as the mean difference with a
+  95% interval. Without that, the leaderboard says "no detectable
+  difference", never "better".
+- Failures (exceptions, NaN, no interval) are counted and shown, not
+  dropped. Runtime is wall-clock with one thread, on stated hardware.
+- Results are written per suite version and causal-finder version, with
+  every library's version: `benchmarks/results/suite/v1/<cf-version>.json`
+  and a generated `LEADERBOARD.md`.
+
+**Dataset snapshots.** `python benchmarks/suite/build.py --version v1`
+writes each task's data and truth per seed as CSV.gz (no new dependency)
+with a `manifest.json` of SHA-256 checksums, generator parameters and the
+causal-finder version that made them, plus a dataset card (tasks, how to
+score, licence, citation). The checksums are committed; the data are not
+(too large for git). A fast test regenerates two seeds per task and checks
+them against the manifest, so a change to a simulator that alters a task is
+caught and forces a new task version. Publishing the archive on Zenodo (a
+DOI, which makes it citable) and, optionally, mirroring it on Hugging Face
+is Calvin's step from his accounts; this session cannot reach either.
+
+**Running.** `python benchmarks/suite/run.py --tasks all --libraries cf,econml,causalml,dowhy`.
+Adapters in `benchmarks/suite/adapters/` map each task to each library's
+API and return the same record (estimate, interval, CATE predictions,
+graph). Reference library versions are pinned in
+`benchmarks/suite/requirements.txt` (CausalML currently needs scikit-learn
+below 1.10). CI runs a smoke version (2 seeds, every task and library) when
+`benchmarks/suite/` changes; full runs are local and their results are
+committed.
+
+**Assumes and fails when.**
+- **Home advantage.** The worlds are causal-finder's own simulators, which
+  its methods were tested on. Mitigations: tasks and scoring are frozen in
+  this note before any method is run on them; the generator code is public;
+  and a later version can add an outside semi-synthetic dataset (for example
+  IHDP or ACIC) once its licence is checked.
+- Defaults differ in what they estimate (for example a CATE learner's ATE
+  versus a dedicated ATE estimator); each adapter states which estimand and
+  method it runs, and the leaderboard shows it.
+- Fifty seeds detect large differences only; the paired intervals say how
+  large.
+
 ---
 
 ## 10. Campaign experiments: incremental effect and model effect
@@ -1249,6 +1322,45 @@ covariates as given. `cuped()` returns a `CupedResult` (adjusted column,
 `pre_period` is drawn after every other random number, so worlds without it
 are unchanged. Validation numbers are in docs/experiments.md.
 
+### 10.11 One readout per campaign (proposed, Phase 8, optional)
+
+*Status: proposed 2026-12-18, for review before any code. Convenience only:
+it adds no estimate and no test.*
+
+```python
+# template: proposed interface, not built yet
+rep = cf.experiments.report(res, plan=plan, better="lower", title="Retention offer, wave 3")
+print(rep.to_markdown())    # or rep.to_html(), or rep.sections["checks"]
+```
+
+`report(result, plan=None, better="higher", uplift=None, title=None)` takes
+a `CampaignResult` and returns a `CampaignReport` with these sections:
+
+1. **Design.** Arms, customers, holdout share against plan, contamination
+   and non-delivery rates, first-stage strength.
+2. **Answer.** Campaign effect per arm and the model effect (ITT, and CACE
+   when estimated), with intervals, relative lift and incremental totals, in
+   a sentence each. The wording follows the interval only: "the model
+   effect is between -0.2 and +0.9 points; the test cannot tell it from
+   zero" rather than "not significant". `better="lower"` (churn) sets which
+   sign is good.
+3. **Sensitivity.** `res.mde()` per row; with a `plan`, the planned against
+   the achieved standard error, and the `variance_reduction` checks.
+4. **Checks.** Every diagnostic, warnings first, with its message.
+5. **Assumptions.** Testable and untestable, as listed on the result.
+6. **Descriptive rows.** Selection difference and campaign-group difference,
+   labelled as not causal.
+7. **Model ranking (optional).** With `uplift=` (the output of
+   `cf.evaluate.uplift_report` on the random arm), Qini and AUUC; otherwise
+   a note that the ranking was not evaluated. The report formats a result
+   computed outside it, so `experiments` keeps its import rules.
+
+Markdown and plain HTML from string templates (no new dependency); every
+value from the data is escaped in HTML.
+
+**Fails when.** It cannot fix a bad design: it repeats the result's
+warnings, never hides them, and never calls a descriptive row an effect.
+
 ---
 
 ## 11. Roadmap
@@ -1437,16 +1549,10 @@ makes the library citable.
 
 1. **Power, MDE and sample size** in `experiments` (Section 10.9).
 2. **CUPED and CUPAC** in `experiments` (Section 10.10).
-3. **A public benchmark suite** in `benchmarks/`, not a new module: fixed,
-   versioned, named tasks with frozen seeds (estimation, uplift, the 2 × 2
-   campaign, discovery), run against EconML, CausalML and DoWhy from the
-   `reference` extra, results stored per release. Dataset snapshots with
-   checksums, ready for Calvin to publish on Hugging Face or Zenodo (from his
-   account; publishing is his step). Gets its own short design note before
-   building.
-4. **Optional: `experiments.report()`**, one readout for a campaign that
-   collects the plan, the estimates, the checks and the achieved MDE.
-   Convenience only; last.
+3. **A public benchmark suite** in `benchmarks/suite/`, not a new module
+   (Section 9.1).
+4. **Optional: `experiments.report()`**, one readout for a campaign
+   (Section 10.11). Convenience only; last.
 
 Done when: every method has the known-truth and reference tests listed in
 10.9 and 10.10, each with a section in `causal_finder/experiments/README.md`
@@ -1489,6 +1595,10 @@ release (0.2.0) is Calvin's to publish.
    for relative effects; α = 0.05 two-sided and 80% power by default; plain
    A/B tests go through the same estimator with one arm; `cupac` defaults to
    scikit-learn's `HistGradientBoostingRegressor` with 5 folds.
+8. **Benchmark suite (proposed defaults, Section 9.1).** The eight tasks
+   listed, discovery included (causal-learn and lingam); CSV.gz snapshots;
+   dataset licence CC-BY-4.0 (code stays Apache-2.0); Zenodo first for a
+   DOI, Hugging Face as an optional mirror.
 
 ---
 
