@@ -43,6 +43,8 @@ Cinelli-Hazlett sensitivity of the treatment coefficient in an OLS of
 `outcome ~ treatment + covariates`.
 
 ```python
+from causal_finder import validate
+
 s = validate.linear_sensitivity(ds.data, contrast=("fee_waiver", "none"), benchmarks=["engagement"])
 print(s.summary())
 s.robustness_value        # partial R-squared a confounder needs with both treatment and outcome to explain the effect away
@@ -61,6 +63,8 @@ The pieces it uses are public too: `robustness_value(t, dof, q, alpha)` and
 `ovb_bias(se, dof, r2dz_x, r2yz_dx)`.
 
 ```python
+from causal_finder import validate
+
 validate.robustness_value(t=5.0, dof=1_000)               # from a t-statistic alone
 validate.ovb_bias(se=0.01, dof=1_000, r2dz_x=0.05, r2yz_dx=0.05)   # largest change in the coefficient
 ```
@@ -90,6 +94,8 @@ representer's second moment. Use them to add the bounds to your own doubly
 robust estimator:
 
 ```python
+import numpy as np
+from causal_finder import validate
 from causal_finder.estimation import aipw_score
 
 rng = np.random.default_rng(0)
@@ -115,6 +121,8 @@ outcome to explain the estimate away (VanderWeele and Ding, 2017). Needs no
 model of the confounder.
 
 ```python
+from causal_finder import validate
+
 base = ds.data.frame.query("offer == 'none'")["churned_6m"].mean()
 validate.e_value(res, kind="risk_difference", baseline=base)  # e_value, e_value_ci
 validate.e_value(0.7, ci=(0.6, 0.85))                         # from a risk ratio and its interval
@@ -148,6 +156,9 @@ known world.
 Runs several refuters; returns one `Refutation` per test.
 
 ```python
+from causal_finder import validate
+from causal_finder.estimation import AIPW
+
 out = validate.refute(AIPW(random_state=0), ds.data, q, graph=ds.graph, n_sims=5, random_state=0)
 for r in out:
     print(r.summary())
@@ -156,6 +167,9 @@ for r in out:
 ### The four refuters one at a time
 
 ```python
+from causal_finder import validate
+from causal_finder.estimation import AIPW
+
 r = validate.placebo_treatment(AIPW(random_state=0), ds.data, q, n_sims=5, random_state=0)
 r.original, r.estimates, r.check.status    # original estimate, placebo estimates, pass or warn
 validate.placebo_outcome(AIPW(random_state=0), ds.data, q, n_sims=5, random_state=0)
@@ -173,6 +187,7 @@ validate.data_subset(AIPW(random_state=0), ds.data, q, fraction=0.8, n_sims=5, r
 ## Overlap and balance
 
 ```python
+import numpy as np
 from causal_finder.validate import (
     balance_check, effective_sample_size, overlap_checks, standardized_mean_differences,
 )
@@ -209,6 +224,9 @@ covers the truth, with bias, RMSE and the ratio of the reported standard error
 to the actual spread. This is how every estimator in the library is checked.
 
 ```python
+import causal_finder as cf
+from causal_finder import validate
+
 study = validate.coverage_study(
     make_data=lambda seed: cf.simulate.worlds.churn(n=2_000, randomized=True, random_state=seed),
     make_method=lambda: cf.estimation.DifferenceInMeans(),
@@ -233,5 +251,7 @@ The coverage rates consistent with the nominal level over `n_reps`
 replicates: a coverage outside it is a real problem, not noise.
 
 ```python
+from causal_finder import validate
+
 validate.binomial_band(500, level=0.95)    # about (0.924, 0.974)
 ```

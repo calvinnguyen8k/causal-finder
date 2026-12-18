@@ -85,8 +85,9 @@ train, test = simulate(scm, 10_000, random_state=1, treatment="t", outcome="y").
 ## Discovery
 
 ```python
+import causal_finder as cf
 from causal_finder.discovery import PC, GES, DirectLiNGAM, BootstrapEnsemble
-from causal_finder.simulate import random_dag, linear_gaussian_scm
+from causal_finder.simulate import linear_gaussian_scm, random_dag, simulate
 
 ds = simulate(
     linear_gaussian_scm(random_dag(8, random_state=0), noise="uniform", random_state=0), 5_000, random_state=0
@@ -105,6 +106,7 @@ edge stability. What each assumes, how each fails, and the benchmark are in
 ## Effect estimation
 
 ```python
+import causal_finder as cf
 from causal_finder.estimation import AIPW, DML
 
 ds = cf.simulate.worlds.churn(n=20_000, random_state=0)
@@ -129,6 +131,7 @@ how much an offer changes the outcome compared with no offer, and the metrics sc
 that ranking on held-out data.
 
 ```python
+import causal_finder as cf
 from causal_finder.estimation import DRLearner, cate_calibration
 from causal_finder.evaluate import uplift_report
 
@@ -152,6 +155,9 @@ Details, failure modes and the comparisons with CausalML and EconML are in
 ## Sensitivity and refutation
 
 ```python
+import causal_finder as cf
+from causal_finder.estimation import AIPW
+
 ds = cf.simulate.worlds.churn(n=20_000, random_state=0)
 est = AIPW(random_state=0).fit(ds.data, graph=ds.graph)
 s = est.sensitivity(cf.ATE("offer", "churned_6m", ("fee_waiver", "none")), benchmarks=["engagement"], data=ds.data)
@@ -168,6 +174,7 @@ PySensemakr or DoWhy; see [docs/sensitivity.md](https://github.com/calvinnguyen8
 ## Campaign experiments
 
 ```python
+import causal_finder as cf
 from causal_finder.experiments import CampaignEstimator
 
 # rule-selected and model-selected customers, each split into holdout and campaign;
@@ -190,6 +197,7 @@ design, and the comparisons with linearmodels and DoWhy, are in
 ## Time to churn
 
 ```python
+import causal_finder as cf
 from causal_finder.estimation import SurvivalAIPW
 
 ds = cf.simulate.worlds.churn(n=20_000, dropout=0.04, dropout_by=1.0)  # censoring that depends on engagement
@@ -206,6 +214,8 @@ lifelines are in [docs/survival.md](https://github.com/calvinnguyen8k/causal-fin
 ## Counterfactuals
 
 ```python
+import causal_finder as cf
+
 ds = cf.simulate.worlds.churn(n=20_000, random_state=0)
 sub = ds.truth.admg.subgraph(["tenure", "segment", "log_balance", "engagement", "offer", "churned_6m"])
 G = cf.DAG(sub.nodes, sub.edges)
@@ -227,6 +237,7 @@ DoWhy are in [docs/counterfactuals.md](https://github.com/calvinnguyen8k/causal-
 ## Scenarios over time
 
 ```python
+import causal_finder as cf
 from causal_finder.simulate.mechanisms import Gaussian, Linear
 
 world = cf.simulate.TemporalSCM({  # a known-truth panel: outreach x drives balance y
@@ -253,6 +264,8 @@ each origin. See [docs/futures.md](https://github.com/calvinnguyen8k/causal-find
 ## Next best offer under a budget
 
 ```python
+import causal_finder as cf
+
 data = cf.simulate.worlds.nba_nbo(n=20_000, random_state=1).data.with_roles(outcome="margin")
 train, test = data.split(0.5, random_state=0)
 q = cf.Policy("offer", "margin", cost={"credit_card": 15, "personal_loan": 25, "savings_plus": 5},
@@ -273,6 +286,7 @@ coverage of the value intervals are measured; see
 ## Direct and spillover effects on networks
 
 ```python
+import causal_finder as cf
 import numpy as np
 import pandas as pd
 
@@ -298,6 +312,9 @@ treatment flipped. See [docs/agents.md](https://github.com/calvinnguyen8k/causal
 ## Running at scale
 
 ```python
+import causal_finder as cf
+from causal_finder.estimation import AIPW
+
 def make_data(seed):  # a fresh simulated sample per replicate
     return cf.simulate.worlds.churn(n=2_000, random_state=seed)
 

@@ -142,6 +142,8 @@ cross-fitted AIPW given the adjustment set (or arm means without covariates);
 the rest are sample shares.
 
 ```python
+import causal_finder as cf
+
 two = ds.data.subset(f["offer"].isin(["none", "fee_waiver"]).to_numpy())
 q = cf.ProbabilityOfCausation("offer", "churned_6m", ("fee_waiver", "none"), measure="pns", outcome_value=0)
 cf.counterfactual.PNSBounds(random_state=0).fit(two).estimate(q)                 # [0.040, 0.147]
@@ -203,6 +205,7 @@ guarantee, on average over units:
    `k` and the units the interval is for (Tibshirani et al., 2019).
 
 ```python
+import causal_finder as cf
 from causal_finder.simulate.mechanisms import Custom, Gaussian, Linear, Threshold
 
 def outcome(pa, u):  # effect 1 + z, noise spread growing with |z|
