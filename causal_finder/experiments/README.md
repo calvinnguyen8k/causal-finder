@@ -65,8 +65,8 @@ ds = cf.simulate.worlds.campaign_2x2(
 )
 est = CampaignEstimator(ds.design, adjust="lin", naive=True)
 res = est.fit(ds.data).estimate()
-res.table()               # one row per quantity: estimate, se, interval, estimand, causal, note
-ds.truth.per_arm          # the true ITT, CACE, ... for each arm (simulation only)
+print(res.table())               # one row per quantity: estimate, se, interval, estimand, causal, note
+print(ds.truth.per_arm)          # the true ITT, CACE, ... for each arm (simulation only)
 ```
 
 With your own data:
@@ -104,7 +104,7 @@ share differs from plan), `contamination_gap`, `cace_interaction`,
 `arm_overlap`, `timing`.
 
 ```python
-res.diagnostics.warnings()        # the checks that warned
+print(res.diagnostics.warnings())        # the checks that warned
 ```
 
 ## CampaignResult
@@ -112,9 +112,9 @@ res.diagnostics.warnings()        # the checks that warned
 The result of `CampaignEstimator.estimate()`.
 
 ```python
-res.table()                                      # the whole table
-res.row("model effect (model - rule), ITT")      # one quantity by name
-res.table().index.tolist()                      # the names available
+print(res.table())                                      # the whole table
+print(res.row("model effect (model - rule), ITT"))      # one quantity by name
+print(res.table().index.tolist())                      # the names available
 ```
 
 For each arm the table has the campaign effect (ITT and CACE), the relative

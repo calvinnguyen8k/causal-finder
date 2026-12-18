@@ -10,13 +10,13 @@ from causal_finder.discovery import PC, GES, DirectLiNGAM, BootstrapEnsemble
 
 ds = cf.simulate.simulate(cf.simulate.linear_gaussian_scm(cf.simulate.random_dag(8, random_state=0)), 5_000)
 res = PC(alpha=0.01).fit(ds.data).estimate()
-res.estimate  # a PDAG: the Markov equivalence class
-res.represents  # "cpdag"
-res.diagnostics  # tests run, collider conflicts, ...
-cf.evaluate.score(res, ds.truth)  # SHD, adjacency and arrowhead precision/recall
+print(res.estimate)  # a PDAG: the Markov equivalence class
+print(res.represents)  # "cpdag"
+print(res.diagnostics)  # tests run, collider conflicts, ...
+print(cf.evaluate.score(res, ds.truth))  # SHD, adjacency and arrowhead precision/recall
 
-stable = BootstrapEnsemble(PC(alpha=0.01), n_bootstrap=100).fit(ds.data).estimate()
-stable.edge_confidence  # {(u, type, v): share of resamples}
+stable = BootstrapEnsemble(PC(alpha=0.01), n_bootstrap=100, random_state=0).fit(ds.data).estimate()
+print(stable.edge_confidence)  # {(u, type, v): share of resamples}
 ```
 
 ## Methods

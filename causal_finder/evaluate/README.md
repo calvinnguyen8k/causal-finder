@@ -35,7 +35,7 @@ from causal_finder.estimation import AIPW
 
 ds = cf.simulate.worlds.churn(n=4_000, random_state=0)
 res = AIPW(random_state=0).fit(ds.data).estimate(cf.ATE("offer", "churned_6m", ("fee_waiver", "none")))
-evaluate.score(res, ds.truth)     # estimate, truth, error, abs_error, covered, ci_width
+print(evaluate.score(res, ds.truth))     # estimate, truth, error, abs_error, covered, ci_width
 ```
 
 A graph result that represents a CPDAG is compared with the CPDAG of the true
@@ -48,7 +48,7 @@ The same for plain numbers.
 ```python
 from causal_finder import evaluate
 
-evaluate.score_effect(-0.035, truth=-0.042, ci=(-0.05, -0.02))
+print(evaluate.score_effect(-0.035, truth=-0.042, ci=(-0.05, -0.02)))
 ```
 
 ## graph_metrics
@@ -63,7 +63,7 @@ from causal_finder.discovery import PC
 dag = cf.simulate.random_dag(6, random_state=0)
 sim = cf.simulate.simulate(cf.simulate.linear_gaussian_scm(dag, random_state=0), 2_000, random_state=0)
 learned = PC(alpha=0.01).fit(sim.data).estimate().estimate
-evaluate.graph_metrics(learned, dag.to_cpdag())
+print(evaluate.graph_metrics(learned, dag.to_cpdag()))
 ```
 
 - `adjacency_*`: is there an edge between the pair, whatever its direction.
@@ -77,7 +77,7 @@ edge each count 1).
 ```python
 from causal_finder import evaluate
 
-evaluate.shd(learned, dag.to_cpdag())
+print(evaluate.shd(learned, dag.to_cpdag()))
 ```
 
 ## uplift_report
@@ -95,7 +95,7 @@ nba = cf.simulate.worlds.nba_nbo(n=8_000, random_state=5)
 train, test = nba.split(0.5, random_state=0)
 uq = cf.Uplift("offer", "converted", arms=("credit_card", "personal_loan", "savings_plus"), control="none")
 up = DRLearner(random_state=0).fit(train.data).estimate(uq)
-evaluate.uplift_report(up, test.data, k=0.1)
+print(evaluate.uplift_report(up, test.data, k=0.1))
 ```
 
 - **Options:** `arms`, `control`, `k`, `higher_is_better` (pass `False` for
@@ -120,10 +120,10 @@ scores = up.predict(test.data)["credit_card"].to_numpy()[cc]
 treated = (frame["offer"] == "credit_card").astype(int).to_numpy()
 outcome = frame["converted"].to_numpy()
 
-evaluate.qini_coefficient(scores, treated, outcome)   # about 0 for random scores
-evaluate.auuc(scores, treated, outcome)
-evaluate.auuc_random(treated, outcome)                # what random targeting would give
-evaluate.uplift_at_k(scores, treated, outcome, k=0.2)  # uplift and its se in the top 20%
+print(evaluate.qini_coefficient(scores, treated, outcome))   # about 0 for random scores
+print(evaluate.auuc(scores, treated, outcome))
+print(evaluate.auuc_random(treated, outcome))                # what random targeting would give
+print(evaluate.uplift_at_k(scores, treated, outcome, k=0.2))  # uplift and its se in the top 20%
 ```
 
 ## uplift_curves
@@ -135,7 +135,7 @@ order of decreasing score. Equal to CausalML's `get_qini` and `get_cumgain`.
 from causal_finder import evaluate
 
 curves = evaluate.uplift_curves(scores, treated, outcome)
-curves.tail()
+print(curves.tail())
 ```
 
 ## pehe and rank_correlation
@@ -151,8 +151,8 @@ from causal_finder import evaluate
 
 true_uplift = test.truth.answer(uq)          # true CATE per customer and offer
 pred = up.predict(test.data)
-evaluate.pehe(pred["credit_card"], true_uplift["credit_card"])
-evaluate.rank_correlation(pred["credit_card"], true_uplift["credit_card"])
+print(evaluate.pehe(pred["credit_card"], true_uplift["credit_card"]))
+print(evaluate.rank_correlation(pred["credit_card"], true_uplift["credit_card"]))
 ```
 
 ## policy_value
@@ -165,8 +165,8 @@ from causal_finder import evaluate
 
 po = test.truth.potential_outcomes("offer", "converted", arms=nba.data.frame["offer"].cat.categories)
 best = pred.idxmax(axis=1).where(pred.max(axis=1) > 0, "none")
-evaluate.policy_value(best, po)                   # targeted
-evaluate.policy_value(["credit_card"] * len(po), po)   # credit card for everyone
+print(evaluate.policy_value(best, po))                   # targeted
+print(evaluate.policy_value(["credit_card"] * len(po), po))   # credit card for everyone
 ```
 
 For learned policies under budgets and off-policy values on real data, see

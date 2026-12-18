@@ -47,8 +47,8 @@ from causal_finder import validate
 
 s = validate.linear_sensitivity(ds.data, contrast=("fee_waiver", "none"), benchmarks=["engagement"])
 print(s.summary())
-s.robustness_value        # partial R-squared a confounder needs with both treatment and outcome to explain the effect away
-s.scenarios               # adjusted estimates for confounders 1, 2, 3 times as strong as "engagement"
+print(s.robustness_value)        # partial R-squared a confounder needs with both treatment and outcome to explain the effect away
+print(s.scenarios)               # adjusted estimates for confounders 1, 2, 3 times as strong as "engagement"
 ```
 
 - **Options:** `contrast`, `covariates` or `graph`, `benchmarks`, `kd` and
@@ -65,8 +65,8 @@ The pieces it uses are public too: `robustness_value(t, dof, q, alpha)` and
 ```python
 from causal_finder import validate
 
-validate.robustness_value(t=5.0, dof=1_000)               # from a t-statistic alone
-validate.ovb_bias(se=0.01, dof=1_000, r2dz_x=0.05, r2yz_dx=0.05)   # largest change in the coefficient
+print(validate.robustness_value(t=5.0, dof=1_000))               # from a t-statistic alone
+print(validate.ovb_bias(se=0.01, dof=1_000, r2dz_x=0.05, r2yz_dx=0.05))   # largest change in the coefficient
 ```
 
 ### General bounds for AIPW and DML
@@ -77,8 +77,8 @@ models (Chernozhukov et al., 2022). Call it on the fitted estimator:
 ```python
 s = est.sensitivity(q, cf_y=0.03, cf_d=0.03, benchmarks=["engagement"], data=ds.data)
 print(s.summary())
-s.scenarios               # estimate_lower, estimate_upper and confidence bounds for each scenario
-s.checks                  # benchmarked_confounding warns if a confounder as strong as a benchmark flips the sign
+print(s.scenarios)               # estimate_lower, estimate_upper and confidence bounds for each scenario
+print(s.checks)                  # benchmarked_confounding warns if a confounder as strong as a benchmark flips the sign
 ```
 
 `cf_y` is the share of the outcome's residual variance the confounder would
@@ -106,8 +106,8 @@ mu1, mu0, e1 = x + 1.0, x, np.full(n, 0.5)
 theta, psi = aipw_score(y, t == 1, t == 0, mu1, mu0, e1, 1 - e1, "all")
 riesz = t / e1 - (1 - t) / (1 - e1)
 elements = [validate.ScoreElements(theta, psi, (y - np.where(t == 1, mu1, mu0)) ** 2, riesz**2)]
-validate.omitted_variable_bounds(elements, cf_y=[0.01, 0.05], cf_d=[0.01, 0.05]).scenarios
-validate.confounding_strength(0.05, 0.05)        # multiplier of sqrt(sigma^2 nu^2) in the bias bound
+print(validate.omitted_variable_bounds(elements, cf_y=[0.01, 0.05], cf_d=[0.01, 0.05]).scenarios)
+print(validate.confounding_strength(0.05, 0.05))        # multiplier of sqrt(sigma^2 nu^2) in the bias bound
 ```
 
 - **Fails when:** overlap is poor: `nu^2` is then large and the bounds wide.
@@ -124,8 +124,8 @@ model of the confounder.
 from causal_finder import validate
 
 base = ds.data.frame.query("offer == 'none'")["churned_6m"].mean()
-validate.e_value(res, kind="risk_difference", baseline=base)  # e_value, e_value_ci
-validate.e_value(0.7, ci=(0.6, 0.85))                         # from a risk ratio and its interval
+print(validate.e_value(res, kind="risk_difference", baseline=base))  # e_value, e_value_ci
+print(validate.e_value(0.7, ci=(0.6, 0.85)))                         # from a risk ratio and its interval
 ```
 
 - **Options:** `kind` is `"rr"`, `"or"`, `"hr"` (with `rare=`), `"smd"`,
@@ -171,10 +171,10 @@ from causal_finder import validate
 from causal_finder.estimation import AIPW
 
 r = validate.placebo_treatment(AIPW(random_state=0), ds.data, q, n_sims=5, random_state=0)
-r.original, r.estimates, r.check.status    # original estimate, placebo estimates, pass or warn
-validate.placebo_outcome(AIPW(random_state=0), ds.data, q, n_sims=5, random_state=0)
-validate.random_common_cause(AIPW(random_state=0), ds.data, q, n_sims=3, random_state=0)
-validate.data_subset(AIPW(random_state=0), ds.data, q, fraction=0.8, n_sims=5, random_state=0)
+print(r.original, r.estimates, r.check.status)    # original estimate, placebo estimates, pass or warn
+print(validate.placebo_outcome(AIPW(random_state=0), ds.data, q, n_sims=5, random_state=0))
+print(validate.random_common_cause(AIPW(random_state=0), ds.data, q, n_sims=3, random_state=0))
+print(validate.data_subset(AIPW(random_state=0), ds.data, q, fraction=0.8, n_sims=5, random_state=0))
 ```
 
 - **Fails when:** you want them to detect an unmeasured confounder. They
@@ -197,11 +197,11 @@ X = f[["tenure", "log_balance", "engagement"]].to_numpy()
 in_a, in_b = (f["offer"] == "fee_waiver").to_numpy(), (f["offer"] == "none").to_numpy()
 
 smd = standardized_mean_differences(X, ["tenure", "log_balance", "engagement"], in_a, in_b)
-balance_check(smd, weighted=False)          # warns if any |SMD| > 0.1
+print(balance_check(smd, weighted=False))          # warns if any |SMD| > 0.1
 
 e = 1 / (1 + np.exp(-f["engagement"].to_numpy()))   # some propensity model's P(fee_waiver)
-overlap_checks(e, 1 - e, in_a, in_b)                # overlap and effective-sample-size checks
-effective_sample_size(1 / e[in_a])                  # Kish ESS of the arm's weights
+print(overlap_checks(e, 1 - e, in_a, in_b))                # overlap and effective-sample-size checks
+print(effective_sample_size(1 / e[in_a]))                  # Kish ESS of the arm's weights
 ```
 
 - `standardized_mean_differences(X, names, in_a, in_b, w_a=None, w_b=None)`:
@@ -233,8 +233,8 @@ study = validate.coverage_study(
     query=q,
     n_reps=20,                     # use 500 or more for a real check
 )
-study.summary()                    # coverage, its binomial band, bias, RMSE, se / sd
-study.frame.head()                 # one row per replicate
+print(study.summary())                    # coverage, its binomial band, bias, RMSE, se / sd
+print(study.frame.head())                 # one row per replicate
 ```
 
 It returns a `CoverageStudy`: `frame` (one row per replicate), `level`,
@@ -253,5 +253,5 @@ replicates: a coverage outside it is a real problem, not noise.
 ```python
 from causal_finder import validate
 
-validate.binomial_band(500, level=0.95)    # about (0.924, 0.974)
+print(validate.binomial_band(500, level=0.95))    # about (0.924, 0.974)
 ```

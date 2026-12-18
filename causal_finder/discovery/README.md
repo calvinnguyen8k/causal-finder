@@ -54,10 +54,10 @@ import causal_finder as cf
 from causal_finder.discovery import PC
 
 res = PC(alpha=0.01).fit(gauss.data).estimate()
-res.estimate                       # a PDAG: undirected edges are the ones the data cannot orient
-res.represents                     # "cpdag"
-res.diagnostics                    # tests run, collider conflicts, ...
-cf.evaluate.score(res, gauss.truth)  # SHD, adjacency and arrowhead precision/recall
+print(res.estimate)                       # a PDAG: undirected edges are the ones the data cannot orient
+print(res.represents)                     # "cpdag"
+print(res.diagnostics)                    # tests run, collider conflicts, ...
+print(cf.evaluate.score(res, gauss.truth))  # SHD, adjacency and arrowhead precision/recall
 ```
 
 - **Options:** `alpha` (test level), `ci_test` (`"auto"`, `"fisherz"` for
@@ -80,7 +80,7 @@ Greedy equivalence search: adds, then removes, edges while a score improves.
 from causal_finder.discovery import GES
 
 res = GES().fit(gauss.data).estimate()
-res.estimate
+print(res.estimate)
 ```
 
 - **Options:** `score` (`"auto"`, `"bic"`, `"bdeu"` for categorical,
@@ -116,8 +116,8 @@ noise is non-Gaussian. Can orient every edge, which no CPDAG method can.
 from causal_finder.discovery import DirectLiNGAM
 
 res = DirectLiNGAM().fit(uniform.data).estimate()
-res.estimate                         # a DAG with every edge oriented
-res.diagnostics["noise_gaussianity"] # warns if residuals look Gaussian
+print(res.estimate)                         # a DAG with every edge oriented
+print(res.diagnostics["noise_gaussianity"]) # warns if residuals look Gaussian
 ```
 
 - **Options:** `prune` (`"adaptive_lasso"`), `alpha`, background knowledge.
@@ -151,7 +151,7 @@ Linear NOTEARS: least squares with a smooth acyclicity constraint.
 from causal_finder.discovery import NOTEARS
 
 res = NOTEARS(standardize=True, w_threshold=0.3).fit(gauss.data).estimate()
-res.diagnostics["convergence"]
+print(res.diagnostics["convergence"])
 ```
 
 - **Options:** `lambda1` (L1 penalty), `w_threshold` (drop smaller weights),
@@ -184,8 +184,8 @@ panel = world.simulate(n=200, n_steps=30, random_state=0)
 series = cf.CausalData(panel.frame, unit="unit", time="time")
 
 res = VARLiNGAM(lags=1).fit(series).estimate()
-res.estimate          # a TimeGraph: (source, target, lag) edges
-res.estimate == world.graph
+print(res.estimate)          # a TimeGraph: (source, target, lag) edges
+print(res.estimate == world.graph)
 ```
 
 - **Options:** `lags`, `prune`, `alpha`, `variables`.
@@ -202,7 +202,7 @@ given the other variables' past.
 from causal_finder.discovery import Granger
 
 res = Granger(lags=1, alpha=0.01).fit(series).estimate()
-res.estimate          # lagged edges only
+print(res.estimate)          # lagged edges only
 ```
 
 - **Options:** `lags`, `alpha`, `conditional` (condition on all other
@@ -222,8 +222,8 @@ run has no uncertainty; this gives edge frequencies.
 from causal_finder.discovery import BootstrapEnsemble, PC
 
 stable = BootstrapEnsemble(PC(alpha=0.01), n_bootstrap=20, random_state=0).fit(gauss.data).estimate()
-stable.edge_confidence   # {(u, edge type, v): share of resamples}
-stable.estimate          # edges found in at least `threshold` (default 0.5) of resamples
+print(stable.edge_confidence)   # {(u, edge type, v): share of resamples}
+print(stable.estimate)          # edges found in at least `threshold` (default 0.5) of resamples
 ```
 
 - **Options:** `base`, `n_bootstrap`, `threshold`, `random_state`.
@@ -272,6 +272,6 @@ from causal_finder.discovery import GES, PC
 mixed = cf.simulate.simulate(
     cf.simulate.random_scm(dag, kinds={"binary": 0.3, "continuous": 0.7}, random_state=0), 3_000, random_state=0
 )
-PC(alpha=0.01, ci_test="mixed").fit(mixed.data).estimate()
-GES(score="mixed_bic").fit(mixed.data).estimate()
+print(PC(alpha=0.01, ci_test="mixed").fit(mixed.data).estimate())
+print(GES(score="mixed_bic").fit(mixed.data).estimate())
 ```

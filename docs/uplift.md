@@ -18,8 +18,8 @@ res = DRLearner(final_model="boosting", random_state=0).fit(train.data).estimate
 
 scores = res.predict(test.data)  # one column per offer: predicted uplift against no offer
 best = scores.idxmax(axis=1).where(scores.max(axis=1) > 0, "none")  # next best offer per customer
-uplift_report(res, test.data)  # Qini, AUUC, uplift in the top 10%, per offer (held-out rows only)
-cate_calibration(res, test.data, arm="credit_card").summary()  # do score differences match effect differences?
+print(uplift_report(res, test.data))  # Qini, AUUC, uplift in the top 10%, per offer (held-out rows only)
+print(cate_calibration(res, test.data, arm="credit_card").summary())  # do score differences match effect differences?
 ```
 
 On this world's held-out customers, offering each customer the offer with the

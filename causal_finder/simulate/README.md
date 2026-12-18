@@ -40,14 +40,14 @@ scm = SCM({
     "offer": Threshold({"age": -0.03, "segment": {"affluent": 0.8}}, intercept=1.0),   # binary, confounded
     "spend": Linear({"offer": 2.0, "age": 0.1, "segment": {"affluent": 5.0}}, noise=Gaussian(3)),
 })
-scm.graph                          # the DAG
-scm.sample(5, random_state=0)      # a plain DataFrame
+print(scm.graph)                          # the DAG
+print(scm.sample(5, random_state=0))      # a plain DataFrame
 
-scm.do(offer=1)                    # intervene: offer set to 1 for everyone (a new SCM)
-scm.shift(age=5)                   # add 5 to age
-scm.cut("age", "offer")            # remove one edge (age no longer affects the offer)
-scm.policy("offer", lambda pa: (pa["age"] < 35).astype(int), parents=["age"])   # a rule that sets the offer
-scm.replace("spend", Linear({"offer": 3.0, "age": 0.1}, noise=Gaussian(3)))
+print(scm.do(offer=1))                    # intervene: offer set to 1 for everyone (a new SCM)
+print(scm.shift(age=5))                   # add 5 to age
+print(scm.cut("age", "offer"))            # remove one edge (age no longer affects the offer)
+print(scm.policy("offer", lambda pa: (pa["age"] < 35).astype(int), parents=["age"]))   # a rule that sets the offer
+print(scm.replace("spend", Linear({"offer": 3.0, "age": 0.1}, noise=Gaussian(3))))
 ```
 
 `hidden=["u"]` marks unobserved variables (they are dropped from the data
@@ -84,7 +84,7 @@ world = SCM({
     "churned_12m": Deterministic(lambda pa: (pa["churn_time"] <= 12).astype(int), parents=["churn_time"], kind="binary"),
     "score": Custom(lambda pa, u: pa["x"] * u, parents=["x"], noise=Gaussian()),
 })
-world.sample(3, random_state=0)
+print(world.sample(3, random_state=0))
 ```
 
 Counterfactuals are exact for every mechanism: each unit keeps its noise under
@@ -124,15 +124,15 @@ from causal_finder import simulate as sim
 
 ds = sim.simulate(scm, 5_000, random_state=0, treatment="offer", outcome="spend", covariates=["age", "segment"])
 q = cf.ATE("offer", "spend")
-ds.truth.answer(q)                      # exact effect in this sample (2.0)
+print(ds.truth.answer(q))                      # exact effect in this sample (2.0)
 
 res = cf.estimation.AIPW(random_state=0).fit(ds.data).estimate(q)
-cf.evaluate.score(res, ds.truth)        # error and coverage against the truth
+print(cf.evaluate.score(res, ds.truth))        # error and coverage against the truth
 
-ds.truth.ite(cf.ITE("offer", "spend")).head()                    # each unit's own effect
-ds.truth.potential_outcomes("offer", "spend", arms=(0, 1)).head()
-ds.truth.counterfactual(cf.Counterfactual(do={"offer": 1}, outcome="spend", units=(0, 1, 2)))
-ds.truth.policy_value(lambda X: (X["age"] < 35).astype(int), "offer", "spend")
+print(ds.truth.ite(cf.ITE("offer", "spend")).head())                    # each unit's own effect
+print(ds.truth.potential_outcomes("offer", "spend", arms=(0, 1)).head())
+print(ds.truth.counterfactual(cf.Counterfactual(do={"offer": 1}, outcome="spend", units=(0, 1, 2))))
+print(ds.truth.policy_value(lambda X: (X["age"] < 35).astype(int), "offer", "spend"))
 train, test = ds.split(0.3, random_state=0)
 ```
 
@@ -167,7 +167,7 @@ coefficients.
 ```python
 from causal_finder import simulate as sim
 
-sim.linear_total_effect(lin, "x0", "x9")
+print(sim.linear_total_effect(lin, "x0", "x9"))
 ```
 
 ## TemporalSCM and TemporalDataset
@@ -186,13 +186,13 @@ tw = sim.TemporalSCM(
     },
     init={"x": 0.0, "y": 0.0},
 )
-tw.graph                                     # a TimeGraph: (source, target, lag) edges
+print(tw.graph)                                     # a TimeGraph: (source, target, lag) edges
 panel = tw.simulate(n=100, n_steps=30, random_state=0)
-panel.frame.head()                           # unit, time, x, y
+print(panel.frame.head())                           # unit, time, x, y
 
 ramp = cf.Scenario("ramp").at(20, x=cf.Ramp(3.0, over=3))
-panel.trajectory(ramp, "y")                   # every unit's exact path under the scenario (steps x units)
-panel.scenario_effect(ramp, None, "y")       # exact average effect per step, against no intervention
+print(panel.trajectory(ramp, "y"))                   # every unit's exact path under the scenario (steps x units)
+print(panel.scenario_effect(ramp, None, "y"))       # exact average effect per step, against no intervention
 ```
 
 ## NetworkSCM and NeighbourMean
@@ -212,7 +212,7 @@ nw = NetworkSCM(
     adj,
 )
 nds = sim.simulate(nw, 500, random_state=0, treatment="t", outcome="y")
-nds.truth.answer(cf.NetworkEffects("t", "y", saturation=0.5, baseline=0.0))   # direct 1, spillover about 1
+print(nds.truth.answer(cf.NetworkEffects("t", "y", saturation=0.5, baseline=0.0)))   # direct 1, spillover about 1
 ```
 
 `sim.networks` has `erdos_renyi`, `watts_strogatz`, `barabasi_albert`, `grid`
@@ -235,13 +235,13 @@ import causal_finder as cf
 from causal_finder import simulate as sim
 
 ch = sim.worlds.churn(n=4_000, random_state=0)
-ch.data.frame.head()
-ch.truth.answer(cf.ATE("offer", "churned_6m", ("fee_waiver", "none")))   # about -0.04
+print(ch.data.frame.head())
+print(ch.truth.answer(cf.ATE("offer", "churned_6m", ("fee_waiver", "none"))))   # about -0.04
 
-sim.worlds.churn(n=2_000, randomized=True, random_state=0)            # a randomised test
-sim.worlds.churn(n=2_000, hidden_confounding=1.0, random_state=0)     # an unobserved driver of offer and churn
-sim.worlds.churn(n=2_000, dropout=0.04, dropout_by=1.0, random_state=0)   # censoring that depends on engagement
-sim.worlds.churn_scm()                                                # the SCM behind it
+print(sim.worlds.churn(n=2_000, randomized=True, random_state=0))            # a randomised test
+print(sim.worlds.churn(n=2_000, hidden_confounding=1.0, random_state=0))     # an unobserved driver of offer and churn
+print(sim.worlds.churn(n=2_000, dropout=0.04, dropout_by=1.0, random_state=0))   # censoring that depends on engagement
+print(sim.worlds.churn_scm())                                                # the SCM behind it
 ```
 
 ### nba_nbo
@@ -254,9 +254,9 @@ Outcomes `converted` and `margin` (value net of the offer's cost).
 from causal_finder import simulate as sim
 
 nb = sim.worlds.nba_nbo(n=4_000, random_state=0)
-sim.worlds.NBA_OFFERS
-sim.worlds.nba_expected_outcomes(nb.data.frame.head(), outcome="margin")   # exact E[margin | covariates] per offer
-sim.worlds.nba_scm(hidden_confounding=0.5)
+print(sim.worlds.NBA_OFFERS)
+print(sim.worlds.nba_expected_outcomes(nb.data.frame.head(), outcome="margin"))   # exact E[margin | covariates] per offer
+print(sim.worlds.nba_scm(hidden_confounding=0.5))
 ```
 
 ### campaign_2x2
@@ -270,8 +270,8 @@ contacted anyway) and non-delivery. Returns a `CampaignDataset` with `data`,
 from causal_finder import simulate as sim
 
 camp = sim.worlds.campaign_2x2(n_base=50_000, volume=8_000, contamination={"model": 0.1}, random_state=0)
-camp.truth.per_arm        # true ITT, CACE, ... per selection arm
-camp.truth.interaction    # true model effect (model minus rule)
+print(camp.truth.per_arm)        # true ITT, CACE, ... per selection arm
+print(camp.truth.interaction)    # true model effect (model minus rule)
 ```
 
 See [experiments](../experiments/README.md) for the estimator.

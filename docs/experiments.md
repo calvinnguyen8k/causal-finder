@@ -17,12 +17,12 @@ from causal_finder.experiments import CampaignEstimator
 ds = cf.simulate.worlds.campaign_2x2(
     holdout_share=0.2, contamination={"rule": 0.05, "model": 0.15}, contamination_by="baseline", random_state=0
 )
-ds.design  # FactorialCampaign(selection="selection_arm", assigned="group", contacted="contacted", ...)
+print(ds.design)  # FactorialCampaign(selection="selection_arm", assigned="group", contacted="contacted", ...)
 
 res = CampaignEstimator(ds.design, adjust="lin", naive=True).fit(ds.data).estimate()
-res.table()          # one row per quantity: estimate, se, interval, estimand, causal, note
-res.diagnostics      # contamination, who was contaminated, first stage, balance, sample ratio, ...
-ds.truth.per_arm     # the true ITT, CACE, per-protocol limit, ... for each arm
+print(res.table())          # one row per quantity: estimate, se, interval, estimand, causal, note
+print(res.diagnostics)      # contamination, who was contaminated, first stage, balance, sample ratio, ...
+print(ds.truth.per_arm)     # the true ITT, CACE, per-protocol limit, ... for each arm
 ```
 
 With your own data, describe the test and pass the design to the estimator:

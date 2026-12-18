@@ -47,12 +47,12 @@ churned = f.index[(f["offer"] == "none") & (f["churned_6m"] == 1)][:300].tolist(
 q = cf.Counterfactual(do={"offer": "fee_waiver"}, outcome="churned_6m", units=churned)
 
 res = FittedSCM(G, random_state=0).fit(ds.data).estimate(q)
-res.bounds          # per customer: bounds on P(would still have churned), valid under any noise model
+print(res.bounds)          # per customer: bounds on P(would still have churned), valid under any noise model
 
 res = FittedSCM(G, discrete="noise-model", random_state=0).fit(ds.data).estimate(q)
-res.estimate        # per customer: P(would still have churned), under the threshold noise model
-res.diagnostics     # mechanism_fit, noise_independence, identification
-ds.truth.counterfactual(q)   # simulation only: what each customer would really have done
+print(res.estimate)        # per customer: P(would still have churned), under the threshold noise model
+print(res.diagnostics)     # mechanism_fit, noise_independence, identification
+print(ds.truth.counterfactual(q))   # simulation only: what each customer would really have done
 ```
 
 - **Options:** `graph`, `mechanisms` (`"auto"` picks linear or boosting per
@@ -91,8 +91,8 @@ two = ds.data.subset(f["offer"].isin(["none", "fee_waiver"]).to_numpy())
 pq = cf.ProbabilityOfCausation("offer", "churned_6m", ("fee_waiver", "none"), measure="pns", outcome_value=0)
 
 b = PNSBounds(random_state=0).fit(two).estimate(pq)
-b.bounds, b.ci(0.9)                                   # identified set, and an interval covering it
-PNSBounds(monotone=True, random_state=0).fit(two).estimate(pq).estimate   # a point, if the offer never causes churn
+print(b.bounds, b.ci(0.9))                                   # identified set, and an interval covering it
+print(PNSBounds(monotone=True, random_state=0).fit(two).estimate(pq).estimate)   # a point, if the offer never causes churn
 ```
 
 - **Options:** `measure` on the query (`"pns"`, `"pn"`, `"ps"`),
@@ -125,9 +125,9 @@ sim = cf.simulate.simulate(scm, 4_000, random_state=0, treatment="t", outcome="y
 train, test = sim.split(test_size=0.25, random_state=0)
 
 m = ConformalITE(score="normalized", random_state=0).fit(train.data)
-m.predict_interval(test.data, cf.ITE("t", "y"), level=0.9)   # new units: ite, lower, upper
+print(m.predict_interval(test.data, cf.ITE("t", "y"), level=0.9))   # new units: ite, lower, upper
 res = m.estimate(cf.ITE("t", "y"))                            # calibration units, own outcome plugged in
-res.ci(0.9)
+print(res.ci(0.9))
 ```
 
 - **Options:** `score` (`"absolute"`, or `"normalized"` for wider intervals
@@ -151,5 +151,5 @@ from causal_finder.counterfactual import weighted_conformal_quantile
 rng = np.random.default_rng(0)
 scores = np.abs(rng.normal(size=500))           # calibration residuals
 w_cal = np.ones(500)                            # their weights
-weighted_conformal_quantile(scores, w_cal, w_test=np.array([1.0, 5.0]), level=0.9)   # a larger test weight gives a larger quantile (inf if too large)
+print(weighted_conformal_quantile(scores, w_cal, w_test=np.array([1.0, 5.0]), level=0.9))   # a larger test weight gives a larger quantile (inf if too large)
 ```

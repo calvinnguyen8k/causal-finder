@@ -37,10 +37,10 @@ ds = cf.simulate.worlds.churn(n=4_000, random_state=0)       # data with a known
 q = cf.ATE("offer", "churned_6m", contrast=("fee_waiver", "none"))
 
 res = cf.estimation.AIPW(random_state=0).fit(ds.data, graph=ds.graph).estimate(q)
-res.estimate, res.ci()          # the answer and its interval
-res.diagnostics                 # what was checked (overlap, balance, model fit, ...)
-res.assumptions                 # what the answer rests on, and which parts are untestable
-cf.evaluate.score(res, ds.truth)  # how far from the truth (simulated data only)
+print(res.estimate, res.ci())          # the answer and its interval
+print(res.diagnostics)                 # what was checked (overlap, balance, model fit, ...)
+print(res.assumptions)                 # what the answer rests on, and which parts are untestable
+print(cf.evaluate.score(res, ds.truth))  # how far from the truth (simulated data only)
 ```
 
 With your own data, replace the first line with

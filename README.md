@@ -63,17 +63,17 @@ import causal_finder as cf
 
 # A synthetic churn world: retention offers, churn as yes/no and as time to churn.
 ds = cf.simulate.worlds.churn(n=20_000, hidden_confounding=0.5, random_state=0)
-ds.data  # observed columns, with roles (treatment, outcome, covariates)
-ds.truth.admg  # true graph over observed variables (hidden confounding as <->)
+print(ds.data)  # observed columns, with roles (treatment, outcome, covariates)
+print(ds.truth.admg)  # true graph over observed variables (hidden confounding as <->)
 
 # Exact answers to causal questions, from the stored noise of every customer
-ds.truth.answer(cf.ATE("offer", "churned_6m", contrast=("fee_waiver", "none")))
-ds.truth.answer(cf.SurvivalEffect("offer", "churn", ("rate_bump", "none"), horizon=12, measure="rmst"))
-ds.truth.answer(cf.ITE("offer", "churned_6m", ("fee_waiver", "none")))  # per customer
+print(ds.truth.answer(cf.ATE("offer", "churned_6m", contrast=("fee_waiver", "none"))))
+print(ds.truth.answer(cf.SurvivalEffect("offer", "churn", ("rate_bump", "none"), horizon=12, measure="rmst")))
+print(ds.truth.answer(cf.ITE("offer", "churned_6m", ("fee_waiver", "none"))))  # per customer
 
 # Identification from a graph
 g = cf.DAG(edges=["u -> t", "u -> y", "t -> m", "m -> y"])
-cf.identify(g, "t", "y", hidden=["u"])  # front-door through m
+print(cf.identify(g, "t", "y", hidden=["u"]))  # front-door through m
 
 # Build your own world
 from causal_finder.simulate import SCM, Linear, Threshold, simulate
@@ -93,9 +93,9 @@ ds = simulate(
     linear_gaussian_scm(random_dag(8, random_state=0), noise="uniform", random_state=0), 5_000, random_state=0
 )
 res = PC(alpha=0.01).fit(ds.data).estimate()  # Markov equivalence class (CPDAG)
-cf.evaluate.score(res, ds.truth)  # SHD, adjacency and arrowhead precision/recall
-DirectLiNGAM().fit(ds.data).estimate().estimate  # a full DAG: non-Gaussian noise identifies directions
-BootstrapEnsemble(GES(), n_bootstrap=50).fit(ds.data).estimate().edge_confidence
+print(cf.evaluate.score(res, ds.truth))  # SHD, adjacency and arrowhead precision/recall
+print(DirectLiNGAM().fit(ds.data).estimate().estimate)  # a full DAG: non-Gaussian noise identifies directions
+print(BootstrapEnsemble(GES(), n_bootstrap=50, random_state=0).fit(ds.data).estimate().edge_confidence)
 ```
 
 PC, GES, a GES/PC hybrid, DirectLiNGAM, ICA-LiNGAM, NOTEARS, VAR-LiNGAM and
@@ -112,9 +112,9 @@ from causal_finder.estimation import AIPW, DML
 ds = cf.simulate.worlds.churn(n=20_000, random_state=0)
 est = AIPW(random_state=0).fit(ds.data, graph=ds.graph)  # adjustment set chosen from the graph
 res = est.estimate(cf.ATE("offer", "churned_6m", contrast=("fee_waiver", "none")))
-res.estimate, res.ci()  # about -0.036 (-0.048, -0.024); the truth here is -0.042
-res.diagnostics  # overlap, clipping, effective sample size, balance, nuisance fit
-est.estimate(cf.ATT("offer", "churned_6m", ("rate_bump", "none")))  # same fit, another question
+print(res.estimate, res.ci())  # about -0.036 (-0.048, -0.024); the truth here is -0.042
+print(res.diagnostics)  # overlap, clipping, effective sample size, balance, nuisance fit
+print(est.estimate(cf.ATT("offer", "churned_6m", ("rate_bump", "none"))))  # same fit, another question
 ```
 
 Difference in means, regression adjustment, IPW, AIPW and double machine
@@ -142,8 +142,8 @@ res = DRLearner(final_model="boosting", random_state=0).fit(train.data).estimate
 
 scores = res.predict(test.data)  # predicted uplift of each offer against no offer
 best = scores.idxmax(axis=1).where(scores.max(axis=1) > 0, "none")  # next best offer per customer
-uplift_report(res, test.data)  # Qini, AUUC, uplift in the top 10%, per offer; refuses training rows
-cate_calibration(res, test.data, arm="credit_card").summary()  # BLP and GATES on held-out data
+print(uplift_report(res, test.data))  # Qini, AUUC, uplift in the top 10%, per offer; refuses training rows
+print(cate_calibration(res, test.data, arm="credit_card").summary())  # BLP and GATES on held-out data
 ```
 
 S, T, X, R and DR learners for any number of arms, DR pointwise intervals with
@@ -161,9 +161,9 @@ from causal_finder.estimation import AIPW
 ds = cf.simulate.worlds.churn(n=20_000, random_state=0)
 est = AIPW(random_state=0).fit(ds.data, graph=ds.graph)
 s = est.sensitivity(cf.ATE("offer", "churned_6m", ("fee_waiver", "none")), benchmarks=["engagement"], data=ds.data)
-s.summary()  # robustness value: how strong a hidden confounder must be to explain the effect away
+print(s.summary())  # robustness value: how strong a hidden confounder must be to explain the effect away
 q = cf.ATE("offer", "churned_6m", ("fee_waiver", "none"))
-cf.validate.refute(AIPW(random_state=0), ds.data, query=q, graph=ds.graph)  # placebo, random common cause, subsets
+print(cf.validate.refute(AIPW(random_state=0), ds.data, query=q, graph=ds.graph))  # placebo, random common cause, subsets
 ```
 
 Omitted-variable bounds for AIPW and DML with any models (Chernozhukov et al.,
@@ -181,7 +181,7 @@ from causal_finder.experiments import CampaignEstimator
 # some holdouts were contacted anyway
 ds = cf.simulate.worlds.campaign_2x2(holdout_share=0.2, contamination=0.1, contamination_by="baseline")
 res = CampaignEstimator(ds.design, adjust="lin").fit(ds.data).estimate()
-res.table()  # campaign effect per arm (ITT and CACE), model effect, descriptive rows labelled as such
+print(res.table())  # campaign effect per arm (ITT and CACE), model effect, descriptive rows labelled as such
 ```
 
 The model effect is the interaction (B4 − B3) − (B2 − B1), not B4 − B2. ITT
@@ -202,7 +202,7 @@ from causal_finder.estimation import SurvivalAIPW
 
 ds = cf.simulate.worlds.churn(n=20_000, dropout=0.04, dropout_by=1.0)  # censoring that depends on engagement
 q = cf.SurvivalEffect("offer", "churn", ("fee_waiver", "none"), horizon=6.0, measure="rmst")
-SurvivalAIPW(random_state=0).fit(ds.data).estimate(q)  # months gained by month 6, censoring handled
+print(SurvivalAIPW(random_state=0).fit(ds.data).estimate(q))  # months gained by month 6, censoring handled
 ```
 
 Kaplan-Meier contrasts, inverse probability of censoring weighting and the
@@ -222,7 +222,7 @@ G = cf.DAG(sub.nodes, sub.edges)
 f = ds.data.frame
 churned = f.index[(f["offer"] == "none") & (f["churned_6m"] == 1)].tolist()
 q = cf.Counterfactual(do={"offer": "fee_waiver"}, outcome="churned_6m", units=churned)
-cf.counterfactual.FittedSCM(G, random_state=0).fit(ds.data).estimate(q).bounds  # would each have stayed?
+print(cf.counterfactual.FittedSCM(G, random_state=0).fit(ds.data).estimate(q).bounds)  # would each have stayed?
 ```
 
 `FittedSCM` answers "what would this customer have done" by abduction,
@@ -249,9 +249,9 @@ history = cf.CausalData(panel, unit="unit", time="time")
 
 sim = cf.futures.ScenarioSimulator(world.graph, horizon=8, draws=300, random_state=0).fit(history)
 push = sim.estimate(cf.Scenario("Retention push").at(32, x=cf.Ramp(3.0, over=3)))
-push.contrast(sim.estimate()).mean("y")  # effect per month, same draws in both scenarios
-cf.futures.rolling_origin(cf.futures.ScenarioSimulator(world.graph, draws=200), history,
-                          origins=[20, 24], horizon=4)  # refits on pre-origin rows only
+print(push.contrast(sim.estimate()).mean("y"))  # effect per month, same draws in both scenarios
+print(cf.futures.rolling_origin(cf.futures.ScenarioSimulator(world.graph, draws=200), history,
+                          origins=[20, 24], horizon=4))  # refits on pre-origin rows only
 ```
 
 Scenario forecasts from a temporal model fitted to history, or declared with
@@ -272,7 +272,7 @@ q = cf.Policy("offer", "margin", cost={"credit_card": 15, "personal_loan": 25, "
               budget_per_unit=6.0, max_share={"personal_loan": 0.10})
 res = cf.futures.DRPolicyLearner(random_state=0).fit(train).estimate(q)  # who gets which offer, within budget
 ev = cf.futures.evaluate_policies(test, {"learned": res}, cost=q.cost)  # doubly robust value on held-out rows
-ev.difference("learned", "observed")                                    # against what was actually done
+print(ev.difference("learned", "observed"))                                    # against what was actually done
 ```
 
 Policies give each customer one offer (or none) to maximise the mean
@@ -297,7 +297,7 @@ share = adj @ t / np.maximum(np.asarray(adj.sum(axis=1)).ravel(), 1)  # share of
 y = 1.0 * t + 2.0 * share + np.random.default_rng(0).normal(size=len(t))  # own effect 1, spillover 2
 data = cf.CausalData(pd.DataFrame({"t": t, "y": y}), treatment="t", outcome="y", network=adj)
 res = cf.agents.HajekExposure(design).fit(data).estimate(cf.NetworkEffects("t", "y", saturation=0.5))
-res.table(0.9)  # direct, spillover, total and overall effects, each with an interval
+print(res.table(0.9))  # direct, spillover, total and overall effects, each with an interval
 ```
 
 When customers influence each other, one randomised experiment can separate
@@ -323,7 +323,7 @@ with cf.parallel_backend("joblib", n_jobs=4):  # or "spark" for a cluster
     study = cf.validate.coverage_study(
         make_data, lambda: AIPW(random_state=0), cf.ATE("offer", "churned_6m", ("fee_waiver", "none")), n_reps=40
     )
-study.summary()  # coverage of the 95% intervals, bias, RMSE, SE ratio
+print(study.summary())  # coverage of the 95% intervals, bias, RMSE, SE ratio
 ```
 
 Cross-fitting folds, bootstrap resamples, refutation refits and coverage

@@ -27,8 +27,8 @@ data = ds.with_assignment("t", np.asarray(assignment.treatment)).data   # outcom
 
 q = cf.NetworkEffects("t", "y", saturation=0.5, baseline=0.0)
 res = agents.HajekExposure(design).fit(data).estimate(q)
-res.table(0.9)          # direct, spillover, total, overall with intervals
-ds.truth.answer(q)      # the true values in this world
+print(res.table(0.9))          # direct, spillover, total, overall with intervals
+print(ds.truth.answer(q))      # the true values in this world
 ```
 
 ## The effects
@@ -169,8 +169,8 @@ treated = np.asarray(design.draw(5).treatment)
 data = world.data(treated, outcome="activity")  # final-step activity, with the network
 
 q = cf.NetworkEffects("treated", "activity", saturation=0.5, baseline=0.25)
-world.network_effects(q, n_draws=20)  # exact effects of this population
-HajekExposure(design).fit(data).estimate(q).table(0.9)
+print(world.network_effects(q, n_draws=20))  # exact effects of this population
+print(HajekExposure(design).fit(data).estimate(q).table(0.9))
 
 
 # your own rule: read anything, write only the states
@@ -182,7 +182,7 @@ def update(ctx):
 
 x = np.random.default_rng(0).normal(size=1000)
 custom = NetworkDynamics(adj, update, init={"spend": 0.0}, steps=10, covariates={"x": x})
-custom.run(treated)["spend"]  # final spend of every agent
+print(custom.run(treated)["spend"])  # final spend of every agent
 ```
 
 - **Treatment freeze:** the treatment is assigned once, before step 0, and
