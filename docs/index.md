@@ -38,6 +38,10 @@ ds.truth.answer(res.query)              # the true effect in this world
 | [Agents](agents.md) | direct and spillover effects on networks, agent dynamics |
 | [Scale](scale.md) | joblib and Spark backends, MLflow tracking |
 
+Each folder of the package also has a short README with an example for every
+method in it, the options that matter, and when the method fails: start at
+[causal_finder/README.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/README.md).
+
 The [API reference](api/core.md) is generated from the docstrings. The
 [design document](design.md) explains the architecture and the roadmap.
 

@@ -1,0 +1,253 @@
+# `causal_finder.simulate`: worlds with known truth
+
+Every method in causal-finder is tested here first: you build (or pick) a
+structural causal model, draw data from it, fit a method, and compare the
+answer with the **exact** truth, which the simulator knows because it keeps
+every unit's noise.
+
+| Name | Use it to |
+|---|---|
+| [`SCM`](#scm) + [mechanisms](#mechanisms) + [noise](#noise) | write a world variable by variable |
+| [`simulate`, `SimulatedDataset`, `Truth`](#simulate-simulateddataset-and-truth) | draw data and get exact answers to any query |
+| [`random_dag`, `random_scm`, `linear_gaussian_scm`](#random-graphs-and-models) | random worlds for benchmarks |
+| [`linear_total_effect`](#linear_total_effect) | the closed-form effect in a linear world |
+| [`TemporalSCM`, `TemporalDataset`](#temporalscm-and-temporaldataset) | worlds over time, with lags and scenario truth |
+| [`NetworkSCM`, `NeighbourMean`, `networks`](#networkscm-and-neighbourmean) | worlds where units affect their neighbours |
+| [`worlds`](#ready-made-worlds) | ready-made banking worlds: churn, next best offer, campaign tests |
+
+All worlds are invented. None uses real bank data. All the examples below run
+as written (CI runs them), in order.
+
+```python
+import numpy as np
+
+import causal_finder as cf
+from causal_finder import simulate as sim
+from causal_finder.simulate import SCM, Categorical, Gaussian, Linear, Threshold
+```
+
+## SCM
+
+A dict of `{variable: mechanism}`. The graph is read from each mechanism's
+parents, so it must be acyclic. Mechanisms can be listed in any order.
+
+```python
+scm = SCM({
+    "age": Linear(intercept=40, noise=Gaussian(10)),
+    "segment": Categorical.from_probs(["mass", "affluent"], [0.7, 0.3]),
+    "offer": Threshold({"age": -0.03, "segment": {"affluent": 0.8}}, intercept=1.0),   # binary, confounded
+    "spend": Linear({"offer": 2.0, "age": 0.1, "segment": {"affluent": 5.0}}, noise=Gaussian(3)),
+})
+scm.graph                          # the DAG
+scm.sample(5, random_state=0)      # a plain DataFrame
+
+scm.do(offer=1)                    # intervene: offer set to 1 for everyone (a new SCM)
+scm.shift(age=5)                   # add 5 to age
+scm.cut("age", "offer")            # remove one edge (age no longer affects the offer)
+scm.policy("offer", lambda pa: (pa["age"] < 35).astype(int), parents=["age"])   # a rule that sets the offer
+scm.replace("spend", Linear({"offer": 3.0, "age": 0.1}, noise=Gaussian(3)))
+```
+
+`hidden=["u"]` marks unobserved variables (they are dropped from the data
+but kept in the truth). `sample_noise`, `evaluate` and `to_frame` are the
+steps `sample` runs, for when you need the noise itself.
+
+## Mechanisms
+
+Each mechanism says how one variable is made from its parents and its own
+noise. Categorical parents take one coefficient per level:
+`{"segment": {"affluent": 0.8}}`.
+
+| Mechanism | Variable | Form |
+|---|---|---|
+| `Linear(coefs, intercept, noise)` | continuous | `intercept + sum(coef * parent) + noise` |
+| `Additive(f, parents, noise)` | continuous | any `f(parents) + noise` |
+| `Threshold(coefs, intercept, noise)` | binary | `1[eta + noise > 0]` (logistic noise by default) |
+| `Bernoulli(p)` | binary root | 1 with probability `p` |
+| `Categorical(levels, scores, intercepts)` | categorical | Gumbel-max: `softmax(eta)` probabilities; `.from_probs(levels, probs)` for a root |
+| `Poisson(coefs, intercept)` | count | rate `exp(eta)` |
+| `WeibullTime(coefs, scale, shape)` | event time | Weibull proportional hazards; `exp(coef)` is a hazard ratio |
+| `Deterministic(f, parents)` | any | no noise, for derived columns |
+| `Custom(fn, parents, noise)` | any | `fn(parents, noise)` |
+
+```python
+from causal_finder.simulate import Additive, Bernoulli, Custom, Deterministic, Poisson, WeibullTime
+
+world = SCM({
+    "vip": Bernoulli(0.2),
+    "x": Additive(lambda pa: np.sin(pa["vip"] * 2.0), parents=["vip"], noise=Gaussian(1.0)),
+    "visits": Poisson({"x": 0.3}, intercept=1.0),
+    "churn_time": WeibullTime({"x": -0.5, "vip": -0.7}, scale=0.05, shape=1.2),
+    "churned_12m": Deterministic(lambda pa: (pa["churn_time"] <= 12).astype(int), parents=["churn_time"], kind="binary"),
+    "score": Custom(lambda pa, u: pa["x"] * u, parents=["x"], noise=Gaussian()),
+})
+world.sample(3, random_state=0)
+```
+
+Counterfactuals are exact for every mechanism: each unit keeps its noise under
+any intervention.
+
+## Noise
+
+Passed as `noise=` to mechanisms that take it: `Gaussian(scale)`,
+`Laplace(scale)`, `Logistic(scale)`, `StudentT(df, scale)`,
+`Uniform(low, high)`, `Uniform01()` (for inverse-CDF mechanisms),
+`Gumbel(k)` (used by `Categorical`), `Empirical(values)` (resample observed
+values, such as residuals).
+
+```python
+from causal_finder.simulate import Empirical, Laplace, StudentT, Uniform
+
+heavy = Linear({"age": 0.1}, noise=StudentT(df=3, scale=2.0))      # heavy tails
+lingam_friendly = Linear({"age": 0.1}, noise=Uniform(-1, 1))       # non-Gaussian: LiNGAM can orient it
+resampled = Linear({"age": 0.1}, noise=Empirical(np.random.default_rng(0).laplace(size=1_000)))
+```
+
+## simulate, SimulatedDataset and Truth
+
+`simulate(scm, n, treatment=, outcome=, covariates=)` draws `n` units and
+returns a `SimulatedDataset`:
+
+- `.data`: a `CausalData` with the roles set, ready for any method;
+- `.truth`: a `Truth` that answers any query exactly for these units;
+- `.graph`: the true DAG; `.split(test_size)` splits rows and truth together;
+- `.with_assignment(treatment, values)`: the same units and noise under a
+  different treatment assignment (for designed experiments).
+
+```python
+ds = sim.simulate(scm, 5_000, random_state=0, treatment="offer", outcome="spend", covariates=["age", "segment"])
+q = cf.ATE("offer", "spend")
+ds.truth.answer(q)                      # exact effect in this sample (2.0)
+
+res = cf.estimation.AIPW(random_state=0).fit(ds.data).estimate(q)
+cf.evaluate.score(res, ds.truth)        # error and coverage against the truth
+
+ds.truth.ite(cf.ITE("offer", "spend")).head()                    # each unit's own effect
+ds.truth.potential_outcomes("offer", "spend", arms=(0, 1)).head()
+ds.truth.counterfactual(cf.Counterfactual(do={"offer": 1}, outcome="spend", units=(0, 1, 2)))
+ds.truth.policy_value(lambda X: (X["age"] < 35).astype(int), "offer", "spend")
+train, test = ds.split(0.3, random_state=0)
+```
+
+`Truth` also answers `CATE`, `Uplift`, `ProbabilityOfCausation`,
+`SurvivalEffect`, `NetworkEffects` and `Structure` queries.
+
+## Random graphs and models
+
+```python
+dag = sim.random_dag(10, expected_degree=2.0, kind="er", random_state=0)     # also "scale_free", "layered"
+lin = sim.linear_gaussian_scm(dag, coef_range=(0.5, 1.5), noise="gaussian", random_state=0)
+mixed = sim.random_scm(dag, kinds={"binary": 0.3, "continuous": 0.7}, nonlinear=0.3, noise="mixed", random_state=0)
+bench = sim.simulate(lin, 2_000, random_state=0)
+```
+
+These live in `cf.simulate.generators` and are re-exported here.
+
+- `random_dag`: nodes are named `x0..x{n-1}` in a causal order.
+- `linear_gaussian_scm`: coefficients bounded away from zero, random signs;
+  `noise="uniform"` or `"laplace"` for LiNGAM tests.
+- `random_scm`: mixed types (`kinds` gives shares or a type per node),
+  a share of non-linear mechanisms, `hidden=` nodes for confounding tests.
+
+## linear_total_effect
+
+The total effect of one variable on another in a model whose mechanisms on
+the way are `Linear`: the sum over directed paths of the products of
+coefficients.
+
+```python
+sim.linear_total_effect(lin, "x0", "x9")
+```
+
+## TemporalSCM and TemporalDataset
+
+Mechanisms can read lags with `"name[t-k]"`; `init` gives starting values.
+
+```python
+tw = sim.TemporalSCM(
+    {
+        "x": Linear({"x[t-1]": 0.6}, intercept=0.5),
+        "y": Linear({"x": 1.0, "y[t-1]": 0.5, "x[t-1]": -0.3}, noise=Gaussian(0.7)),
+    },
+    init={"x": 0.0, "y": 0.0},
+)
+tw.graph                                     # a TimeGraph: (source, target, lag) edges
+panel = tw.simulate(n=100, n_steps=30, random_state=0)
+panel.frame.head()                           # unit, time, x, y
+
+ramp = cf.Scenario("ramp").at(20, x=cf.Ramp(3.0, over=3))
+panel.trajectory(ramp, "y")                   # every unit's exact path under the scenario (steps x units)
+panel.scenario_effect(ramp, None, "y")       # exact average effect per step, against no intervention
+```
+
+## NetworkSCM and NeighbourMean
+
+A world over the units of a fixed network. `NeighbourMean(source, adjacency)`
+is a unit's neighbours' average of `source`, which is how spillover enters.
+The number of units is fixed by the network.
+
+```python
+from causal_finder.simulate import NeighbourMean, NetworkSCM
+
+adj = sim.networks.watts_strogatz(500, k=4, p=0.1, random_state=0)
+nw = NetworkSCM(
+    {"t": Bernoulli(0.5), "share": NeighbourMean("t", adj), "y": Linear({"t": 1.0, "share": 2.0}, noise=Gaussian())},
+    adj,
+)
+nds = sim.simulate(nw, 500, random_state=0, treatment="t", outcome="y")
+nds.truth.answer(cf.NetworkEffects("t", "y", saturation=0.5, baseline=0.0))   # direct 1, spillover about 1
+```
+
+`sim.networks` has `erdos_renyi`, `watts_strogatz`, `barabasi_albert`, `grid`
+and `stochastic_block` (see [agents](../agents/README.md#networks)).
+
+## Ready-made worlds
+
+`cf.simulate.worlds` has three banking worlds, each with documented effects,
+confounding you can turn up, and exact truth.
+
+### churn
+
+Customers, three retention offers (`none`, `fee_waiver`, `rate_bump`),
+targeted on engagement and balance, and a Weibull churn time. Outcomes: yes/no
+`churned_6m`, and time to churn (`churn`, with `months_observed` and
+`churned`) with optional censoring.
+
+```python
+ch = sim.worlds.churn(n=4_000, random_state=0)
+ch.data.frame.head()
+ch.truth.answer(cf.ATE("offer", "churned_6m", ("fee_waiver", "none")))   # about -0.04
+
+sim.worlds.churn(n=2_000, randomized=True, random_state=0)            # a randomised test
+sim.worlds.churn(n=2_000, hidden_confounding=1.0, random_state=0)     # an unobserved driver of offer and churn
+sim.worlds.churn(n=2_000, dropout=0.04, dropout_by=1.0, random_state=0)   # censoring that depends on engagement
+sim.worlds.churn_scm()                                                # the SCM behind it
+```
+
+### nba_nbo
+
+Next best offer: four arms (`none`, `credit_card`, `personal_loan`,
+`savings_plus`) whose effects vary with age, income and digital use.
+Outcomes `converted` and `margin` (value net of the offer's cost).
+
+```python
+nb = sim.worlds.nba_nbo(n=4_000, random_state=0)
+sim.worlds.NBA_OFFERS
+sim.worlds.nba_expected_outcomes(nb.data.frame.head(), outcome="margin")   # exact E[margin | covariates] per offer
+sim.worlds.nba_scm(hidden_confounding=0.5)
+```
+
+### campaign_2x2
+
+A rule-versus-model campaign test with holdouts, contamination (holdouts
+contacted anyway) and non-delivery. Returns a `CampaignDataset` with `data`,
+`design` (a `FactorialCampaign`), `full` (latent per-customer quantities) and
+`truth` (a `CampaignTruth` with `per_arm` and `interaction`).
+
+```python
+camp = sim.worlds.campaign_2x2(n_base=50_000, volume=8_000, contamination={"model": 0.1}, random_state=0)
+camp.truth.per_arm        # true ITT, CACE, ... per selection arm
+camp.truth.interaction    # true model effect (model minus rule)
+```
+
+See [experiments](../experiments/README.md) for the estimator.
