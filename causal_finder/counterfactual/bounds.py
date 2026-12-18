@@ -72,6 +72,8 @@ class PNSBounds(_CrossFitted):
     outcome_model, propensity_model, n_folds, clip, random_state
         As in :class:`~causal_finder.estimation.AIPW`.
 
+    Notes
+    -----
     The query is :class:`~causal_finder.core.query.ProbabilityOfCausation`.
     The result's ``bounds`` is the estimated identified set ``(lower,
     upper)``; ``result.ci(level)`` is a confidence interval for that set.

@@ -168,6 +168,8 @@ class TemporalSCM:
     random_state : int, optional
         Seeds the parameter draws and the noise. Every run uses the same ones.
 
+    Notes
+    -----
     Build the model with :meth:`parameter`, :meth:`lever`, :meth:`add_equation`,
     :meth:`state`, :meth:`exogenous`, :meth:`empirical_path`,
     :meth:`mechanism` and :meth:`structural_rule`, then :meth:`run` scenarios.

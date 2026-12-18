@@ -131,6 +131,8 @@ class NOTEARS(Discoverer):
     variables, tiers, forbidden : as for :class:`PC`. Required edges are not
         supported.
 
+    Notes
+    -----
     Returns a DAG with weights in ``weights_``.
     """
 

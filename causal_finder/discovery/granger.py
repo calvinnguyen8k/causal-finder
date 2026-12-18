@@ -79,6 +79,8 @@ class Granger(Discoverer):
         Also test each variable's own past (autoregressive edges).
     variables : list, optional
 
+    Notes
+    -----
     Returns a :class:`TimeGraph`: for a significant pair, an edge at each lag
     whose coefficient is significant on its own, or at the most significant lag
     if none is. ``tests_`` holds every F-statistic and p-value.

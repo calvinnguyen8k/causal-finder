@@ -81,6 +81,8 @@ class ConformalITE(Estimator):
         Propensities are clipped to ``[clip, 1 - clip]`` in the weights.
     random_state : int, optional
 
+    Notes
+    -----
     ``estimate(ITE(...))`` returns a :class:`~causal_finder.core.result.CATEResult`
     for the calibration units: the estimate is each unit's effect with its
     observed outcome plugged in, and ``result.ci(level)`` gives per-unit

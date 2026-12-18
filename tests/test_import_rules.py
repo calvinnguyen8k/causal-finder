@@ -16,6 +16,7 @@ ALLOWED = {
     "counterfactual": {"core", "simulate", "estimation", "validate", "counterfactual"},
     "futures": {"core", "simulate", "estimation", "validate", "futures"},
     "agents": {"core", "simulate", "estimation", "validate", "agents"},
+    "tracking": {"core", "tracking"},
 }
 CORE_DEPS = {"numpy", "scipy", "pandas", "sklearn"}
 
@@ -78,6 +79,7 @@ def test_no_optional_dependency_imported_at_module_level():
         "contextlib",
         "contextvars",
         "uuid",
+        "pathlib",
     }
     bad = []
     for path in PKG.rglob("*.py"):

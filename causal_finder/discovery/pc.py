@@ -201,6 +201,8 @@ class PC(Discoverer):
         Columns to use; default all except ``unit`` and ``time``.
     tiers, required, forbidden : background knowledge, see :class:`Knowledge`.
 
+    Notes
+    -----
     Returns a CPDAG (``represents="cpdag"``): an undirected edge is one whose
     direction the data cannot determine.
 

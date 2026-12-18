@@ -530,7 +530,19 @@ class _SurvivalCrossFitted(_SurvivalBase):
         return Check("nuisance_models", "pass", value, message="cross-fitted nuisance models (see value)")
 
 
-_SHARED_PARAMS = """
+class SurvivalIPW(_SurvivalCrossFitted):
+    """Inverse propensity and inverse probability of censoring weighting.
+
+    For arm ``a`` and each grid time ``t``, ``S_a(t)`` is the weighted share
+    of customers observed beyond ``t``: weight ``1{A=a} / e_a(X)`` (normalised
+    within the arm) times ``1 / G_a(t | X)``, the inverse probability of
+    staying uncensored to ``t``. Consistent when the propensity and censoring
+    models are right. The standard error treats the cross-fitted weights as
+    known, which is conservative for correctly specified parametric models;
+    the coverage tests check it.
+
+    Parameters
+    ----------
     outcome : time-to-event variable, optional
         Default: the data's outcome if it is one, else the only one.
     horizon : float, optional
@@ -561,22 +573,6 @@ _SHARED_PARAMS = """
         picks ``"numeric"`` for the ``"boosting"`` shortcut.
     random_state : int, optional
         Seeds the folds and the default models.
-"""
-
-
-class SurvivalIPW(_SurvivalCrossFitted):
-    """Inverse propensity and inverse probability of censoring weighting.
-
-    For arm ``a`` and each grid time ``t``, ``S_a(t)`` is the weighted share
-    of customers observed beyond ``t``: weight ``1{A=a} / e_a(X)`` (normalised
-    within the arm) times ``1 / G_a(t | X)``, the inverse probability of
-    staying uncensored to ``t``. Consistent when the propensity and censoring
-    models are right. The standard error treats the cross-fitted weights as
-    known, which is conservative for correctly specified parametric models;
-    the coverage tests check it.
-
-    Parameters
-    ----------
     """
 
     _needs_event_model = False
@@ -681,6 +677,36 @@ class SurvivalAIPW(_SurvivalCrossFitted):
         the arm); ``"boosting"``: gradient boosting with Poisson loss. A
         custom regressor must accept ``sample_weight`` and fit a Poisson
         (or other non-negative rate) model.
+    outcome : time-to-event variable, optional
+        Default: the data's outcome if it is one, else the only one.
+    horizon : float, optional
+        Fit the hazard models for this horizon at ``fit`` time (otherwise
+        they are fitted, and cached, at the first query for each horizon);
+        also used by the default query.
+    covariates : columns, optional
+        The adjustment set (also the censoring model's inputs). Default:
+        from ``graph``, else the data's covariates.
+    propensity_model : "linear", "boosting" or a scikit-learn classifier
+        Default ``"linear"`` ((multinomial) logistic regression).
+    censoring_model : "linear", "boosting", a scikit-learn regressor, or None
+        Censoring rate given the covariates and the interval, per arm, fitted
+        like the event model. ``None`` assumes censoring independent of the
+        covariates within each arm (one rate per interval).
+    n_intervals : int
+        Intervals between 0 and the horizon on which the rates are constant.
+    n_folds : int
+        Cross-fitting folds (at least 2).
+    clip : float
+        Propensities are clipped to ``[clip, 1 - clip]``.
+    censoring_clip : float
+        Probabilities of staying uncensored are kept at or above this value
+        (the censoring weights at or below its inverse).
+    time_basis : "auto", "onehot" or "numeric"
+        How the rate models see time: one indicator per interval (for
+        linear models) or the interval's midpoint (for trees). ``"auto"``
+        picks ``"numeric"`` for the ``"boosting"`` shortcut.
+    random_state : int, optional
+        Seeds the folds and the default models.
     """
 
     def __init__(
@@ -788,7 +814,3 @@ class SurvivalAIPW(_SurvivalCrossFitted):
             ),
         ]
         return effect_result(query, est, se, "influence-function", checks, assumptions, self._provenance())
-
-
-SurvivalIPW.__doc__ = (SurvivalIPW.__doc__ or "").rstrip() + "\n" + _SHARED_PARAMS
-SurvivalAIPW.__doc__ = (SurvivalAIPW.__doc__ or "").rstrip() + "\n" + _SHARED_PARAMS

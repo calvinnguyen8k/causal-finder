@@ -1,4 +1,4 @@
-# Running at scale: execution backends
+# Running at scale: execution backends and MLflow tracking
 
 Most of the time in causal-finder goes into independent fits: cross-fitting
 folds, repeated cross-fitting, bootstrap resamples in discovery, refutation
@@ -71,3 +71,54 @@ the same numbers again, in a separate CI job with Java 17.
 - **Your own loops.** `cf.parallel_map(fn, items)` runs any loop on the
   current backend. Draw random numbers before calling it, and pass them in
   the items.
+
+## Tracking runs with MLflow
+
+`cf.tracking` logs results, coverage studies and benchmark runs to MLflow
+and reads them back. Install the extra with
+`pip install "causal-finder[mlflow]"` (the MLflow client, with what it needs
+for a local SQLite store; a full `mlflow` install works too).
+
+```python
+import mlflow
+
+import causal_finder as cf
+from causal_finder.estimation import AIPW, DRLearner
+
+mlflow.set_tracking_uri("sqlite:///mlflow.db")  # or your tracking server
+mlflow.set_experiment("churn-offers")
+
+ds = cf.simulate.worlds.churn(n=5_000, random_state=0)
+q = cf.ATE("offer", "churned_6m", ("fee_waiver", "none"))
+
+with mlflow.start_run(run_name="offer effect"):
+    for name, method in {"aipw": AIPW(random_state=0), "dr": DRLearner(random_state=0)}.items():
+        cf.tracking.log_result(method.fit(ds.data).estimate(q), key=name)
+    run_id = mlflow.active_run().info.run_id
+
+record = cf.tracking.load_result(run_id, key="aipw")  # equal to result.to_dict()
+```
+
+What a result logs:
+
+| MLflow | What |
+|---|---|
+| params | method, its settings (`param.*`), seed, rows, the query's fields (`query.*`) |
+| metrics | `estimate`, `se`, `ci95_lower`, `ci95_upper` (one per label for a table of effects, such as `estimate.spillover`), every numeric diagnostic value (`check.overlap.share_extreme`, ...), `diagnostics.n_warn`, `diagnostics.n_fail`, `runtime_seconds` |
+| tags | `causal_finder.result_type`, `causal_finder.worst_check`, `causal_finder.version` |
+| artifact | `causal_finder/result[-key].json`: the whole `result.to_dict()` |
+
+With `key`, every name is prefixed, so several results share one run.
+Without an active run, `log_result` starts a run and ends it; with `run_id`
+it logs into that run.
+
+- `log_coverage_study(study)`: the summary (coverage, band, bias, RMSE, SE
+  ratio, ...) as metrics and the replicates as an artifact;
+  `load_coverage_study` reads them back.
+- `log_benchmark(path_or_mapping, name, metrics=...)`: a benchmark's results,
+  such as `benchmarks/results/policy.json`, as an artifact, with headline
+  numbers you choose as metrics; `load_benchmark` reads it back.
+
+tests/test_tracking.py checks every round trip against a local SQLite
+store: the loaded records equal what was logged. MLflow sends usage
+telemetry unless `MLFLOW_DISABLE_TELEMETRY=true` is set; the tests set it.

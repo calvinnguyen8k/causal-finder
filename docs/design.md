@@ -1216,6 +1216,18 @@ tasks are handed out, in sequential order, so results do not depend on the
 backend (tests/test_parallel.py; a CI job runs the Spark checks). Tasks run
 their own inner loops sequentially. See docs/scale.md.
 
+As built in Phase 7 (part 2): `cf.tracking` (`mlflow` extra, imported
+lazily) logs a result's `to_dict()` as a run artifact plus searchable params
+(method, settings, seed, query), metrics (estimate, SE, interval, numeric
+diagnostics) and tags; `load_result` returns the same record. Coverage
+studies and benchmark result files have their own log and load functions.
+Round trips are tested on a local SQLite store in the CI `extras` job.
+
+As built in Phase 7 (part 3): a documentation site with mkdocs-material and
+mkdocstrings (`docs` extra): the guides in docs/, an API reference per
+subpackage generated from the numpy-style docstrings, and this document. CI
+builds it with `--strict`. Where it is hosted is not decided yet.
+
 ---
 
 ## 12. Open questions

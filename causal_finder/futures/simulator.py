@@ -62,6 +62,8 @@ class ScenarioSimulator(CausalMethod):
     random_state : int, optional
         Seeds the parameter draws and noise; the same for every scenario.
 
+    Notes
+    -----
     The data needs ``unit`` and ``time`` roles (``CausalData(df, unit=..., time=...)``),
     one row per unit and step, consecutive integer steps, and every unit
     observed at the last step. ``estimate(scenario)`` returns a

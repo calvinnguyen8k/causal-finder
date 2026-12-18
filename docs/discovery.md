@@ -134,10 +134,10 @@ higher). The test asserts "never further from the truth", not equality.
 
 ## Benchmarks
 
-- [`benchmarks/results/known_answers.md`](../benchmarks/results/known_answers.md):
+- [`benchmarks/results/known_answers.md`](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/known_answers.md):
   causalsim's audited known-answer benchmark, rerun with the same data and
   grading. No number is worse than causalsim 0.7.0's.
-- [`benchmarks/results/discovery.md`](../benchmarks/results/discovery.md):
+- [`benchmarks/results/discovery.md`](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/discovery.md):
   SHD, adjacency and arrowhead precision/recall and runtime over graph size
   (5, 10, 20), sample size (500, 2,000, 10,000), noise (Gaussian, uniform) and
   variable types (continuous, mixed, categorical), plus time series.
