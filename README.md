@@ -8,22 +8,53 @@ answer unit-level counterfactuals, and simulate scenarios and agents, with
 validation built into every result. The architecture is in
 [docs/design.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/design.md).
 
-**Status:** pre-alpha. Phase 1 (core types and simulation with known truth),
-Phase 2 (causal discovery), and from Phase 3 the average-effect estimators,
-the CATE learners, the uplift metrics, sensitivity analysis, refuters,
-instrumental variables, campaign experiments and survival effects (Phase 3b)
-are in place; counterfactuals come next (see the roadmap in the design doc).
+[![PyPI](https://img.shields.io/pypi/v/causal-finder)](https://pypi.org/project/causal-finder/)
+[![Python](https://img.shields.io/pypi/pyversions/causal-finder)](https://pypi.org/project/causal-finder/)
+[![tests](https://github.com/calvinnguyen8k/causal-finder/actions/workflows/test.yml/badge.svg)](https://github.com/calvinnguyen8k/causal-finder/actions/workflows/test.yml)
+[![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](https://github.com/calvinnguyen8k/causal-finder/blob/main/LICENSE)
 
-## Install (development)
+**Status:** alpha (0.1.0). Simulation, discovery, effect estimation,
+counterfactuals, scenarios and policy, network effects, validation and
+evaluation are all in place, and every method is tested against known truth.
+The API may still change between minor versions. See the
+[changelog](https://github.com/calvinnguyen8k/causal-finder/blob/main/CHANGELOG.md).
+
+## Install
 
 ```bash
-pip install -e ".[dev]"
-pytest                    # fast suite
-pytest -m slow            # large Monte Carlo checks
-pytest -m reference       # comparisons with reference libraries ("reference" extra)
+pip install causal-finder
 ```
 
-Core dependencies are NumPy, SciPy, pandas and scikit-learn only.
+Python 3.11 or newer. The core dependencies are NumPy, SciPy, pandas and
+scikit-learn only. Optional extras add more:
+
+```bash
+pip install "causal-finder[viz]"     # graph export to networkx (Graph.to_networkx)
+pip install "causal-finder[spark]"   # Spark execution backend (needs Java 17+)
+pip install "causal-finder[mlflow]"  # MLflow logging of results and benchmarks
+```
+
+The package installs as `causal-finder` and imports as `causal_finder`:
+
+```python
+import causal_finder as cf
+
+print(cf.__version__)
+```
+
+## What's inside
+
+| Area | Methods |
+|---|---|
+| Simulation | Structural causal models with mixed types, time lags, hidden confounders, interventions and network spillover; ready-made next-best-offer, churn and campaign worlds with the true effects stored |
+| Discovery | PC, GES, DirectLiNGAM, ICA-LiNGAM, VARLiNGAM, NOTEARS, Granger, bootstrap ensembles |
+| Average effects | Difference in means, regression adjustment, IPW, AIPW, double machine learning, IV (2SLS, Wald), campaign experiments, survival effects (time to churn) |
+| Uplift modelling | S, T, X, R and DR meta-learners for any number of offers; Qini, AUUC and uplift at top k%; calibration checks; next best offer per customer |
+| Counterfactuals | Abduction, action and prediction for individual units; probability of causation bounds |
+| Futures and policy | Scenario simulation over time, backtesting, policy learning under budgets |
+| Networks | Direct, spillover, total and overall effects with network-aware variance |
+| Validation | Overlap checks, sensitivity analysis, refutation tests, interval coverage studies |
+| Evaluation | SHD, edge precision and recall, bias and RMSE against the truth, PEHE, policy value |
 
 ## Quick look
 
@@ -91,7 +122,11 @@ coverage checks (`cf.validate.coverage_study`). Assumptions, failure modes,
 coverage results and the comparisons with DoubleML, EconML and DoWhy are in
 [docs/estimation.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/estimation.md).
 
-## Heterogeneous effects and uplift
+## Uplift modelling
+
+Which customers should get which offer? Uplift models estimate, for each customer,
+how much an offer changes the outcome compared with no offer, and the metrics score
+that ranking on held-out data.
 
 ```python
 from causal_finder.estimation import DRLearner, cate_calibration
@@ -281,10 +316,27 @@ machine, or Spark. The same seeds give the same numbers on every backend
 result to MLflow (estimate, interval, diagnostics, settings, and the full
 record, which loads back unchanged). See [docs/scale.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/scale.md).
 
+## Development
+
+To work on the library itself, install it from a clone of the repository:
+
+```bash
+git clone https://github.com/calvinnguyen8k/causal-finder.git
+cd causal-finder
+pip install -e ".[dev]"
+pytest                    # fast suite
+pytest -m slow            # large Monte Carlo checks
+pytest -m reference       # comparisons with reference libraries ("reference" extra)
+```
+
+Changes go in through pull requests; CI runs the tests on Linux, macOS and
+Windows.
+
 ## Documentation
 
 The guides are in [docs/](https://github.com/calvinnguyen8k/causal-finder/tree/main/docs) and every example in them runs in CI. To
-browse them with the API reference generated from the docstrings:
+browse them with the API reference generated from the docstrings, from a
+clone of the repository:
 
 ```bash
 pip install -e ".[docs]"
