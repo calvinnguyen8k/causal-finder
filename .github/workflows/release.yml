@@ -1,0 +1,103 @@
+name: release
+
+# Publishes to PyPI when a version tag (v0.1.0, ...) is pushed, or to TestPyPI or PyPI from the Actions tab.
+# Uses PyPI trusted publishing: no token is stored in the repository. See docs/releasing.md for the one-time
+# setup on PyPI and TestPyPI.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Where to publish"
+        type: choice
+        options: [testpypi, pypi]
+        default: testpypi
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: The tag matches the package version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(python -c "import re; print(re.search(r'__version__ = \"(.+)\"', open('causal_finder/_version.py').read()).group(1))")
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
+      - run: pip install build twine
+      - run: python -m build
+      - run: twine check --strict dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  check-install:
+    # The built wheel installs on its own (no repository checkout on the path) and runs an example.
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - run: pip install dist/*.whl
+        shell: bash
+      - name: Import and run an estimate
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          python - <<'EOF'
+          import causal_finder as cf
+          from causal_finder.estimation import AIPW
+          ds = cf.simulate.worlds.churn(n=5_000, random_state=0)
+          q = cf.ATE("offer", "churned_6m", ("fee_waiver", "none"))
+          res = AIPW(random_state=0).fit(ds.data).estimate(q)
+          lo, hi = res.ci(0.99)
+          assert lo <= ds.truth.answer(q) <= hi, (lo, hi, ds.truth.answer(q))
+          print(cf.__version__, res.estimate)
+          EOF
+
+  publish-testpypi:
+    needs: check-install
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'testpypi'
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/causal-finder
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  publish-pypi:
+    needs: check-install
+    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.target == 'pypi')
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/causal-finder
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

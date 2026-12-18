@@ -20,6 +20,7 @@ and the ``nuisance_fit`` diagnostic).
 
 from __future__ import annotations
 
+import inspect
 from typing import Any
 
 from sklearn.base import clone, is_classifier, is_regressor
@@ -58,8 +59,7 @@ def make_model(spec: Any, target: str, random_state: int | None = None):
             return cls(random_state=random_state, **BOOSTING)
         if spec == "linear":
             if discrete:
-                # C is so large that the fit is the (unpenalised) maximum likelihood estimate in practice
-                return make_pipeline(StandardScaler(), LogisticRegression(C=1e8, max_iter=5_000))
+                return make_pipeline(StandardScaler(), _logistic_mle())
             return LinearRegression()
         raise ValueError(f"model shortcut must be one of {SHORTCUTS}, got {spec!r}")
     if not (hasattr(spec, "fit") and hasattr(spec, "predict")):
@@ -80,3 +80,13 @@ def describe(model) -> str:
     if steps:
         return " > ".join(type(s).__name__ for _, s in steps)
     return type(model).__name__
+
+
+def _logistic_mle() -> LogisticRegression:
+    """Logistic regression with so little penalty that the fit is the maximum likelihood estimate in practice.
+
+    scikit-learn 1.10 replaced ``C`` (deprecated, removed in 1.14) with ``alpha = 1 / C``; both give the same fit.
+    """
+    if "alpha" in inspect.signature(LogisticRegression).parameters:
+        return LogisticRegression(alpha=1e-8, max_iter=5_000)
+    return LogisticRegression(C=1e8, max_iter=5_000)
