@@ -333,6 +333,17 @@ machine, or Spark. The same seeds give the same numbers on every backend
 result to MLflow (estimate, interval, diagnostics, settings, and the full
 record, which loads back unchanged). See [docs/scale.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/scale.md).
 
+## Benchmark suite
+
+[benchmarks/suite](https://github.com/calvinnguyen8k/causal-finder/tree/main/benchmarks/suite)
+holds eight named tasks with frozen seeds (ATE, CATE, uplift, a contaminated
+campaign test, and discovery), run on the same data with causal-finder,
+EconML, CausalML, DoWhy, causal-learn and lingam and scored against the known
+truth. Comparisons are paired by seed with 95% intervals; see the
+[leaderboard](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/suite/v1/LEADERBOARD.md).
+The tasks are causal-finder's own simulators, so read the results as
+behaviour on these worlds, not on real data.
+
 ## Development
 
 To work on the library itself, install it from a clone of the repository:

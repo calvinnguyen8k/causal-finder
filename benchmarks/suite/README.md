@@ -1,0 +1,120 @@
+# causal-finder benchmark suite
+
+A fixed, versioned set of named tasks with frozen seeds. causal-finder and the
+reference libraries (EconML, CausalML, DoWhy, causal-learn, lingam) run on the
+same data and are scored against the known truth. Anyone can rerun it and cite
+it. The design is in [docs/design.md, Section 9.1](../../docs/design.md). The
+suite is not part of the installed package, and library code never imports it.
+
+The latest results are in
+[`benchmarks/results/suite/v1/LEADERBOARD.md`](../results/suite/v1/LEADERBOARD.md).
+
+## Tasks, version 1
+
+| Task | Data | Estimand | Primary score |
+|---|---|---|---|
+| `ate-churn-confounded` | `churn` world, fee waiver versus nothing, observational, 4,000 rows | ATE on the 6-month churn rate | absolute error |
+| `ate-weak-overlap` | four covariates, propensities near 0 and 1, outcome non-linear in the covariates, 4,000 rows | ATE (about 2) | absolute error |
+| `ate-hidden-confounder` | `churn(hidden_confounding=0.5)` | ATE; every backdoor method is biased | absolute error; also whether causal-finder's sensitivity bounds contain the truth |
+| `cate-nbo-multiarm` | `nba_nbo` world, four arms, observational, 8,000 rows | CATE of each offer versus none, on 30% held-out rows | PEHE (averaged over offers); policy regret |
+| `uplift-random-campaign` | `nba_nbo(randomized=True)`, credit card versus nothing, about 8,000 rows | uplift ranking on 30% held-out rows | Qini of the true uplift (1 = perfect ranking, 0 = random) |
+| `campaign-2x2-contaminated` | `campaign_2x2`, rule versus model, 30% holdouts; 10% of rule and 15% of model holdouts contacted anyway, mostly those likely to convert | ITT and CACE per arm, model effect | absolute error of the model effect; coverage of each quantity |
+| `discovery-linear-gaussian` | random linear-Gaussian SCM, 10 nodes, expected degree 2, 1,000 rows | CPDAG | structural Hamming distance (SHD) |
+| `discovery-linear-nongaussian` | the same with uniform noise | DAG | SHD |
+
+Each task's code is in [`cfbench/tasks.py`](cfbench/tasks.py). All tasks
+share one numeric layout: covariates, treatment `t` (0 = control), outcome `y`.
+The campaign task also has `arm` and `z` (assigned to the campaign; `t` is
+actual contact).
+
+## Protocol
+
+- 50 seeds per task, frozen (1000 to 1049). The data are drawn once per seed
+  and every method sees the same numbers.
+- CATE and uplift methods are fitted on 70% of the rows and scored on the other
+  30%, never on training rows.
+- Two configurations where a library allows it: `default` (the library's own
+  defaults) and `shared` (the same scikit-learn gradient boosting, with
+  causal-finder's fixed `BOOSTING` settings, for every nuisance model; CausalML's
+  `shared` also uses a cross-fitted propensity). CausalML has no default
+  outcome learner, so it gets the shared one in both configurations. Nothing is
+  tuned on the benchmark seeds.
+- Comparisons are paired by seed: the mean difference in the primary score
+  against causal-finder's baseline method for the task, with a 95% t-interval.
+  The leaderboard calls a difference only when that interval excludes zero.
+  Otherwise it says "no detectable difference".
+- Failures (exceptions, non-finite numbers, wrong shapes) are counted and shown,
+  with the first error, not dropped.
+- Runtime is wall-clock seconds with one thread per method
+  (`OMP_NUM_THREADS=1`). The leaderboard states the hardware.
+- Where a method estimates something other than the task's estimand, the
+  leaderboard says so in a note. For example, DML's partially linear model
+  estimates a variance-weighted average effect.
+
+## Running
+
+```bash
+pip install -e .
+pip install -r benchmarks/suite/requirements.txt
+pip install --no-deps lingam==1.13.0 causalml==0.18.0 forestci==0.9
+
+python benchmarks/suite/run.py --jobs 4                     # everything installed, all 50 seeds
+python benchmarks/suite/run.py --tasks ate-weak-overlap --seeds 5 --libraries cf,econml
+python benchmarks/suite/run.py --leaderboard-only benchmarks/results/suite/v1/0.1.1.json
+```
+
+Results go to `benchmarks/results/suite/<suite version>/<causal-finder version>.json`,
+together with the regenerated `LEADERBOARD.md`. The JSON holds every run (task,
+seed, method, status, runtime, scores), every library's version and the
+hardware. A full run takes about an hour on 4 CPUs.
+
+CI runs a smoke version (2 seeds, every task and library) when
+`benchmarks/suite/`, the simulators or this suite's tests change
+(`.github/workflows/benchmark-suite.yml`). Full runs are local, and their
+results are committed.
+
+## Dataset snapshots
+
+```bash
+python benchmarks/suite/build.py --version v1              # writes benchmarks/suite/data/v1/ (about 50 MB)
+python benchmarks/suite/build.py --version v1 --archive    # also cfbench-v1.zip, for Zenodo
+python benchmarks/suite/build.py --version v1 --check      # regenerate, compare with manifest-v1.json
+```
+
+Each task and seed becomes `data.csv.gz`, `truth.json`, and, depending on the
+task, `rows.csv.gz` (per-row true effects) or `graph.csv` (true edges). The
+folder also gets a `manifest.json` and a dataset card (`README.md`). The data
+licence is CC-BY-4.0. The code is Apache-2.0.
+
+The data are not committed (too large for git), but their checksums are, in
+[`manifest-v1.json`](manifest-v1.json). It holds the SHA-256 of each file and a
+fingerprint (the same content with 6 significant digits). A fast test
+regenerates two seeds per task and compares fingerprints, so a change to a
+simulator that alters a task fails CI. Such a change has to become suite `v2`,
+and `v1` stays reproducible from its release. Files are byte-for-byte
+reproducible on one machine. Between CPUs, numpy's vectorised `exp` and `sin`
+can differ in the last bit, which is why the check uses fingerprints.
+
+Publishing the archive (Zenodo first, for a DOI; optionally a Hugging Face
+mirror) is done by the maintainer from their own accounts.
+
+## Adding a method or a library
+
+Write an adapter in [`cfbench/adapters/`](cfbench/adapters): a function
+`run(task_data, seed)` that returns the family's record (see the adapters'
+`__init__.py`), listed as a `Method(library, name, config, tasks, run, note)`.
+Fit on `task_data.train` rows only for CATE and uplift tasks. A new library
+also goes in `LIBRARIES` and `requirements.txt`.
+
+## What this suite can and cannot show
+
+- **Home advantage.** The worlds are causal-finder's own simulators, and its
+  methods were tested on them. The tasks and scoring were fixed in the design
+  note before any method ran on them, and the generator code is public. A later
+  version can add an outside semi-synthetic dataset (for example IHDP or ACIC)
+  once its licence is checked.
+- Results describe these data-generating processes, not real data.
+- Fifty seeds detect large differences only. The paired intervals say how
+  large a difference could be hidden.
+- Defaults differ in what they estimate. The notes in the leaderboard say
+  where.

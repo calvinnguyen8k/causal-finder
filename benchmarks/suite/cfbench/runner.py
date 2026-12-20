@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The causal-finder authors
+"""Run methods on tasks and seeds; collect scored records with library versions and hardware."""
+
+from __future__ import annotations
+
+import datetime as _dt
+import importlib.metadata as _md
+import math
+import os
+import platform
+import time
+import traceback
+import warnings
+from concurrent.futures import ProcessPoolExecutor
+
+from . import SUITE_VERSION
+from .adapters import _MODULES, methods
+from .scoring import score
+from .tasks import TASKS, make
+
+DISTRIBUTIONS = {
+    "causal-finder": "causal-finder",
+    "econml": "econml",
+    "causalml": "causalml",
+    "dowhy": "dowhy",
+    "causal-learn": "causal-learn",
+    "lingam": "lingam",
+}
+SUPPORT = ("numpy", "pandas", "scipy", "scikit-learn")
+
+
+def versions(libraries) -> dict[str, str]:
+    out = {}
+    for name in (*libraries, *SUPPORT):
+        dist = DISTRIBUTIONS.get(name, name)
+        try:
+            out[name] = _md.version(dist)
+        except _md.PackageNotFoundError:
+            out[name] = "not installed"
+    return out
+
+
+def hardware() -> dict[str, str]:
+    cpu = platform.processor() or platform.machine()
+    try:
+        with open("/proc/cpuinfo") as fh:
+            for line in fh:
+                if line.startswith("model name"):
+                    cpu = line.split(":", 1)[1].strip()
+                    break
+    except OSError:
+        pass
+    return {
+        "cpu": cpu,
+        "cpus": str(os.cpu_count()),
+        "os": platform.platform(),
+        "python": platform.python_version(),
+        "threads_per_method": os.environ.get("OMP_NUM_THREADS", "unset"),
+    }
+
+
+def _clean(x):
+    """JSON-friendly: NaN becomes None; floats keep 6 significant digits."""
+    if isinstance(x, float):
+        return None if not math.isfinite(x) else float(f"{x:.6g}")
+    return x
+
+
+def run_unit(task: str, seed: int, libraries: tuple[str, ...], only: tuple[str, ...] = ()) -> list[dict]:
+    """Every method of the given libraries on one seed of one task (the data are drawn once)."""
+    warnings.simplefilter("ignore")
+    td = make(task, seed)
+    out = []
+    for m in methods(libraries):
+        if task not in m.tasks or (only and m.key not in only):
+            continue
+        rec = {"task": task, "seed": seed, "method": m.key}
+        t0 = time.perf_counter()
+        try:
+            raw = m.run(td, seed)
+            rec["runtime"] = time.perf_counter() - t0
+            rec.update(score(raw, td))
+            rec["status"] = "ok"
+        except Exception as exc:  # noqa: BLE001 - a failure is a result, recorded and counted
+            rec.setdefault("runtime", time.perf_counter() - t0)
+            rec["status"] = "failed"
+            rec["error"] = f"{type(exc).__name__}: {exc}"[:300]
+            rec["traceback"] = traceback.format_exc(limit=3)[-1000:]
+        out.append({k: _clean(v) for k, v in rec.items()})
+    return out
+
+
+def run(tasks, seeds, libraries, jobs: int = 1, only=(), progress=None) -> dict:
+    """Run and return the results document (see ``benchmarks/suite/README.md`` for its layout)."""
+    libraries = tuple(libraries)
+    unknown = set(libraries) - set(_MODULES)
+    if unknown:
+        raise ValueError(f"unknown libraries {sorted(unknown)}; known: {list(_MODULES)}")
+    tasks = list(tasks)
+    units = [(t, s) for t in tasks for s in seeds]
+    results = []
+    started = time.perf_counter()
+    if jobs == 1:
+        for i, (t, s) in enumerate(units):
+            results += run_unit(t, s, libraries, tuple(only))
+            if progress:
+                progress(i + 1, len(units), t, s)
+    else:
+        with ProcessPoolExecutor(jobs) as pool:
+            futs = [pool.submit(run_unit, t, s, libraries, tuple(only)) for t, s in units]
+            for i, f in enumerate(futs):
+                results += f.result()
+                if progress:
+                    progress(i + 1, len(units), *units[i])
+    meta: dict[str, dict] = {}
+    for m in methods(libraries):  # one method key can have one adapter per task family
+        for t in m.tasks:
+            if t in tasks:
+                entry = meta.setdefault(
+                    m.key, {"library": m.library, "name": m.name, "config": m.config, "notes": {}, "tasks": []}
+                )
+                entry["tasks"].append(t)
+                if m.note:
+                    entry["notes"][t] = m.note
+    return {
+        "suite_version": SUITE_VERSION,
+        "created": _dt.datetime.now(_dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "versions": versions(libraries),
+        "hardware": hardware(),
+        "seeds": list(seeds),
+        "tasks": {
+            t: {
+                "family": TASKS[t].family,
+                "description": TASKS[t].description,
+                "primary": TASKS[t].primary,
+                "lower_is_better": TASKS[t].lower_is_better,
+            }
+            for t in tasks
+        },
+        "methods": meta,
+        "wall_clock_seconds": round(time.perf_counter() - started, 1),
+        "results": results,
+    }
