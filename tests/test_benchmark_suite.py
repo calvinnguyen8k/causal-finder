@@ -166,6 +166,8 @@ def test_leaderboard_renders_every_task():
 
 @pytest.mark.reference
 def test_reference_adapters_run_on_every_task():
+    for module in ("econml", "causalml", "dowhy", "causallearn", "lingam"):
+        pytest.importorskip(module)
     from cfbench.adapters import LIBRARIES
 
     for task in TASKS:
