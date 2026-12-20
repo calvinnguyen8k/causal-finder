@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-20)
+
+Planning and reading campaign tests, and a public benchmark suite.
 
 ### Added
 - Planning a campaign test before it runs (`cf.experiments`): `CampaignPlan`,
