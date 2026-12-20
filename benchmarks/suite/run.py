@@ -6,7 +6,7 @@
     python benchmarks/suite/run.py --tasks ate-weak-overlap --seeds 2 --libraries cf,econml
     python benchmarks/suite/run.py --leaderboard-only results.json  # regenerate LEADERBOARD.md
 
-Results go to ``benchmarks/results/suite/<suite version>/<causal-finder version>.json`` and
+Results go to ``benchmarks/results/suite/<suite version>/<causal-finder version>+<commit>.json`` and
 ``LEADERBOARD.md`` next to it, unless ``--out`` says otherwise.
 """
 
@@ -39,6 +39,13 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def _installed(lib: str) -> bool:
     return importlib.util.find_spec(IMPORT_NAME.get(lib, lib)) is not None
+
+
+def dump(doc: dict) -> str:
+    """JSON with one line per run, so diffs and file sizes stay small."""
+    head = {k: v for k, v in doc.items() if k != "results"}
+    rows = ",\n".join("  " + json.dumps(r) for r in doc["results"])
+    return json.dumps(head, indent=1)[:-2] + ',\n "results": [\n' + rows + "\n ]\n}\n"
 
 
 def main(argv=None) -> int:
@@ -78,11 +85,10 @@ def main(argv=None) -> int:
         print(f"[{i}/{n}] {task} seed {seed}", file=sys.stderr, flush=True)
 
     doc = run(tasks, SEEDS[: a.seeds], libs, jobs=a.jobs, only=only, progress=progress)
-    out = (
-        a.out or ROOT / "benchmarks" / "results" / "suite" / SUITE_VERSION / f"{doc['versions']['causal-finder']}.json"
-    )
+    name = doc["versions"]["causal-finder"] + (f"+{doc['commit']}" if doc.get("commit") else "")
+    out = a.out or ROOT / "benchmarks" / "results" / "suite" / SUITE_VERSION / f"{name}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(doc, indent=1) + "\n")
+    out.write_text(dump(doc))
     (out.parent / "LEADERBOARD.md").write_text(to_markdown(doc))
     failed = sum(r["status"] != "ok" for r in doc["results"])
     print(f"{len(doc['results'])} runs, {failed} failed, {doc['wall_clock_seconds']} s; wrote {out}", file=sys.stderr)

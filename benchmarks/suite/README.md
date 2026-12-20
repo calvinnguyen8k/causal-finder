@@ -9,6 +9,34 @@ suite is not part of the installed package, and library code never imports it.
 The latest results are in
 [`benchmarks/results/suite/v1/LEADERBOARD.md`](../results/suite/v1/LEADERBOARD.md).
 
+## First results (v1, 50 seeds, commit 93d2968)
+
+All 3,600 runs finished without a failure. Paired differences with 95%
+intervals are in the leaderboard; the main points:
+
+- **Where causal-finder is behind.** Under weak overlap, its default AIPW has
+  a larger absolute error (0.085) than its own partially linear DML (0.048),
+  CausalML's X-learner (0.046) and EconML's `LinearDML` with the shared
+  learners (0.042); the intervals exclude zero. Its PC orients fewer edges
+  correctly than causal-learn's PC (SHD 3.56 against 2.96, same adjacencies),
+  so the orientation rules are worth revisiting.
+- **No detectable difference** on the confounded churn ATE among
+  causal-finder, EconML, DoWhy and CausalML's DR learner with a cross-fitted
+  propensity; on the campaign task (causal-finder and DoWhy agree exactly
+  without adjustment); on DirectLiNGAM (identical to lingam's); and between
+  GES implementations (identical).
+- **Where causal-finder is ahead.** Its DR learner has the lowest PEHE on the
+  multi-arm CATE task (tied with EconML's `LinearDRLearner`) and the best
+  uplift ranking (Qini against the truth 0.99, against 0.85 to 0.94 for the
+  others). These are its own simulators: see *What this suite can and
+  cannot show* below.
+- **Defaults matter.** CausalML's DR learner with its own propensity is off
+  by 0.18 on the churn ATE (8% coverage); with a cross-fitted, clipped
+  propensity it is in line with the others.
+- With a hidden confounder every method is biased (coverage 58% to 82%, 12%
+  for CausalML's DR learner with its own propensity);
+  causal-finder's sensitivity bounds contain the truth in 96% of seeds.
+
 ## Tasks, version 1
 
 | Task | Data | Estimand | Primary score |
@@ -60,10 +88,10 @@ pip install --no-deps lingam==1.13.0 causalml==0.18.0 forestci==0.9
 
 python benchmarks/suite/run.py --jobs 4                     # everything installed, all 50 seeds
 python benchmarks/suite/run.py --tasks ate-weak-overlap --seeds 5 --libraries cf,econml
-python benchmarks/suite/run.py --leaderboard-only benchmarks/results/suite/v1/0.1.1.json
+python benchmarks/suite/run.py --leaderboard-only benchmarks/results/suite/v1/0.1.1+93d2968.json
 ```
 
-Results go to `benchmarks/results/suite/<suite version>/<causal-finder version>.json`,
+Results go to `benchmarks/results/suite/<suite version>/<causal-finder version>+<commit>.json`,
 together with the regenerated `LEADERBOARD.md`. The JSON holds every run (task,
 seed, method, status, runtime, scores), every library's version and the
 hardware. A full run takes about an hour on 4 CPUs.

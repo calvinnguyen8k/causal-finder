@@ -9,10 +9,12 @@ import importlib.metadata as _md
 import math
 import os
 import platform
+import subprocess
 import time
 import traceback
 import warnings
 from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
 
 from . import SUITE_VERSION
 from .adapters import _MODULES, methods
@@ -39,6 +41,25 @@ def versions(libraries) -> dict[str, str]:
         except _md.PackageNotFoundError:
             out[name] = "not installed"
     return out
+
+
+def git_commit() -> str | None:
+    """The checkout's short commit, with "-dirty" if the package or the suite has uncommitted changes."""
+    root = Path(__file__).resolve().parents[3]
+    try:
+        head = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"], cwd=root, capture_output=True, text=True, check=True
+        ).stdout.strip()
+        dirty = subprocess.run(
+            ["git", "status", "--porcelain", "--", "causal_finder", "benchmarks/suite"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return head + ("-dirty" if dirty else "")
 
 
 def hardware() -> dict[str, str]:
@@ -127,6 +148,7 @@ def run(tasks, seeds, libraries, jobs: int = 1, only=(), progress=None) -> dict:
         "suite_version": SUITE_VERSION,
         "created": _dt.datetime.now(_dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "versions": versions(libraries),
+        "commit": git_commit(),
         "hardware": hardware(),
         "seeds": list(seeds),
         "tasks": {

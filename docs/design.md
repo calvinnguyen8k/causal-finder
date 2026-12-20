@@ -906,7 +906,10 @@ makes its DR learner unstable under weak overlap; the `shared`
 configuration uses a cross-fitted, clipped propensity. The manifest keeps a
 SHA-256 per file and a 6-significant-digit fingerprint, and the regeneration
 test compares fingerprints, because numpy's vectorised `exp` and `sin` can
-differ in the last bit between CPUs.
+differ in the last bit between CPUs. First results (50 seeds, no failures)
+are in `benchmarks/results/suite/v1/`; they show two places where
+causal-finder is behind (AIPW under weak overlap, PC's orientations), listed
+in `benchmarks/suite/README.md`.
 
 ---
 
