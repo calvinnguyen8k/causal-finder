@@ -9,11 +9,22 @@ scikit-learn>=1.6,<1.10
 econml==0.17.1
 dowhy==0.14
 causal-learn==0.1.4.8
-# imported by lingam
+# lingam's own dependencies, without its scipy pin
 semopy
 psy
 pygam
 autograd
-# imported by CausalML
+graphviz
+networkx
+statsmodels
+matplotlib
+# CausalML's own dependencies, without its pins
 xgboost
 pathos
+dill
+seaborn
+tqdm
+shap
+lightgbm
+pydot
+packaging
