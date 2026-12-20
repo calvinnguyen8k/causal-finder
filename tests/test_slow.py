@@ -19,7 +19,8 @@ def test_do_sampling_z_scores_are_standard_normal():
         rng = np.random.default_rng(seed)
         dag = random_dag(8, 2.5, random_state=seed, kind=["er", "scale_free", "layered"][seed % 3])
         scm = linear_gaussian_scm(dag, noise=["gaussian", "uniform", "laplace"][seed % 3], random_state=seed)
-        pairs = [(a, b) for a in dag.nodes for b in dag.descendants(a)]
+        # sorted: set order follows the per-process hash seed, which made the pairs (and the result) vary by run
+        pairs = [(a, b) for a in sorted(dag.nodes) for b in sorted(dag.descendants(a))]
         if not pairs:
             continue
         t, y = pairs[rng.integers(len(pairs))]
