@@ -81,6 +81,7 @@ def test_no_optional_dependency_imported_at_module_level():
         "uuid",
         "pathlib",
         "inspect",
+        "html",
     }
     bad = []
     for path in PKG.rglob("*.py"):

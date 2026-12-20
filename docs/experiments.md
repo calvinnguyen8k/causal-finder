@@ -228,6 +228,22 @@ the first contact absorbs part of the effect and biases it, and
 `holdout_balance[arm]` warns. With many covariates and few customers the
 adjustment can widen the interval; the check warns then too.
 
+## One readout per test
+
+`cf.experiments.report(result, plan=None, better="higher", uplift=None)`
+formats a finished test as Markdown (`to_markdown()`) or a standalone HTML
+page (`to_html()`), in seven sections: design, answer, sensitivity, checks,
+assumptions, descriptive rows and model ranking. Its sentences follow the
+intervals only: a direction is stated when the 95% interval excludes zero,
+and otherwise the report says the test cannot tell the effect from zero.
+`better="lower"` (churn) flips which direction is good, and which arm's
+targeting a model effect favours. With the `plan` the test was designed
+with, it compares the planned and achieved standard errors, which shows
+whether the test was as precise as intended. It adds no estimate or test of
+its own, repeats every warning first, and keeps the descriptive rows in
+their own section. See the [package README](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/experiments/README.md#report-one-readout-per-test)
+for an example.
+
 ## Validation
 
 Known truth (tests/test_campaign.py, tests/test_iv.py):
@@ -271,6 +287,13 @@ Variance reduction (tests/test_cuped.py):
 | `cupac` predictions | identical when assignment is shuffled (the learner never sees it) |
 
 `cuped()` equals ANCOVA by least squares (and statsmodels' OLS) to 1e-9.
+
+Report (tests/test_report.py): on worlds with and without effects, every
+sentence states a direction exactly when its interval excludes zero;
+`better="lower"` flips which arm a model effect favours; warnings come
+first; every check and assumption appears; descriptive rows never appear
+among the effects; planned standard errors agree with the achieved ones
+within 15% when the plan matches the test; HTML escapes names from the data.
 
 Power references: one arm with a continuous outcome equals statsmodels'
 `NormalIndPower` (power and sample size) to 1e-12; with a rate, statsmodels'

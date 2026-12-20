@@ -26,6 +26,7 @@ It answers:
 | [`CampaignResult`](#campaignresult) | the table of effects, with diagnostics |
 | [`CampaignPlan`, `power`](#campaignplan-and-power-before-the-test) | power, minimum detectable effect (MDE) and sample size before the test runs |
 | [`cuped`, `adjust="cupac"`](#variance-reduction-cuped-and-cupac) | narrower intervals from pre-period data |
+| [`report`](#report-one-readout-per-test) | the whole result as one readout, in Markdown or HTML |
 
 The longer guide is [docs/experiments.md](../../docs/experiments.md).
 
@@ -128,7 +129,9 @@ as-treated, selection differences) are descriptive or biased and say so in
 their `note`.
 
 `res.mde()` gives the smallest effect each causal row could have detected,
-from the test's own standard errors (see below).
+from the test's own standard errors (see below). `res.arms` has one row per
+arm: customers in holdout and campaign, achieved and planned holdout share,
+holdout mean, contamination, non-delivery and first-stage F.
 
 ## CampaignPlan and power: before the test
 
@@ -272,3 +275,43 @@ rule = rule.assign(spend_cuped=c.adjusted)
     gain the most.
   - winsorising heavy-tailed balances is your choice and changes the
     estimand to the winsorised outcome; nothing here does it silently.
+
+## report: one readout per test
+
+`report(result)` turns a finished test into one readout: design (arms,
+holdout shares, contamination), the answer in a sentence per effect,
+sensitivity (minimum detectable effects, and planned against achieved
+standard errors when you pass the plan), every check (warnings first), the
+assumptions, the descriptive rows (labelled as not causal) and, if you pass
+one, the model's uplift ranking. It adds no estimate and no test.
+
+```python
+import causal_finder as cf
+from causal_finder.experiments import CampaignEstimator, CampaignPlan, report
+
+ds = cf.simulate.worlds.campaign_2x2(
+    n_base=60_000, volume=6_000, holdout_share=0.3, contamination={"rule": 0.05, "model": 0.15}, random_state=0
+)
+res = CampaignEstimator(ds.design).fit(ds.data).estimate()
+plan = CampaignPlan(
+    arms={"rule": 6_000, "model": 6_000}, holdout_share=0.3, outcome="binary",
+    baseline={"rule": 0.08, "model": 0.10}, effect={"rule": 0.01, "model": 0.03}, reference_arm="rule",
+)
+rep = report(res, plan=plan, title="Cross-sell, wave 1")
+print(rep.to_markdown())                        # or rep.to_html() for a standalone page
+print(rep.sections["answer"].to_markdown())     # one section
+```
+
+- **Options:** `better="higher"` (conversion) or `"lower"` (churn) sets which
+  direction is good; `plan=` the `CampaignPlan` the test was designed with;
+  `uplift=` the output of `cf.evaluate.uplift_report` on held-out customers
+  (ideally the random arm); `target_power` and `alpha` for the minimum
+  detectable effects; `title`.
+- **Wording:** a sentence states a direction only when the 95% interval
+  excludes zero ("raised the converted rate by between 0.8 and 5.2 points");
+  otherwise it gives the interval and says the test cannot tell the effect
+  from zero. It never says "significant".
+- **Fails when:** the design is bad. The report cannot fix that: it repeats
+  every warning, first, and never presents a descriptive row as an effect.
+  HTML output escapes every value, so names from your data cannot inject
+  markup.

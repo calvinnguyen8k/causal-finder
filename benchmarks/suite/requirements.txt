@@ -1,0 +1,30 @@
+# Reference library versions for the benchmark suite (v1). The leaderboard records the versions it ran with.
+# Install causal-finder itself first:  pip install -e .
+# Then:                                pip install -r benchmarks/suite/requirements.txt
+#                                      pip install --no-deps lingam==1.13.0 causalml==0.18.0 forestci==0.9
+# lingam pins scipy<=1.13.1 and CausalML's pins (numpy<2 era) do not resolve on current Python, so both are
+# installed without their pins, with the packages they import listed here.
+# CausalML 0.18 breaks on scikit-learn 1.10 or later.
+scikit-learn>=1.6,<1.10
+econml==0.17.1
+dowhy==0.14
+causal-learn==0.1.4.8
+# lingam's own dependencies, without its scipy pin
+semopy
+psy
+pygam
+autograd
+graphviz
+networkx
+statsmodels
+matplotlib
+# CausalML's own dependencies, without its pins
+xgboost
+pathos
+dill
+seaborn
+tqdm
+shap
+lightgbm
+pydot
+packaging

@@ -8,3 +8,4 @@ build/
 dist/
 .venv*/
 site/
+benchmarks/suite/data/
