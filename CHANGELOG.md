@@ -15,6 +15,18 @@
   `missing="indicator"` for customers without a pre-period, a
   `variance_reduction[arm]` check, the `cuped()` transform, and a
   `pre_period=` knob in `simulate.worlds.campaign_2x2`.
+- `cf.experiments.report()`: a finished campaign test as one readout
+  (Markdown or standalone HTML): design, the answer in a sentence per effect
+  that follows the 95% interval, minimum detectable effects and planned
+  against achieved standard errors, every check (warnings first),
+  assumptions, descriptive rows labelled as not causal, and an optional
+  model-ranking section. `CampaignResult.arms` holds the per-arm counts,
+  holdout shares and compliance rates.
+- A public benchmark suite in `benchmarks/suite/` (not part of the package):
+  eight named tasks with 50 frozen seeds, adapters for causal-finder, EconML,
+  CausalML, DoWhy, causal-learn and lingam, scoring against the known truth,
+  paired comparisons with 95% intervals in a generated leaderboard, and
+  dataset snapshots (CSV.gz, CC-BY-4.0) with committed checksums.
 
 ### Fixed
 - `CausalData` no longer fails on a text column with a single value (for

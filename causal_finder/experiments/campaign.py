@@ -51,8 +51,13 @@ class CampaignResult(Result):
 
     ``estimate`` is the table: ``estimate``, ``se``, ``ci_low``, ``ci_high``,
     ``estimand`` (ITT, CACE, descriptive or naive), ``causal`` (whether the row
-    is a causal effect under the stated assumptions) and ``note``.
+    is a causal effect under the stated assumptions) and ``note``. ``arms``:
+    one row per selection arm with its customers (``n``, ``n_holdout``,
+    ``n_campaign``), the achieved and planned holdout share, the holdout
+    mean, and, where recorded, contamination, non-delivery and first-stage F.
     """
+
+    arms: pd.DataFrame | None = None
 
     def table(self) -> pd.DataFrame:
         return self.estimate
@@ -481,7 +486,25 @@ class CampaignEstimator(Estimator):
                 Assumption("monotonicity: nobody is contacted because they were put in holdout", testable=False),
             ]
         self.per_arm_ = per_arm
+        arms = pd.DataFrame(
+            [
+                {
+                    "arm": arm,
+                    "n": info["n"],
+                    "n_holdout": info["n"] - info["n_campaign"],
+                    "n_campaign": info["n_campaign"],
+                    "holdout_share": 1 - info["n_campaign"] / info["n"],
+                    "planned_holdout_share": dz.planned_share(arm),
+                    "holdout_mean": info["holdout_mean"],
+                    "contamination": info.get("contamination", np.nan),
+                    "non_delivery": info.get("non_delivery", np.nan),
+                    "first_stage_F": info.get("first_stage_F", np.nan),
+                }
+                for arm, info in per_arm.items()
+            ]
+        ).set_index("arm")
         return CampaignResult(
+            arms=arms,
             query=query,
             estimate=table,
             uncertainty=None,

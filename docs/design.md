@@ -811,9 +811,9 @@ regimes that matter for banking: binary outcomes with low base rates (churn),
 several treatment arms with unequal sizes (NBO), weak overlap, moderate hidden
 confounding and heterogeneous effects.
 
-### 9.1 Public benchmark suite (proposed, Phase 8)
+### 9.1 Public benchmark suite (Phase 8)
 
-*Status: proposed 2026-12-18, for review before any code.*
+*Status: accepted 2026-12-20 (PR 27); built in Phase 8, part 3.*
 
 **Goal.** A fixed, versioned set of named tasks with frozen seeds that anyone
 can rerun and cite: causal-finder and EconML, CausalML and DoWhy (the
@@ -883,6 +883,30 @@ committed.
   method it runs, and the leaderboard shows it.
 - Fifty seeds detect large differences only; the paired intervals say how
   large.
+
+As built (Phase 8, part 3): as above, with these details. The code is a
+small package, `benchmarks/suite/cfbench/` (tasks, adapters, scoring,
+runner, leaderboard, snapshot), with `run.py` and `build.py` beside it. In
+the campaign task, contamination is targeted in both arms
+(`contamination_by="baseline"`: 10% of rule and 15% of model holdouts, mostly
+customers likely to convert), not random in one arm. The uplift task keeps
+two of the four randomised arms (credit card versus none). CATE policy regret
+uses the policy "the arm with the highest estimated effect, or none if no
+effect is positive". The uplift score `qini_true` is the area between the
+cumulative true-uplift curve and random targeting, divided by the oracle's
+area (1 is a perfect ranking, 0 is random). DML is run as the partially
+linear model, because DML's default (the interactive model) is AIPW. EconML
+runs `LinearDML` and `LinearDRLearner` for the ATE, `LinearDRLearner` for the
+CATE and `CausalForestDML` for uplift; CausalML runs `BaseXRegressor` and
+`BaseDRRegressor` for all three, plus `UpliftRandomForestClassifier`; DoWhy
+runs backdoor regression and weighting, and regression plus
+`iv.instrumental_variable` for the campaign. In the `default` configuration,
+CausalML estimates its own propensity (in-sample, clipped at 0.001), which
+makes its DR learner unstable under weak overlap; the `shared`
+configuration uses a cross-fitted, clipped propensity. The manifest keeps a
+SHA-256 per file and a 6-significant-digit fingerprint, and the regeneration
+test compares fingerprints, because numpy's vectorised `exp` and `sin` can
+differ in the last bit between CPUs.
 
 ---
 
@@ -1322,10 +1346,10 @@ covariates as given. `cuped()` returns a `CupedResult` (adjusted column,
 `pre_period` is drawn after every other random number, so worlds without it
 are unchanged. Validation numbers are in docs/experiments.md.
 
-### 10.11 One readout per campaign (proposed, Phase 8, optional)
+### 10.11 One readout per campaign (Phase 8, optional)
 
-*Status: proposed 2026-12-18, for review before any code. Convenience only:
-it adds no estimate and no test.*
+*Status: accepted 2026-12-20 (PR 27); built in Phase 8, part 4. Convenience
+only: it adds no estimate and no test.*
 
 ```python
 # template: proposed interface, not built yet
@@ -1360,6 +1384,15 @@ value from the data is escaped in HTML.
 
 **Fails when.** It cannot fix a bad design: it repeats the result's
 warnings, never hides them, and never calls a descriptive row an effect.
+
+As built (Phase 8, part 4): as above, as `cf.experiments.report`, returning
+a `CampaignReport` whose `sections` are `ReportSection` objects (plain-text
+blocks rendered by `to_markdown()` and `to_html()`). The power arguments are
+`target_power` and `alpha`, as in `power()`. To fill the design section,
+`CampaignResult` gained an `arms` table (customers per group, achieved and
+planned holdout share, holdout mean, contamination, non-delivery and
+first-stage F). The HTML page is standalone, with no scripts and no external
+resources.
 
 ---
 
