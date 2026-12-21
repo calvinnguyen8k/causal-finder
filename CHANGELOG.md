@@ -22,6 +22,19 @@
 - The suite runner saves each finished task and seed and can resume after a
   crash (`run.py --resume`).
 
+### Fixed
+- **Behaviour change:** `IPW` and `AIPW` with `population="treated"` (the
+  ATT) no longer clip the treated arm's propensity. Only the comparison
+  arm's propensity is clipped, from below, since only it inflates a weight;
+  `population="control"` is the mirror image, and the ATE is unchanged.
+  The old clipping raised every propensity below `clip` to `clip`, which
+  gave weight to controls unlike any treated unit. On LaLonde's data with
+  CPS controls, where about 90% of controls have a propensity below 0.01,
+  IPW's ATT moves from $5,015 below the experimental effect to $420 below.
+  With PSID controls (poor overlap) it moves from $164 below to $1,150
+  above: there the old clipping happened to offset the overlap bias. AIPW's
+  ATT changes by at most $43 on the four LaLonde tasks.
+
 ## 0.3.0 (2026-12-21)
 
 The overlap-weighted effect for limited overlap, a better PC default, and

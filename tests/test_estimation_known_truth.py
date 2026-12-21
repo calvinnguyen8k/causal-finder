@@ -213,3 +213,46 @@ def test_n_rep_spreads_into_the_standard_error():
     many = AIPW(random_state=0, n_rep=5).fit(ds.data).estimate()
     assert "crossfit_spread" in many.diagnostics
     assert np.isfinite(many.uncertainty.se) and many.uncertainty.se > 0.5 * one.uncertainty.se
+
+
+def _small_programme(n: int, seed: int):
+    """A small treated group against a large comparison pool (like a training programme against survey
+    controls): most comparison units have a propensity far below 1%."""
+    from causal_finder.simulate import SCM, Custom, Gaussian, Linear, Logistic, simulate
+
+    mechs = {"x1": Linear({}, noise=Gaussian(1.0)), "x2": Linear({}, noise=Gaussian(1.0))}
+    mechs["t"] = Custom(
+        lambda pa, e: (-5.0 + 1.5 * pa["x1"] + 0.5 * pa["x2"] + e > 0).astype(np.int64),
+        parents=("x1", "x2"),
+        noise=Logistic(1.0),
+        kind="binary",
+    )
+    mechs["y"] = Custom(
+        lambda pa, e: 2 + 3 * pa["x1"] + pa["x2"] + pa["t"] * (1 + pa["x1"]) + e,
+        parents=("t", "x1", "x2"),
+        noise=Gaussian(1.0),
+    )
+    return simulate(SCM(mechs), n, seed, treatment="t", outcome="y", covariates=["x1", "x2"])
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_att_with_a_small_programme_and_a_large_comparison_pool(seed):
+    """Only the reference arm's propensity is clipped for the ATT. Clipping the treated arm's propensity up to
+    1% too gave every comparison unit unlike the treated (most of the pool) a weight of about 0.01, which
+    biased IPW badly; the real-data track's LaLonde tasks found it (about $5,000 off with CPS controls)."""
+    ds = _small_programme(20_000, seed)
+    q = cf.ATT("t", "y")
+    truth = ds.truth.answer(q)
+    est = IPW(random_state=seed).fit(ds.data)
+    e = est.reps_[0]["e"][:, 1]
+    t = ds.data.frame["t"].to_numpy()
+    assert np.mean(e[t == 0] < 0.01) > 0.5  # the regime this test is about
+    res = est.estimate(q)
+    assert _close(res, truth), (res.estimate, truth, res.uncertainty.se)
+    assert _close(AIPW(outcome_model="linear", random_state=seed).fit(ds.data).estimate(q), truth)
+    # the old, symmetric clipping, by hand: far off
+    ec = np.clip(e, 0.01, 0.99)
+    y = ds.data.frame["y"].to_numpy()
+    w = ec[t == 0] / (1 - ec[t == 0])
+    old = y[t == 1].mean() - np.sum(w * y[t == 0]) / w.sum()
+    assert abs(old - truth) > 4 * res.uncertainty.se

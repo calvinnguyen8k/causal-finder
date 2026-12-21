@@ -269,10 +269,22 @@ class _CrossFitted(Estimator):
         return default_query(self.prep_)
 
     def _clipped(self, e: np.ndarray, a: int, b: int, population: str = "all") -> tuple[np.ndarray, np.ndarray, int]:
+        """Propensities clipped where a small one would inflate a weight, and how many units were clipped.
+
+        The ATE weights by ``1 / e_a`` and ``1 / e_b``, so both are clipped to ``[clip, 1 - clip]``. The ATT
+        weights reference units by ``e_a / e_b``: only a small ``e_b`` inflates a weight, so only ``e_b`` is
+        clipped (from below). Raising a small ``e_a`` would instead give weight to reference units unlike any
+        treated unit; with many such units (survey controls against a small programme) that biases the ATT.
+        The ATC is the mirror image. Overlap weights are bounded and never clipped.
+        """
         ea, eb = e[:, a], e[:, b]
         if population == "overlap":  # overlap weights are bounded: no clipping needed
             return ea, eb, 0
         lo, hi = self.clip, 1 - self.clip
+        if population == "treated":
+            return ea, np.maximum(eb, lo), int(np.sum(eb < lo))
+        if population == "control":
+            return np.maximum(ea, lo), eb, int(np.sum(ea < lo))
         n_clipped = int(np.sum((ea < lo) | (ea > hi) | (eb < lo) | (eb > hi)))
         return np.clip(ea, lo, hi), np.clip(eb, lo, hi), n_clipped
 
@@ -374,7 +386,9 @@ class IPW(_CrossFitted):
         Cross-fitting folds. ``1`` fits the propensity model on all rows (the
         textbook estimator), reported by the ``nuisance_fit`` check.
     clip : float
-        Propensities are clipped to ``[clip, 1 - clip]``; the share clipped is reported.
+        Propensities are clipped to ``[clip, 1 - clip]`` for the ATE. For the ATT only the reference arm's
+        propensity is clipped (from below), and for the ATC only the arm's: those are the ones that inflate
+        weights. The share clipped is reported.
     """
 
     _needs_outcome = False
@@ -550,7 +564,9 @@ class AIPW(SensitivityMixin, _CrossFitted):
         Repetitions of cross-fitting with fresh folds; the estimate is the
         median over repetitions and the standard error adds their spread.
     clip : float
-        Propensities are clipped to ``[clip, 1 - clip]``; the share clipped is reported.
+        Propensities are clipped to ``[clip, 1 - clip]`` for the ATE. For the ATT only the reference arm's
+        propensity is clipped (from below), and for the ATC only the arm's: those are the ones that inflate
+        weights. The share clipped is reported.
     random_state : int, optional
         Seeds the folds and the default models.
     """
@@ -618,17 +634,19 @@ class AIPW(SensitivityMixin, _CrossFitted):
         A, B = (prep.t == a).astype(float), (prep.t == b).astype(float)
         elements = []
         for rep in self.reps_:
-            ea, eb, _ = self._clipped(rep["e"], a, b)
+            ea, eb, _ = self._clipped(rep["e"], a, b, query.population)
             mu = rep["mu"]
             theta, psi = aipw_score(prep.y, prep.t == a, prep.t == b, mu[:, a], mu[:, b], ea, eb, query.population)
             sigma2_i = (prep.y - mu[np.arange(len(prep.y)), prep.t]) ** 2
-            rr = A / ea - B / eb  # Riesz representer of the ATE
-            m_alpha = 1 / ea + 1 / eb
-            if query.population != "all":
-                arm_ind, e_arm = (A, ea) if query.population == "treated" else (B, eb)
-                p = arm_ind.mean()
-                w, w_bar = arm_ind / p, e_arm / p
-                m_alpha, rr = w * w_bar * m_alpha, w_bar * rr
+            if query.population == "treated":  # the ATE's terms times w = A / p and w_bar = e_a / p
+                p = A.mean()
+                m_alpha, rr = A * (1 + ea / eb) / p**2, A / p - B * ea / (eb * p)
+            elif query.population == "control":  # w = B / p, w_bar = e_b / p
+                p = B.mean()
+                m_alpha, rr = B * (1 + eb / ea) / p**2, A * eb / (ea * p) - B / p
+            else:
+                rr = A / ea - B / eb  # Riesz representer of the ATE
+                m_alpha = 1 / ea + 1 / eb
             elements.append(ScoreElements(theta, psi, sigma2_i, 2 * m_alpha - rr**2))
         return elements, float(np.var(prep.y)), 1.0, query
 
