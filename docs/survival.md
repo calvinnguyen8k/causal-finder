@@ -1,5 +1,9 @@
 # Time to churn: survival effects with censoring in causal-finder
 
+Churn is a customer leaving the bank: closing their accounts or moving their
+money elsewhere. In the synthetic `churn` world used here, the treatment
+`offer` is a retention offer meant to prevent it (see
+[the banking examples](index.md#the-banking-examples-churn-next-best-offer-campaign-tests)).
 Churn can be studied as yes/no ("churned within six months") or as a time to
 an event. The second view keeps customers whose follow-up ended early: they
 are **censored**, not non-churners. This page covers the estimators for

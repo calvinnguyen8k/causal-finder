@@ -221,14 +221,41 @@ and `stochastic_block` (see [agents](../agents/README.md#networks)).
 ## Ready-made worlds
 
 `cf.simulate.worlds` has three banking worlds, each with documented effects,
-confounding you can turn up, and exact truth.
+confounding you can turn up, and exact truth. They are invented: the
+variables, effect sizes and costs are made up to exercise the methods, and
+none comes from a real bank.
+
+In each world the **true effect** is computed from every simulated
+customer's own outcome under each offer (the simulator keeps each customer's
+noise), so it is exact for the sample drawn, not an estimate. Offers are
+targeted on customer traits by default, so comparing offered with
+non-offered customers is confounded; `randomized=True` gives a randomised
+test instead.
 
 ### churn
 
-Customers, three retention offers (`none`, `fee_waiver`, `rate_bump`),
-targeted on engagement and balance, and a Weibull churn time. Outcomes: yes/no
-`churned_6m`, and time to churn (`churn`, with `months_observed` and
-`churned`) with optional censoring.
+**Churn** is a customer leaving the bank: closing their accounts or moving
+their money elsewhere. Banks try to keep customers with retention offers.
+This world asks: does a retention offer reduce churn, and for whom?
+
+- **Customers:** `tenure` (time with the bank), `segment` (`mass`,
+  `affluent`, `sme` for small businesses), `log_balance` and `engagement`
+  (how actively they use the bank). A hidden `stress` (financial stress) can
+  drive both the offer and churn when `hidden_confounding > 0`.
+- **Treatment** `offer`: `none`, `fee_waiver` (fees waived; helps
+  low-balance customers most) or `rate_bump` (a better savings rate; helps
+  high-balance customers most). Less engaged customers are more likely to get
+  a fee waiver, and richer ones a rate bump.
+- **Outcome**, two views of the same churn time: yes/no `churned_6m` (1 if
+  the customer left within 6 months), and time to churn (`churn`, with
+  `months_observed` and `churned`), observed for 6 to 24 months and censored
+  after that, or earlier with `dropout=` (the customer left the data for
+  another reason, such as an account migration).
+- **True effect:** for example, `ATE("offer", "churned_6m", ("fee_waiver",
+  "none"))` is how the 6-month churn rate would change if every customer got
+  a fee waiver instead of nothing: about 14% to 10%, so about -0.04. Offer
+  effects are set as hazard ratios, so the effect on time to churn is exact
+  too (`cf.SurvivalEffect`).
 
 ```python
 import causal_finder as cf
@@ -246,9 +273,31 @@ print(sim.worlds.churn_scm())                                                # t
 
 ### nba_nbo
 
-Next best offer: four arms (`none`, `credit_card`, `personal_loan`,
-`savings_plus`) whose effects vary with age, income and digital use.
-Outcomes `converted` and `margin` (value net of the offer's cost).
+**Next best action (NBA)** or **next best offer (NBO)** means choosing, for
+each customer, the action or product offer that does the most good compared
+with doing nothing, or choosing nothing. NBA is the general term (any
+action); NBO is the case where the actions are product offers, which is what
+this world simulates. Causally it is an uplift question (how much does each
+offer change this customer's chance of buying?) followed by a policy (who
+gets which offer, within a budget).
+
+- **Customers:** `age`, `log_income`, `digital` (1 if they use digital
+  banking) and `products_held`. A hidden `intent` (already looking for a new
+  product) can drive both targeting and conversion when
+  `hidden_confounding > 0`.
+- **Treatment** `offer`, four arms: `none` (the control), `credit_card`
+  (works best for young, digital customers), `personal_loan` (middle
+  incomes) and `savings_plus` (higher incomes, older customers). By default a
+  legacy rule assigns offers using the same traits.
+- **Outcomes:** `converted` (1 if the customer took up a new product in the
+  window) and `margin` (the product's value if converted, minus the offer's
+  cost, in made-up currency units; `VALUE` and `COST` in the module).
+- **True effect:** each offer's uplift against `none`, for each customer
+  (`cf.ITE`, `cf.Uplift`) and on average: a credit card offer raises
+  conversion from about 7% to 17%. Because the best offer differs between
+  customers, `nba_expected_outcomes` gives each customer's exact expected
+  outcome under every offer, which gives the true best policy and the true
+  value of any policy.
 
 ```python
 from causal_finder import simulate as sim
@@ -261,8 +310,23 @@ print(sim.worlds.nba_scm(hidden_confounding=0.5))
 
 ### campaign_2x2
 
-A rule-versus-model campaign test with holdouts, contamination (holdouts
-contacted anyway) and non-delivery. Returns a `CampaignDataset` with `data`,
+A **campaign test** checks whether a marketing campaign (for example a call
+or message promoting a product) works. Here two selection methods each pick
+customers: a business rule (or random selection) and a model. Within each,
+a random holdout group is not contacted, and the outcome `converted` (1 if
+the customer took up the product) is compared between the campaign and
+holdout groups.
+
+- **Treatment:** assignment to the campaign (`group`: `holdout` or
+  `campaign`) and actual contact (`contacted`). They differ when holdouts
+  are contacted anyway (contamination, set with `contamination=`) or
+  campaign customers are never reached (`non_delivery=`).
+- **True effects:** the campaign effect within each arm, as ITT (effect of
+  being assigned) and CACE (effect of contact on customers whose contact
+  followed their assignment), and the **model effect**: how much more the
+  campaign gains on the model's picks than on the rule's.
+
+Returns a `CampaignDataset` with `data`,
 `design` (a `FactorialCampaign`), `full` (latent per-customer quantities) and
 `truth` (a `CampaignTruth` with `per_arm` and `interaction`).
 

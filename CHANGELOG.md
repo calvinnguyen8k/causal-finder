@@ -15,6 +15,12 @@
   causal-learn's PC on the discovery grid, paired by data set.
 
 ### Fixed
+- Docs: churn, next best action (NBA) and next best offer (NBO) and campaign
+  tests were used without being explained. The README, the docs home page,
+  the simulate, estimation, futures, experiments, counterfactual, validate
+  and evaluate READMEs, the world docstrings and the benchmark suite's task
+  table now say what each banking world represents and what its treatment,
+  outcome and true effect mean.
 - README discovery example: PC oriented one edge backwards on the example's
   graph (`shd 1.0`), and the output had no true graph to compare with. It
   now prints the true graph, explains the collider rule, and shows the

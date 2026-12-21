@@ -217,7 +217,13 @@ print(m.run(cf.Scenario("big push").at(3, outreach=2.0)).fired)   # share of dra
 
 ## Policies
 
-A policy gives each unit one arm. The query is `cf.Policy`:
+A policy gives each unit one arm. In banking this is **next best offer**
+(NBO) or **next best action** (NBA): for each customer, pick the offer that
+does the most good compared with no offer, or no offer at all. The example
+uses the synthetic `nba_nbo` world: customers, three product offers
+(`credit_card`, `personal_loan`, `savings_plus`) or `none`, and `margin`,
+the value of any product taken up minus the offer's cost (see
+[simulate/README.md](../simulate/README.md#nba_nbo)). The query is `cf.Policy`:
 
 ```python
 import causal_finder as cf

@@ -14,7 +14,12 @@ with the known truth of a simulated world (`ds.truth`); the uplift metrics
 **Never evaluate on training data.** `uplift_report` raises `LeakageError` if
 the evaluation rows overlap the rows the model was fitted on. Split first.
 
-All the examples below run as written (CI runs them). They share this setup:
+All the examples below run as written (CI runs them). They use the
+synthetic `churn` world (does a retention offer stop customers leaving the
+bank?) and, for uplift, the `nba_nbo` next-best-offer world (which product
+offer, if any, should each customer get?); see
+[simulate/README.md](../simulate/README.md#ready-made-worlds). They share this
+setup:
 
 ```python
 import causal_finder as cf

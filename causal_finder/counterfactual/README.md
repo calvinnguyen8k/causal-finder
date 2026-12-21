@@ -16,7 +16,10 @@ with the data.
 The longer guide, with the formulas and the checks against the truth, is
 [docs/counterfactuals.md](../../docs/counterfactuals.md).
 
-All the examples below run as written (CI runs them). They share this setup:
+All the examples below run as written (CI runs them). They use the
+synthetic `churn` world, where churn is a customer leaving the bank and the
+treatment `offer` is a retention offer (see
+[simulate/README.md](../simulate/README.md#churn)). They share this setup:
 
 ```python
 import numpy as np
