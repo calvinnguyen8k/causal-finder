@@ -37,6 +37,9 @@ from .tasks import TASKS, TaskData, make
 FLOAT_FORMAT = "%.10g"
 FINGERPRINT_FORMAT = "%.6g"
 LICENCE = "CC-BY-4.0"
+# Zenodo DOI of each published suite version. The archive's own card predates its DOI, so the v1
+# zip on Zenodo says "add the DOI"; cards built from this checkout carry it.
+DOIS = {"v1": "10.5281/zenodo.25471833"}
 
 
 def _gz(text: str) -> bytes:
@@ -158,8 +161,7 @@ data-generating processes, not on real data.
 
 ## Citation
 
-causal-finder benchmark suite {version}. https://github.com/calvinnguyen8k/causal-finder
-(add the Zenodo DOI once the archive is published).
+{citation}
 """
 
 
@@ -174,4 +176,14 @@ def dataset_card(cf_version: str, seeds=SEEDS) -> str:
         cf_version=cf_version,
         licence=LICENCE,
         task_rows=rows,
+        citation=citation(),
     )
+
+
+def citation(version: str = SUITE_VERSION) -> str:
+    """How to cite a suite version: its Zenodo DOI once published, else the repository."""
+    repo = "https://github.com/calvinnguyen8k/causal-finder"
+    doi = DOIS.get(version)
+    if doi is None:
+        return f"causal-finder benchmark suite {version}. {repo}\n(not yet archived on Zenodo)."
+    return f"causal-finder benchmark suite {version}. Zenodo. https://doi.org/{doi}\nCode: {repo}"

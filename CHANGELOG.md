@@ -12,6 +12,11 @@
   causal-finder (the results now always record causal-finder's version, since
   it makes the data).
 
+### Documentation
+- The benchmark suite's v1 datasets are on Zenodo (CC-BY-4.0):
+  [10.5281/zenodo.25471833](https://doi.org/10.5281/zenodo.25471833). The
+  README, the suite's README and the dataset card cite the DOI.
+
 ## 0.2.0 (2026-12-20)
 
 Planning and reading campaign tests, and a public benchmark suite.
