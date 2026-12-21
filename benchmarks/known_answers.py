@@ -226,6 +226,17 @@ def report(result: dict) -> str:
         f"**Regressions: {regressions}.**",
         "",
     ]
+    if result["discovery"]["pc"]["random_5_node"]["unsupported_arrows"] > CAUSALSIM_070["pc"]["unsupported_arrows"]:
+        lines += [
+            'PC\'s unsupported arrow comes from its collider rule, `"majority"` by default after 0.2.0 '
+            '(causalsim and causal-finder up to 0.2.0 used "standard"). On the random graph with seed 1011 '
+            "both rules miss the edge v1 - v3, which leaves v3 - v4 open to orientation. The standard rule "
+            "points it the wrong way (v4 -> v3, a wrong arrow); the majority rule points it the true way "
+            "(v3 -> v4), but the true class leaves it undirected, so it counts as unsupported. Wrong arrows "
+            "fall from 3 to 2. Across a larger grid the majority rule is closer to the truth: see "
+            "pc_collider_rules.md.",
+            "",
+        ]
     return "\n".join(lines)
 
 

@@ -97,10 +97,12 @@ change in behaviour is caught.
 
 Other limits to know:
 
-- PC's orientations depend on single tests; one wrong independence can flip
-  or block a collider. Conflicting colliders are left undirected and counted
-  in the `collider_conflicts` diagnostic. `collider_rule="conservative"` or
-  `"majority"` uses every separating set instead of the first one found.
+- PC's orientations depend on tests; a wrong independence can flip or block
+  a collider. The default `collider_rule="majority"` reads each collider from
+  every separating set among the neighbours, which makes one bad test much
+  less likely to decide an orientation; `"standard"` uses only the first set
+  found. Conflicting colliders are left undirected and counted in the
+  `collider_conflicts` diagnostic.
 - The mixed regression BIC is not score equivalent, so GES orientations on
   mixed data are heuristic (a `score_equivalence` diagnostic says so).
 - G-squared needs enough rows per cell; sparse tables lose power.
@@ -115,7 +117,8 @@ slow-and-reference job):
 | causal-finder | Reference | Result |
 |---|---|---|
 | `GES` | causal-learn `ges`, BIC | identical CPDAGs on every case |
-| `PC` | causal-learn `pc`, Fisher-z, stable, `uc_rule=0` | identical skeletons on every case; identical graphs on 12 of 20 random 7-node graphs; where they differ, ours is closer to the truth every time |
+| `PC(collider_rule="standard")` | causal-learn `pc`, Fisher-z, stable, `uc_rule=0` | identical skeletons on 12 random 7-node graphs; identical graphs on at least half; never further from the true class |
+| `PC` (default, `"majority"`) | causal-learn `pc`, `uc_rule=0` and `uc_rule=1` (maxP) | identical skeletons; never further from the true class than `uc_rule=0` on any graph; total SHD over the 12 graphs no higher than maxP's (27, against 47 and 40) |
 | `DirectLiNGAM` | lingam `DirectLiNGAM` | same causal order, same adjacency, weights within 1e-6 |
 | `ICALiNGAM` | lingam `ICALiNGAM`, same FastICA seed | same causal order, same adjacency, weights within 1e-6 |
 | `VARLiNGAM` | lingam `VARLiNGAM`, `criterion=None` | same order and lag-0 and lag-1 adjacency |
@@ -123,24 +126,50 @@ slow-and-reference job):
 | `GSquared` (PC's categorical test) | causal-learn `gsq` | identical p-values |
 | `NOTEARS` | none | gcastle needs PyTorch even for linear NOTEARS and the authors' code is not on PyPI; held to known truth and the benchmark instead |
 
-**Where PC and causal-learn disagree.** causal-learn's stable PC tests every
-conditioning set of a level and keeps the union of all sets that separated a
-pair. One spurious independence that includes a collider then vetoes the
-collider and, through Meek's rules, can orient other edges the wrong way.
-causal-finder keeps the first separating set (causalsim's audited rule) and
-drops conflicting colliders. On the 8 differing graphs out of 20, the known
-truth sided with causal-finder each time (SHD to the true class lower, never
-higher). The test asserts "never further from the truth", not equality.
+**Where PC and causal-learn disagree.** The skeleton is the same; only
+collider orientation differs. causal-learn's stable PC (`uc_rule=0`) keeps
+the union of all sets that separated a pair, so one spurious independence
+that includes a collider vetoes it. causal-finder's `"standard"` rule keeps
+the first separating set (causalsim's audited rule) and drops conflicting
+colliders. Both trust single tests. The default `"majority"` rule (Colombo
+and Maathuis, 2014) instead counts how many separating sets among the
+neighbours contain the middle node.
+
+[`benchmarks/results/pc_collider_rules.md`](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/pc_collider_rules.md)
+compares the rules on the discovery grid below, with 20 seeds per cell
+(1,200 data sets), paired by data set, against the true CPDAG. Mean SHD
+differences with 95% intervals:
+
+- `"majority"` against `"standard"`: -0.80 (-0.97, -0.63) over all 600 data
+  sets; closer to the truth on 208, the same on 318, further on 74. Lower
+  on average in every data type (continuous Gaussian and uniform, mixed,
+  categorical) and in 27 of 30 cells; equal in 2, higher in 1 (categorical,
+  10 variables, n = 10,000). It costs about 1.35 times the
+  runtime (median), from the extra tests.
+- `"majority"` against causal-learn `uc_rule=0`: -0.46 (-0.65, -0.27) on
+  continuous data; against causal-learn's maxP rule (`uc_rule=1`): +0.04
+  (-0.06, +0.14), level.
+- `"standard"` against causal-learn `uc_rule=0`: +0.51 (+0.33, +0.69). The
+  old rule was behind causal-learn's default on this grid, though not on the
+  12 graphs of the reference test.
+
+Up to 0.2.0 the default was `"standard"`; pass `collider_rule="standard"` to
+reproduce older results.
 
 ## Benchmarks
 
 - [`benchmarks/results/known_answers.md`](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/known_answers.md):
   causalsim's audited known-answer benchmark, rerun with the same data and
-  grading. No number is worse than causalsim 0.7.0's.
+  grading. One number is worse than causalsim 0.7.0's since PC's default
+  became `"majority"`: one "unsupported arrow", which points the true way on
+  an edge the true class leaves undirected (the report explains it). PC's
+  wrong arrows fall from 3 to 2. Every other number is the same or better.
 - [`benchmarks/results/discovery.md`](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/discovery.md):
   SHD, adjacency and arrowhead precision/recall and runtime over graph size
   (5, 10, 20), sample size (500, 2,000, 10,000), noise (Gaussian, uniform) and
-  variable types (continuous, mixed, categorical), plus time series.
+  variable types (continuous, mixed, categorical), plus time series. Its PC
+  rows predate the switch to `collider_rule="majority"`; the same grid with
+  the new default is in `pc_collider_rules.md`.
 
 Rerun them with `python benchmarks/known_answers.py` and
 `python benchmarks/discovery.py` (about an hour on 4 cores, most of it NOTEARS).

@@ -1,6 +1,6 @@
 # causalsim's known-answer discovery benchmark on causal-finder
 
-causal-finder 0.0.1.dev0, Python 3.13.18. causalsim 0.7.0 numbers are from its recorded results. A regression is any number worse than causalsim's.
+causal-finder 0.2.0, Python 3.13.18. causalsim 0.7.0 numbers are from its recorded results. A regression is any number worse than causalsim's.
 
 ## Named graphs (Gaussian, n = 3,000)
 
@@ -24,8 +24,8 @@ causal-finder 0.0.1.dev0, Python 3.13.18. causalsim 0.7.0 numbers are from its r
 | Method | Measure | causalsim 0.7.0 | causal-finder | |
 |---|---|---|---|---|
 | PC | exact | 10 | 10 | same |
-| PC | wrong arrows | 3 | 3 | same |
-| PC | unsupported arrows | 0 | 0 | same |
+| PC | wrong arrows | 3 | 2 | better |
+| PC | unsupported arrows | 0 | 1 | regression |
 | PC | missing edges | 1 | 1 | same |
 | PC | extra edges | 1 | 1 | same |
 | GES | exact | 11 | 11 | same |
@@ -51,4 +51,6 @@ causal-finder 0.0.1.dev0, Python 3.13.18. causalsim 0.7.0 numbers are from its r
 
 DirectLiNGAM with causal-finder's default adaptive-lasso pruning (causalsim used t-tests): exact 12, wrong arrows 0, missing edges 0, extra edges 0, self loops 0 (of 12).
 
-**Regressions: 0.**
+**Regressions: 1.**
+
+PC's unsupported arrow comes from its collider rule, `"majority"` by default after 0.2.0 (causalsim and causal-finder up to 0.2.0 used "standard"). On the random graph with seed 1011 both rules miss the edge v1 - v3, which leaves v3 - v4 open to orientation. The standard rule points it the wrong way (v4 -> v3, a wrong arrow); the majority rule points it the true way (v3 -> v4), but the true class leaves it undirected, so it counts as unsupported. Wrong arrows fall from 3 to 2. Across a larger grid the majority rule is closer to the truth: see pc_collider_rules.md.

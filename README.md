@@ -94,7 +94,7 @@ scm = linear_gaussian_scm(random_dag(8, random_state=0), noise="uniform", random
 ds = simulate(scm, 5_000, random_state=0)
 print(ds.truth.graph)  # the answer: 8 edges, and x4 is unconnected
 
-res = PC(alpha=0.01, collider_rule="majority").fit(ds.data).estimate()
+res = PC(alpha=0.01).fit(ds.data).estimate()
 print(res.estimate)  # the equivalence class: x0 -- x3 and x0 -- x7 can point either way
 print(cf.evaluate.score(res, ds.truth))  # shd 0.0: every edge right, scored against the true class
 
@@ -105,10 +105,10 @@ print(ens.estimate().estimate)  # consensus over 50 resamples: the true class ag
 print(ens.edge_frequencies_.head(10))  # how often each edge appeared; x4 -> x2 (0.30) is noise
 ```
 
-`collider_rule="majority"` reads each collider from all separating sets.
-With the default `"standard"` rule, one test fooled by a near-cancellation
-(`x2` and `x5` look independent given `x6`) orients `x1 -> x2` backwards
-here, and the score shows `shd 1.0`.
+PC reads each collider from all separating sets (`collider_rule="majority"`,
+the default). With `collider_rule="standard"`, one test fooled by a
+near-cancellation (`x2` and `x5` look independent given `x6`) orients
+`x1 -> x2` backwards here, and the score shows `shd 1.0`.
 
 PC, GES, a GES/PC hybrid, DirectLiNGAM, ICA-LiNGAM, NOTEARS, VAR-LiNGAM and
 Granger, with mixed-type tests and scores, background knowledge and bootstrap

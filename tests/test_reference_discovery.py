@@ -59,13 +59,14 @@ def _gaussian_cases(count, d=7, degree=2.5, n=5000):
 
 
 def test_pc_matches_causal_learn_skeleton_and_is_no_further_from_truth():
+    # like for like: our "standard" rule and causal-learn's uc_rule=0 both read colliders from one separating set
     pytest.importorskip("causallearn")
     from causallearn.search.ConstraintBased.PC import pc
 
     same = 0
     for dag, ds in _gaussian_cases(12):
         names = list(ds.data.columns)
-        ours = PC(alpha=0.01).fit(ds.data).estimate().estimate
+        ours = PC(alpha=0.01, collider_rule="standard").fit(ds.data).estimate().estimate
         with contextlib.redirect_stdout(io.StringIO()):
             cg = pc(
                 ds.data.frame.to_numpy(), 0.01, "fisherz", stable=True, uc_rule=0, uc_priority=2, show_progress=False
@@ -76,6 +77,29 @@ def test_pc_matches_causal_learn_skeleton_and_is_no_further_from_truth():
         assert shd(ours, truth) <= shd(ref, truth)
         same += ours == ref
     assert same >= 6  # identical on most graphs
+
+
+def test_pc_default_majority_rule_is_no_further_from_truth_than_causal_learn():
+    # the default "majority" rule against causal-learn's default (uc_rule=0) and its maxP rule (uc_rule=1)
+    pytest.importorskip("causallearn")
+    from causallearn.search.ConstraintBased.PC import pc
+
+    totals = {"ours": 0, "uc0": 0, "uc1": 0}
+    for dag, ds in _gaussian_cases(12):
+        names = list(ds.data.columns)
+        ours = PC(alpha=0.01).fit(ds.data).estimate().estimate
+        truth = dag.to_cpdag()
+        totals["ours"] += shd(ours, truth)
+        for uc in (0, 1):
+            X = ds.data.frame.to_numpy()
+            with contextlib.redirect_stdout(io.StringIO()):
+                cg = pc(X, 0.01, "fisherz", stable=True, uc_rule=uc, uc_priority=2, show_progress=False)
+            ref = _from_causallearn(cg.G.graph, names)
+            assert _skeleton(ours) == _skeleton(ref)
+            if uc == 0:
+                assert shd(ours, truth) <= shd(ref, truth)
+            totals[f"uc{uc}"] += shd(ref, truth)
+    assert totals["ours"] <= totals["uc1"]  # 27 vs 40 (and 47 for uc_rule=0) when written
 
 
 def test_ges_matches_causal_learn():
