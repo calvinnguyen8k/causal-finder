@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-21)
+
+The overlap-weighted effect for limited overlap, a better PC default, and
+benchmark suite v2.
+
+**Behaviour change:** `PC` now uses the majority collider rule by default, so
+the same code can return a different graph than in 0.2.0. Pass
+`collider_rule="standard"` to keep the old results.
 
 ### Changed
 - `PC`'s default `collider_rule` is now `"majority"` (was `"standard"`). PC
@@ -35,7 +42,7 @@
   constant-effect partially linear model, `LinearDRLearner`) and CausalML
   (DR and X learners averaged with overlap weights). Results in
   `benchmarks/results/suite/v2/`. v1 stays reproducible from 0.2.0 and its
-  Zenodo record; v2 is not on Zenodo yet.
+  Zenodo record; v2 has its own Zenodo version (see Documentation).
 
 ### Fixed
 - Docs: churn, next best action (NBA) and next best offer (NBO) and campaign
