@@ -1031,9 +1031,9 @@ are in `benchmarks/results/suite/v1/`; they show two places where
 causal-finder is behind (AIPW under weak overlap, PC's orientations), listed
 in `benchmarks/suite/README.md`.
 
-### 9.2 Real-data track (proposed)
+### 9.2 Real-data track
 
-*Status: proposed 2026-12-21, for review. Nothing below is built yet.*
+*Status: accepted 2026-12-21 (PR 40, Open question 10's defaults); built in PR 41 (see As built at the end).*
 
 **Why.** Every task in suite v1 and v2 runs on causal-finder's own
 simulators. Only simulated data comes with an exact true graph and exact
@@ -1281,6 +1281,74 @@ Two kinds of comparison, kept apart:
 Done when: every r1 task runs for every library without unexplained
 failures, the loaders reproduce the published sample sizes and arm means,
 and the first results with their caveats are committed.
+
+#### 9.2.9 As built (PR 41)
+
+As above, with these details.
+
+- **Code.** `benchmarks/suite/cfbench/real/`: `sources.py` (URLs,
+  SHA-256, sizes, licences, citations; `fetch`), `data.py` (loaders that
+  check published facts), `tasks.py` (the tasks), `snapshot.py` (the index
+  snapshot). `benchmarks/suite/fetch.py` downloads; `run.py --track r1`
+  runs; `build.py --version r1` writes the index snapshot.
+- **Sources.** One URL per file, checked by SHA-256: Dehejia's NBER page
+  (LaLonde), Shalit's `ihdp_npci_1-100` train and test files (IHDP), the
+  scikit-uplift GitHub release (Hillstrom: the original blog file cannot be
+  checked byte for byte from the build environment, so the loader checks
+  the published arm sizes and visit rates instead), and Zenodo (Sachs).
+  The loaders reproduce the experimental ATT ($1,794.34, SE $671.0), the
+  IHDP ATT of 4.0 per realisation, and Hillstrom's 21,306 / 21,307 /
+  21,387 customers with visit rates 10.6% / 18.3% / 15.1%.
+- **IHDP is two tasks**, `ihdp-cate` (CATE on the files' own test split,
+  75 children) and `ihdp-ate` (the sample ATE of all 747), because the
+  suite scores one family per task.
+- **Hillstrom covariates.** `recency`, `history`, `mens`, `womens` (past
+  purchases, not the arms), `newbie`, and one-hot `zip_code` and
+  `channel`. `history_segment` is left out because it is a banded copy of
+  `history`, so `hillstrom-hidden` drops `history` alone. The OSRCT
+  selection standardises over all 64,000 customers. The sensitivity bounds
+  in `hillstrom-hidden` use `recency` as the benchmark covariate.
+- **Seeds.** Seed 0 (the full data) is run for LaLonde and Sachs and
+  reported in its own column; it is left out of the averages and paired
+  comparisons. The corrected paired intervals use a correlation of 0.8
+  between 80% subsamples, 0.3 between 70/30 splits (Nadeau and Bengio's
+  `n_test / n_train`) and 0.5 between OSRCT draws.
+- **NBO score.** The policy value is `mean(1{T = policy} Y) / (1/3)` on
+  held-out rows. `gain` subtracts the best single arm's observed mean on
+  the same rows.
+- **ATT adapters.** causal-finder `AIPW` and `IPW` with
+  `population="treated"`; DoWhy's weighting, matching and regression with
+  `target_units="att"`; EconML's `LinearDML` and `LinearDRLearner` through
+  their CATE averaged over the treated, with their interval for that
+  average; CausalML's X and DR learners through their in-sample CATE
+  averaged over the treated, without an interval.
+- **Index snapshot.** Per task and seed, the rows of the source files
+  used (and the split), the benchmark values and, for Sachs, both
+  reference graphs; plus `sources.json`, a manifest and a dataset card.
+  Its checksums are committed as `manifest-r1.json`, and a test checks two
+  seeds per task against them when the data are present.
+- **CI.** The benchmark-suite job fetches the four sources (cached by
+  their checksums), checks the index snapshot and runs a 2-seed r1 smoke.
+- **Runner.** Every finished task and seed is appended to
+  `<results>.partial.jsonl`, and `run.py --resume` continues from it; each
+  unit runs in a fresh worker process (the first full run lost its results
+  when a worker ran out of memory). `--held-back` runs IHDP realisations 51
+  to 100 into `LEADERBOARD-held-back.md`.
+- **Heavy tails.** As 9.2.2 says for IHDP, the r1 leaderboard adds the
+  median paired difference and the share of seeds the baseline wins to every
+  comparison; the verdict still uses the mean and its interval.
+- **Published numbers are not listed** beside ours (a change from 9.2.6):
+  the published LaLonde and IHDP tables use other samples, numbers of
+  realisations and splits, and their figures differ between versions of the
+  papers. The loaders check the published sample facts instead.
+- **First results** (commit e55036c, 6,813 runs and 1,200 held-back, none
+  failed) are in `benchmarks/results/suite/r1/` and summarised in
+  `benchmarks/suite/README.md`. The run found that causal-finder's IPW and
+  AIPW clipped both arms' propensities for the ATT, which biases IPW by
+  about $5,000 on LaLonde with CPS controls; the fix is a separate change.
+- **Not built.** Criteo stays opt-in and is not built yet: it needs
+  `huggingface.co`, about 300 MB, and a run of several hours. Tübingen
+  waits for a non-linear two-variable method (Open question 10).
 
 ---
 
@@ -1966,7 +2034,7 @@ Done when: every method has the known-truth and reference tests listed in
 whose examples run in CI, and the suite's first results are recorded. The
 release (0.2.0) is Calvin's to publish.
 
-### Phase 9: real-data benchmarks (proposed)
+### Phase 9: real-data benchmarks
 
 A real-data track for the benchmark suite (Section 9.2): public datasets
 whose answer is known from an experiment, a simulated outcome on real
@@ -2017,8 +2085,9 @@ after the section is accepted. Done when the conditions in 9.2.8 hold.
    overlap-weighted effect as `ATE(..., population="overlap")` for AIPW and
    IPW, with simulator truth and a `v2` benchmark task. The ATE stays the
    default. Built in PR #35; suite v2 follows.
-10. **Real-data track (proposed 2026-12-21, Section 9.2).** Proposed
-    defaults: a separate track `r1` (v1 and v2 stay frozen); LaLonde,
+10. **Real-data track (decided 2026-12-21, Section 9.2).** Calvin merged
+    PR 40 without changes, so the defaults below apply. Built in PR 41.
+    Defaults: a separate track `r1` (v1 and v2 stay frozen); LaLonde,
     IHDP, Hillstrom and Sachs in it; every dataset downloaded from its
     source and checked against a committed checksum, never bundled; no
     `cf.datasets` module in the library for now (loaders stay in

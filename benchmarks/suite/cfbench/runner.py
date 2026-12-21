@@ -6,14 +6,16 @@ from __future__ import annotations
 
 import datetime as _dt
 import importlib.metadata as _md
+import json
 import math
+import multiprocessing
 import os
 import platform
 import subprocess
 import time
 import traceback
 import warnings
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 import causal_finder
@@ -21,7 +23,7 @@ import causal_finder
 from . import SUITE_VERSION
 from .adapters import _MODULES, methods
 from .scoring import score
-from .tasks import TASKS, make
+from .tasks import all_tasks, make
 
 DISTRIBUTIONS = {
     "causal-finder": "causal-finder",
@@ -119,28 +121,65 @@ def run_unit(task: str, seed: int, libraries: tuple[str, ...], only: tuple[str, 
     return out
 
 
-def run(tasks, seeds, libraries, jobs: int = 1, only=(), progress=None) -> dict:
-    """Run and return the results document (see ``benchmarks/suite/README.md`` for its layout)."""
+def _load_checkpoint(path: Path | None) -> dict[tuple[str, int], list[dict]]:
+    """Units already run, from a checkpoint file (one JSON line per finished task and seed)."""
+    done: dict[tuple[str, int], list[dict]] = {}
+    if path is None or not path.exists():
+        return done
+    for line in path.read_text().splitlines():
+        if line.strip():
+            unit = json.loads(line)
+            done[(unit["task"], unit["seed"])] = unit["records"]
+    return done
+
+
+def run(
+    tasks,
+    seeds,
+    libraries,
+    jobs: int = 1,
+    only=(),
+    progress=None,
+    suite_version: str = SUITE_VERSION,
+    checkpoint: Path | None = None,
+) -> dict:
+    """Run and return the results document (see ``benchmarks/suite/README.md`` for its layout).
+
+    A real-data task with ``full_data`` also runs seed 0, the full dataset; the leaderboard reports it
+    beside the subsample seeds and leaves it out of their averages.
+
+    With ``checkpoint``, each finished task and seed is appended to that file as it completes, and units
+    already in it are not run again: a run that stops (a crash, a killed worker) resumes where it was.
+    With ``jobs > 1`` each worker process runs one unit and is replaced, so memory does not build up."""
     libraries = tuple(libraries)
     unknown = set(libraries) - set(_MODULES)
     if unknown:
         raise ValueError(f"unknown libraries {sorted(unknown)}; known: {list(_MODULES)}")
     tasks = list(tasks)
-    units = [(t, s) for t in tasks for s in seeds]
-    results = []
+    registry = all_tasks()
+    units = [(t, s) for t in tasks for s in ((0,) if registry[t].full_data else ()) + tuple(seeds)]
+    done = _load_checkpoint(checkpoint)
+    todo = [u for u in units if u not in done]
     started = time.perf_counter()
+
+    def finished(unit, records, i):
+        done[unit] = records
+        if checkpoint is not None:
+            with open(checkpoint, "a") as fh:
+                fh.write(json.dumps({"task": unit[0], "seed": unit[1], "records": records}) + "\n")
+        if progress:
+            progress(len(units) - len(todo) + i + 1, len(units), *unit)
+
     if jobs == 1:
-        for i, (t, s) in enumerate(units):
-            results += run_unit(t, s, libraries, tuple(only))
-            if progress:
-                progress(i + 1, len(units), t, s)
-    else:
-        with ProcessPoolExecutor(jobs) as pool:
-            futs = [pool.submit(run_unit, t, s, libraries, tuple(only)) for t, s in units]
-            for i, f in enumerate(futs):
-                results += f.result()
-                if progress:
-                    progress(i + 1, len(units), *units[i])
+        for i, (t, s) in enumerate(todo):
+            finished((t, s), run_unit(t, s, libraries, tuple(only)), i)
+    elif todo:
+        ctx = multiprocessing.get_context("forkserver" if os.name == "posix" else "spawn")
+        with ProcessPoolExecutor(jobs, mp_context=ctx, max_tasks_per_child=1) as pool:
+            futs = {pool.submit(run_unit, t, s, libraries, tuple(only)): (t, s) for t, s in todo}
+            for i, f in enumerate(as_completed(futs)):
+                finished(futs[f], f.result(), i)
+    results = [r for u in units for r in done[u]]
     meta: dict[str, dict] = {}
     for m in methods(libraries):  # one method key can have one adapter per task family
         for t in m.tasks:
@@ -152,7 +191,7 @@ def run(tasks, seeds, libraries, jobs: int = 1, only=(), progress=None) -> dict:
                 if m.note:
                     entry["notes"][t] = m.note
     return {
-        "suite_version": SUITE_VERSION,
+        "suite_version": suite_version,
         "created": _dt.datetime.now(_dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "versions": versions(libraries),
         "commit": git_commit(),
@@ -160,10 +199,12 @@ def run(tasks, seeds, libraries, jobs: int = 1, only=(), progress=None) -> dict:
         "seeds": list(seeds),
         "tasks": {
             t: {
-                "family": TASKS[t].family,
-                "description": TASKS[t].description,
-                "primary": TASKS[t].primary,
-                "lower_is_better": TASKS[t].lower_is_better,
+                "family": registry[t].family,
+                "description": registry[t].description,
+                "primary": registry[t].primary,
+                "lower_is_better": registry[t].lower_is_better,
+                **({"full_data": True} if registry[t].full_data else {}),
+                **({"seed_correlation": registry[t].seed_correlation} if registry[t].seed_correlation else {}),
             }
             for t in tasks
         },

@@ -10,6 +10,12 @@ The latest results are in
 [`benchmarks/results/suite/v2/LEADERBOARD.md`](../results/suite/v2/LEADERBOARD.md). The v1
 results stay in [`benchmarks/results/suite/v1/`](../results/suite/v1/LEADERBOARD.md).
 
+A separate **real-data track, r1** (LaLonde, IHDP, Hillstrom, Sachs) scores
+the same libraries against an experiment, a simulated outcome on real
+covariates, or a literature graph. Its truths are of a different kind, so it
+has its own leaderboard: see [Real-data track (r1)](#real-data-track-r1) below
+and [`benchmarks/results/suite/r1/LEADERBOARD.md`](../results/suite/r1/LEADERBOARD.md).
+
 ## Results (v2, 50 seeds, causal-finder 0.2.0 plus unreleased changes, commit 702bb7e)
 
 All 4,150 runs finished without a failure. On the eight v1 tasks every
@@ -178,6 +184,151 @@ resolves to the latest): https://doi.org/10.5281/zenodo.25471832.
 
 Zenodo's record page exports the citation as BibTeX and other formats. Cite
 the causal-finder release you ran as well, since results depend on it.
+
+## Real-data track (r1)
+
+Public datasets whose answer is known some other way. The design, with every
+caveat, is in [docs/design.md, Section 9.2](../../docs/design.md).
+
+| Task | Data | Truth | Primary score |
+|---|---|---|---|
+| `lalonde-att-cps`, `lalonde-att-psid` | NSW job-training programme: 185 treated people with survey controls (CPS-1: 15,992; PSID-1: 2,490) instead of the experiment's own | The experiment's effect on the treated, $1,794 (SE $671) | error in dollars and in units of that SE |
+| `lalonde-zero-cps`, `lalonde-zero-psid` | The experiment's 260 controls labelled treated, against the same survey controls | Exactly 0: no one in either group was trained | absolute error; does the interval contain 0 |
+| `ihdp-cate`, `ihdp-ate` | IHDP: 747 children, real covariates and assignment, simulated outcome (surface B) | Exact (simulated): per-child effects and their mean | PEHE on the files' test split; absolute ATE error |
+| `hillstrom-uplift` | Hillstrom e-mail test: men's e-mail against none, outcome `visit` | Randomised, so observed outcomes on held-out rows score the ranking | Qini coefficient (observed) |
+| `hillstrom-nbo` | All three arms (men's, women's, none) | Randomised with probability 1/3 per arm | held-out policy value against the best single arm |
+| `hillstrom-confounded` | Men's e-mail against none, made observational by sampling from the experiment on past spend and recency | The experiment's difference in means, 0.0766 (SE 0.0034) | absolute error; coverage |
+| `hillstrom-hidden` | As above, with past spend removed from the covariates | As above | absolute error; do the sensitivity bounds contain the truth |
+| `sachs-graph` | Sachs protein signalling, CD3/CD28 condition, 853 cells, log scale | A literature graph, scored against two versions (17 and 19 edges) | adjacency F1 |
+
+What "seed" means on a fixed dataset: an 80% subsample (LaLonde, Sachs), a
+70/30 split (Hillstrom uplift and NBO), a draw of the observational sample
+(confounded Hillstrom tasks), or one of IHDP's simulated outcomes (seeds 1000
+to 1049 are realisations 1 to 50). LaLonde and Sachs are also run once on the
+full data (seed 0), which is the headline number; it is left out of the
+averages. Seeds on one dataset share rows, so the paired intervals for
+LaLonde, Hillstrom and Sachs use the corrected resampled t-test of Nadeau and
+Bengio (2003), which is wider than the plain one.
+
+IHDP realisations 51 to 100 (seeds 1050 to 1099) are held back. They are run
+once the main leaderboard is written, to check that its conclusions hold on
+outcomes no one looked at; that run is in
+[`LEADERBOARD-held-back.md`](../results/suite/r1/LEADERBOARD-held-back.md).
+
+### Results (r1, 50 seeds, causal-finder 0.3.0, commit e55036c)
+
+All 6,813 runs finished without a failure, and the 1,200 runs on the
+held-back IHDP realisations as well. The leaderboard is
+[`LEADERBOARD.md`](../results/suite/r1/LEADERBOARD.md). With one dataset per
+task and seeds that share rows, the corrected intervals are wide, so most
+comparisons find no detectable difference. The main points:
+
+- **LaLonde with CPS controls: the doubly robust and regression methods land
+  near the experiment, and inverse weighting does not.** On the full data,
+  causal-finder's AIPW is $173 below the experimental effect of $1,794 (a
+  quarter of its standard error), and on the placebo task, where the truth is
+  exactly 0, it is $95 off. EconML's `LinearDML` and CausalML's X-learner are
+  within about $1,200, and DoWhy's regression and matching within about $730.
+  Two methods fail badly: causal-finder's IPW is $5,015 too low, and DoWhy's
+  propensity-score weighting is $8,544 too low. For causal-finder's IPW, the
+  cause is its propensity clipping: for the effect on the treated it clipped
+  both arms' propensities to [0.01, 0.99], which raised the propensity of the
+  roughly 90% of CPS controls whose estimate is below 0.01 and gave weight to
+  people unlike any trainee. Clipping only the control arm's propensity fixes
+  it, and that change will follow in its own pull request. We have not checked
+  why DoWhy's weighting fails.
+- **LaLonde with PSID controls (poor overlap): causal-finder's AIPW with its
+  default outcome model is off.** It overestimates by $2,124 on the full data
+  and by $3,355 on the placebo, while the same AIPW with the shared gradient
+  boosting is $848 and $147 off and IPW is $164 and $601 off. The intervals
+  are wide enough that the corrected comparison cannot call it, but the
+  error is positive in every one of the 50 subsamples on both tasks. This matches the weak-overlap
+  finding of the simulated suite: under poor overlap the outcome model
+  extrapolates.
+- **Library defaults can explode on real data.** EconML's `LinearDRLearner`
+  with its defaults is off by millions of dollars on LaLonde (its default
+  propensity floor is 1e-6, so a few near-zero propensities dominate) and by
+  2.3 on the 0-to-1 Hillstrom ATE.
+  CausalML's DR learner with its own propensity is off on IHDP (ATE error
+  7.1, against 0.24 for causal-finder's AIPW) and covers the truth in 38% of
+  confounded Hillstrom seeds. With the shared, cross-fitted nuisance models
+  both are in line with the others.
+- **IHDP.** For the effect per child, causal-finder's DR learner with the
+  shared learners has the lowest PEHE (2.74; 2.06 on the held-back
+  realisations). With its default learners (3.63) it is behind EconML's
+  `LinearDRLearner` (3.18), detectably on the first 50 realisations, not on
+  the held-back ones, where EconML wins in 72% of realisations. For the ATE,
+  DoWhy's propensity-score weighting (0.13) and causal-finder's AIPW with
+  the shared learners (0.10) beat causal-finder's default AIPW (0.24), on
+  both halves. DML's partially linear model covers the ATE in about 56% of
+  realisations because it estimates a variance-weighted effect, not the ATE.
+  The X-learners look worse on the mean PEHE, but their median difference
+  against the default DR learner is negative (-0.26): they are better on a
+  typical realisation and much worse on a few, which drive the mean.
+- **Hillstrom uplift and next best offer: no detectable differences.** The
+  observed Qini coefficients are all within about 0.002 of each other. No
+  personalised policy detectably beats sending the men's e-mail to everyone
+  (the best gain is 0.001 visits per customer).
+- **Hillstrom with designed confounding.** Every method with sensible
+  nuisance models is within about 0.003 to 0.006 of the randomised effect
+  (0.077) and covers it. With past spend hidden, every method is biased by
+  about +0.007 (two standard errors of the benchmark) and coverage drops to
+  62% to 90% (28% for CausalML's DR learner with its own propensity);
+  causal-finder's sensitivity bounds, benchmarked on recency,
+  contain the truth in every seed. The bias is small because the other
+  covariates (past purchases, recency) stand in for past spend.
+- **Sachs: no method recovers the signalling graph.** Every method returns 3
+  to 7 edges where the reference has 17; adjacency F1 is 0.52 to 0.58 against the
+  17-arc graph and 0.41 to 0.45 against the Zenodo reference, for PC, GES and
+  DirectLiNGAM alike (causal-finder and the reference libraries agree on the
+  adjacencies). Directions are almost all wrong: arrowhead F1 is 0.08 or less,
+  and 0.004 for causal-finder's PC with its majority collider rule against
+  0.08 for causal-learn's PC. NOTEARS finds 3 edges and is detectably worse.
+  This is a finding about the data (feedback loops, non-linear and skewed
+  measurements) as much as about the methods.
+- **Held-back IHDP realisations.** The conclusions above hold on realisations
+  51 to 100 except where noted: the default DR learner's gap to EconML is not
+  detectable there, and CausalML's DR learner with shared learners is no
+  longer detectably better than causal-finder's default AIPW on the ATE. See
+  [`LEADERBOARD-held-back.md`](../results/suite/r1/LEADERBOARD-held-back.md).
+
+Published numbers on these datasets (Dehejia and Wahba 1999 and 2002, Imbens
+and Xu 2025, Shalit et al. 2017) are not listed beside ours: they use other
+samples, covariates, numbers of realisations and splits, and the published
+tables differ between versions of the papers. The loaders check the published
+sample facts instead (sample sizes, the experimental effect, arm sizes and
+visit rates).
+
+### Running it
+
+```bash
+python benchmarks/suite/fetch.py --list                    # sources, licences, citations
+python benchmarks/suite/fetch.py                           # downloads about 22 MB, checks SHA-256
+python benchmarks/suite/run.py --track r1 --jobs 3 --resume
+python benchmarks/suite/run.py --track r1 --tasks ihdp-cate,ihdp-ate --held-back
+python benchmarks/suite/build.py --version r1 --check      # rows used per seed, against manifest-r1.json
+```
+
+None of these datasets is in this repository or in a causal-finder archive.
+`fetch.py` downloads each from its source (Dehejia's NBER page, Shalit's IHDP
+files, scikit-uplift's GitHub copy of Hillstrom, Zenodo for Sachs) and stops
+if a file does not match its committed checksum. Read each dataset's terms
+with `--list` before you use it: Sachs is CC BY 4.0; the others state no
+licence. The loaders check the published facts (sample sizes, the
+experimental effect, arm sizes and visit rates) and fail if they differ.
+
+A full run takes about 1 hour 45 minutes on 4 CPUs with 3 jobs. Each Hillstrom NBO
+unit needs about 2 GB of memory, and each unit runs in a fresh worker process
+so that memory is returned between units. `--resume` keeps every finished unit in `<results>.partial.jsonl` and
+continues from there after a crash.
+
+`build.py --version r1` writes what is ours to publish (CC-BY-4.0): for each
+task and seed, the rows of the source files that were used, the split, the
+truth, and for Sachs both reference graphs, plus `sources.json` and a dataset
+card. No third-party data are in it.
+
+Criteo (opt-in, CC BY-NC-SA) is designed but not built yet, and Tübingen
+cause-effect pairs wait for a non-linear two-variable method.
 
 ## Adding a method or a library
 

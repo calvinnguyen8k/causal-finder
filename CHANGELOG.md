@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- A real-data track for the benchmark suite, `r1` (design: docs/design.md,
+  Section 9.2). It uses public datasets where the right answer is known
+  some other way:
+  - LaLonde/NSW: ATT against the job-training experiment, with CPS and
+    PSID controls, plus "zero" tasks with a true effect of exactly 0;
+  - IHDP: CATE and ATE on real covariates with simulated outcomes;
+  - Hillstrom: a randomised e-mail campaign scored as observed-outcome
+    uplift and as a three-arm NBO policy, and made observational by
+    sampling from the experiment, with a hidden-confounder variant;
+  - Sachs: protein signalling, scored against two reference graphs.
+
+  `benchmarks/suite/fetch.py` downloads each dataset from its source and
+  checks it against a committed SHA-256; nothing is redistributed. Run it
+  with `run.py --track r1`. Results and their caveats are in
+  `benchmarks/results/suite/r1/`, findings in `benchmarks/suite/README.md`.
+  Suites v1 and v2 are unchanged.
+- The suite runner saves each finished task and seed and can resume after a
+  crash (`run.py --resume`).
+
 ## 0.3.0 (2026-12-21)
 
 The overlap-weighted effect for limited overlap, a better PC default, and

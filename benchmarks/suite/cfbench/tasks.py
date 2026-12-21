@@ -68,6 +68,11 @@ class Task:
     primary: str  # the metric the leaderboard ranks on
     lower_is_better: bool
     make: Callable[[int], TaskData]
+    # real-data track: seed 0 is the full dataset (reported, not averaged), other seeds are subsamples
+    full_data: bool = False
+    # correlation between two seeds' scores for the same method, used to widen the paired interval
+    # (Nadeau and Bengio, 2003); 0 when seeds are independent draws, as in the simulated tasks
+    seed_correlation: float = 0.0
 
 
 def _split(n: int, seed: int, test_share: float = 0.3) -> np.ndarray:
@@ -360,5 +365,12 @@ TASKS: dict[str, Task] = {
 }
 
 
+def all_tasks() -> dict[str, Task]:
+    """The simulated tasks (this suite version) and the real-data track's tasks."""
+    from .real.tasks import REAL_TASKS
+
+    return {**TASKS, **REAL_TASKS}
+
+
 def make(task: str, seed: int) -> TaskData:
-    return TASKS[task].make(seed)
+    return all_tasks()[task].make(seed)

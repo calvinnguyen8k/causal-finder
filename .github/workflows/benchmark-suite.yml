@@ -1,7 +1,9 @@
 name: benchmark suite
 
-# Smoke run of the public benchmark suite (benchmarks/suite): every task, two seeds, every library.
-# Full runs (50 seeds) are local; their results are committed under benchmarks/results/suite/.
+# Smoke run of the public benchmark suite (benchmarks/suite): every task, two seeds, every library, for the
+# simulated suite and the real-data track (whose public datasets are downloaded from their sources and checked
+# against committed checksums; cached by those checksums). Full runs (50 seeds) are local; their results are
+# committed under benchmarks/results/suite/.
 on:
   pull_request:
     branches: [main]
@@ -9,6 +11,7 @@ on:
       - "benchmarks/suite/**"
       - "causal_finder/simulate/**"
       - "tests/test_benchmark_suite.py"
+      - "tests/test_benchmark_real.py"
       - ".github/workflows/benchmark-suite.yml"
   workflow_dispatch:
 
@@ -29,8 +32,17 @@ jobs:
       - run: python -c "import econml, dowhy, causallearn, lingam, causalml"
       # the frozen data: two seeds per task against the committed fingerprints
       - run: python benchmarks/suite/build.py --check --seeds 2
-      - run: pytest tests/test_benchmark_suite.py -m "reference or not reference" -n auto
+      # the real-data track's sources (about 20 MB), verified against their SHA-256
+      - uses: actions/cache@v4
+        with:
+          path: benchmarks/suite/data/real
+          key: real-data-${{ hashFiles('benchmarks/suite/cfbench/real/sources.py') }}
+      - run: python benchmarks/suite/fetch.py
+      - run: python benchmarks/suite/build.py --version r1 --check --seeds 2
+      - run: pytest tests/test_benchmark_suite.py tests/test_benchmark_real.py -m "reference or not reference" -n auto
         env:
           OMP_NUM_THREADS: "1"
       - run: python benchmarks/suite/run.py --seeds 2 --jobs 4 --out smoke/results.json --fail-on-error
       - run: cat smoke/LEADERBOARD.md >> "$GITHUB_STEP_SUMMARY"
+      - run: python benchmarks/suite/run.py --track r1 --seeds 2 --jobs 4 --out smoke-r1/results.json --fail-on-error
+      - run: cat smoke-r1/LEADERBOARD.md >> "$GITHUB_STEP_SUMMARY"

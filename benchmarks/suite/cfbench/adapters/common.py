@@ -10,13 +10,26 @@ from sklearn.model_selection import KFold, cross_val_predict
 
 from causal_finder.estimation.nuisance import BOOSTING
 
-ATE_TASKS = ("ate-churn-confounded", "ate-weak-overlap", "ate-hidden-confounder")
+# Simulated tasks (v1, v2) first, then the real-data track's (r1) of the same family. A real-data CATE task
+# with randomised arms (hillstrom-nbo) is scored as a policy; an uplift task without per-row truth
+# (hillstrom-uplift) from observed outcomes. The adapters return the same record either way.
+ATE_TASKS = (
+    "ate-churn-confounded",
+    "ate-weak-overlap",
+    "ate-hidden-confounder",
+    "ihdp-ate",
+    "hillstrom-confounded",
+    "hillstrom-hidden",
+)
 ATO_TASKS = ("ato-weak-overlap",)
-CATE_TASKS = ("cate-nbo-multiarm",)
-UPLIFT_TASKS = ("uplift-random-campaign",)
+ATT_TASKS = ("lalonde-att-cps", "lalonde-att-psid", "lalonde-zero-cps", "lalonde-zero-psid")
+CATE_TASKS = ("cate-nbo-multiarm", "ihdp-cate", "hillstrom-nbo")
+UPLIFT_TASKS = ("uplift-random-campaign", "hillstrom-uplift")
 CAMPAIGN_TASKS = ("campaign-2x2-contaminated",)
-DISCOVERY_GAUSSIAN = ("discovery-linear-gaussian",)
-DISCOVERY_NONGAUSSIAN = ("discovery-linear-nongaussian",)
+DISCOVERY_GAUSSIAN = ("discovery-linear-gaussian", "sachs-graph")
+DISCOVERY_NONGAUSSIAN = ("discovery-linear-nongaussian", "sachs-graph")
+# hidden-confounder tasks: the observed covariate used as the benchmark for sensitivity bounds
+SENSITIVITY_BENCHMARK = {"ate-hidden-confounder": "engagement", "hillstrom-hidden": "recency"}
 
 Z95 = 1.959963984540054
 
