@@ -9,9 +9,11 @@ suite is not part of the installed package, and library code never imports it.
 The latest results are in
 [`benchmarks/results/suite/v1/LEADERBOARD.md`](../results/suite/v1/LEADERBOARD.md).
 
-## First results (v1, 50 seeds, commit 93d2968)
+## Results (v1, 50 seeds, causal-finder 0.2.0, commit f9aad8f)
 
-All 3,600 runs finished without a failure. Paired differences with 95%
+All 3,600 runs finished without a failure. Every number matches the first
+run (causal-finder 0.1.1, commit 93d2968) except CausalML's DR learner, which
+that run left unseeded (see the changelog). Paired differences with 95%
 intervals are in the leaderboard; the main points:
 
 - **Where causal-finder is behind.** Under weak overlap, its default AIPW has
@@ -27,11 +29,11 @@ intervals are in the leaderboard; the main points:
   GES implementations (identical).
 - **Where causal-finder is ahead.** Its DR learner has the lowest PEHE on the
   multi-arm CATE task (tied with EconML's `LinearDRLearner`) and the best
-  uplift ranking (Qini against the truth 0.99, against 0.85 to 0.94 for the
+  uplift ranking (Qini against the truth 0.99, against 0.80 to 0.94 for the
   others). These are its own simulators: see *What this suite can and
   cannot show* below.
 - **Defaults matter.** CausalML's DR learner with its own propensity is off
-  by 0.18 on the churn ATE (8% coverage); with a cross-fitted, clipped
+  by 0.17 on the churn ATE (12% coverage); with a cross-fitted, clipped
   propensity it is in line with the others.
 - With a hidden confounder every method is biased (coverage 58% to 82%, 12%
   for CausalML's DR learner with its own propensity);
@@ -88,7 +90,7 @@ pip install --no-deps lingam==1.13.0 causalml==0.18.0 forestci==0.9
 
 python benchmarks/suite/run.py --jobs 4                     # everything installed, all 50 seeds
 python benchmarks/suite/run.py --tasks ate-weak-overlap --seeds 5 --libraries cf,econml
-python benchmarks/suite/run.py --leaderboard-only benchmarks/results/suite/v1/0.1.1+93d2968.json
+python benchmarks/suite/run.py --leaderboard-only benchmarks/results/suite/v1/0.2.0+f9aad8f.json
 ```
 
 Results go to `benchmarks/results/suite/<suite version>/<causal-finder version>+<commit>.json`,

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Benchmark suite: CausalML's DR learner drew its cross-fitting folds without a
+  seed, so its numbers changed on every rerun. The adapter now passes the task
+  seed. The committed v1 results were rerun with causal-finder 0.2.0
+  (`benchmarks/results/suite/v1/0.2.0+f9aad8f.json`): every other method's
+  numbers are unchanged.
+- `benchmarks/suite/run.py` no longer fails when `--libraries` leaves out
+  causal-finder (the results now always record causal-finder's version, since
+  it makes the data).
+
 ## 0.2.0 (2026-12-20)
 
 Planning and reading campaign tests, and a public benchmark suite.
