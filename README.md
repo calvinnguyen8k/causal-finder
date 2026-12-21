@@ -389,8 +389,8 @@ truth. Comparisons are paired by seed with 95% intervals; see the
 The tasks are causal-finder's own simulators, so read the results as
 behaviour on these worlds, not on real data.
 The datasets are archived on Zenodo under CC-BY-4.0, with a DOI for citing:
-[10.5281/zenodo.25471833](https://doi.org/10.5281/zenodo.25471833) (suite v1;
-v2 adds one task and is not archived yet).
+[10.5281/zenodo.25481018](https://doi.org/10.5281/zenodo.25481018) (suite v2) and
+[10.5281/zenodo.25471833](https://doi.org/10.5281/zenodo.25471833) (suite v1).
 
 ## Development
 

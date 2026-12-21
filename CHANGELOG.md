@@ -61,6 +61,8 @@
 - The benchmark suite's v1 datasets are on Zenodo (CC-BY-4.0):
   [10.5281/zenodo.25471833](https://doi.org/10.5281/zenodo.25471833). The
   README, the suite's README and the dataset card cite the DOI.
+- Suite v2 is on Zenodo as a new version of the same record:
+  [10.5281/zenodo.25481018](https://doi.org/10.5281/zenodo.25481018).
 
 ## 0.2.0 (2026-12-20)
 

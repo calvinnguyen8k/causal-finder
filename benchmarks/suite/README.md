@@ -162,14 +162,19 @@ can differ in the last bit, which is why the check uses fingerprints.
 
 The v1 archive (`cfbench-v1.zip`, built with causal-finder 0.2.0) is on
 Zenodo: [10.5281/zenodo.25471833](https://doi.org/10.5281/zenodo.25471833).
-Its files match `manifest-v1.json`. A new suite version gets a new Zenodo
-version, published by the maintainer from their own account; v2's is not
-published yet.
+Its files match `manifest-v1.json`. The v2 archive (`cfbench-v2.zip`, built
+from commit 1fb3d0d) is a new version of the same Zenodo record:
+[10.5281/zenodo.25481018](https://doi.org/10.5281/zenodo.25481018). Its files match `manifest-v2.json`. A new suite
+version gets a new Zenodo version, published by the maintainer from their own
+account.
 
 ## Citing
 
-> causal-finder benchmark suite v1. Zenodo.
-> https://doi.org/10.5281/zenodo.25471833
+> causal-finder benchmark suite v2. Zenodo.
+> https://doi.org/10.5281/zenodo.25481018
+
+For v1: https://doi.org/10.5281/zenodo.25471833. To cite every version (it
+resolves to the latest): https://doi.org/10.5281/zenodo.25471832.
 
 Zenodo's record page exports the citation as BibTeX and other formats. Cite
 the causal-finder release you ran as well, since results depend on it.
