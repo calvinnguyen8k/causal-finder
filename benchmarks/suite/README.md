@@ -56,15 +56,33 @@ Paired differences with 95% intervals are in the leaderboard; the main points:
 Version 2 keeps every version 1 task unchanged (all 1,000 v1 files are
 byte-for-byte the same) and adds `ato-weak-overlap`.
 
+Five tasks use causal-finder's synthetic banking worlds (invented, with no
+real customer data):
+
+- **`churn`**: churn is a customer leaving the bank. The treatment is a
+  retention offer meant to prevent it, and the outcome is 1 if the customer
+  left within 6 months, so a negative effect means fewer customers leave.
+- **`nba_nbo`**: next best offer (NBO), the product-offer case of next best
+  action (NBA): choosing, for each customer, the product offer (or none)
+  that raises their chance of taking up a product the most. The treatment is
+  the offer and the outcome is 1 if the customer took up a product.
+- **`campaign_2x2`**: a campaign test. A business rule and a model each pick
+  customers; within each, a random holdout group is not contacted. The
+  outcome is 1 if the customer took up the product.
+
+The true effects are exact: the simulator knows every customer's outcome
+under each treatment. More in the
+[simulate README](../../causal_finder/simulate/README.md#ready-made-worlds).
+
 | Task | Data | Estimand | Primary score |
 |---|---|---|---|
-| `ate-churn-confounded` | `churn` world, fee waiver versus nothing, observational, 4,000 rows | ATE on the 6-month churn rate | absolute error |
+| `ate-churn-confounded` | `churn` world, fee waiver versus nothing, observational (offers targeted on engagement and balance), 4,000 rows; `t` = 1 if offered a fee waiver, `y` = 1 if churned within 6 months | ATE on the 6-month churn rate: how it would change if everyone got the fee waiver instead of nothing (about -0.04) | absolute error |
 | `ate-weak-overlap` | four covariates, propensities near 0 and 1, outcome non-linear in the covariates, 4,000 rows | ATE (about 2) | absolute error |
 | `ato-weak-overlap` (v2) | the data of `ate-weak-overlap` | overlap-weighted effect (ATO): the effect averaged with weights `e (1 - e)` | absolute error |
-| `ate-hidden-confounder` | `churn(hidden_confounding=0.5)` | ATE; every backdoor method is biased | absolute error; also whether causal-finder's sensitivity bounds contain the truth |
-| `cate-nbo-multiarm` | `nba_nbo` world, four arms, observational, 8,000 rows | CATE of each offer versus none, on 30% held-out rows | PEHE (averaged over offers); policy regret |
-| `uplift-random-campaign` | `nba_nbo(randomized=True)`, credit card versus nothing, about 8,000 rows | uplift ranking on 30% held-out rows | Qini of the true uplift (1 = perfect ranking, 0 = random) |
-| `campaign-2x2-contaminated` | `campaign_2x2`, rule versus model, 30% holdouts; 10% of rule and 15% of model holdouts contacted anyway, mostly those likely to convert | ITT and CACE per arm, model effect | absolute error of the model effect; coverage of each quantity |
+| `ate-hidden-confounder` | `churn(hidden_confounding=0.5)`: an unobserved financial stress drives both the offer and churn | ATE; every backdoor method is biased | absolute error; also whether causal-finder's sensitivity bounds contain the truth |
+| `cate-nbo-multiarm` | `nba_nbo` world, four arms (none, credit card, personal loan, savings plus) assigned by a targeting rule, 8,000 rows; `y` = 1 if the customer took up a product | CATE of each offer versus none (each customer's change in conversion), on 30% held-out rows | PEHE (averaged over offers); policy regret |
+| `uplift-random-campaign` | `nba_nbo(randomized=True)`, credit card offer versus nothing, assigned at random, about 8,000 rows | uplift ranking on 30% held-out rows: are the customers whom the offer helps most ranked first? | Qini of the true uplift (1 = perfect ranking, 0 = random) |
+| `campaign-2x2-contaminated` | `campaign_2x2`, rule versus model, 30% holdouts; 10% of rule and 15% of model holdouts contacted anyway, mostly those likely to convert | ITT (effect of assignment) and CACE (effect of contact on customers whose contact followed assignment) per arm; model effect (how much more the campaign gains on the model's picks) | absolute error of the model effect; coverage of each quantity |
 | `discovery-linear-gaussian` | random linear-Gaussian SCM, 10 nodes, expected degree 2, 1,000 rows | CPDAG | structural Hamming distance (SHD) |
 | `discovery-linear-nongaussian` | the same with uniform noise | DAG | SHD |
 

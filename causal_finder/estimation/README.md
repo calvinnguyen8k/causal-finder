@@ -16,7 +16,14 @@ adjustment set is chosen from the graph (`fit` raises `NotIdentified` when no
 valid set exists). Otherwise it is `covariates=` if given, else the data's
 declared covariates.
 
-All the examples below run as written (CI runs them). They share this setup:
+All the examples below run as written (CI runs them). They use the
+synthetic `churn` world: churn is a customer leaving the bank, the treatment
+`offer` is a retention offer (`none`, `fee_waiver` or `rate_bump`) targeted
+on customer traits, and `churned_6m` is 1 if the customer left within 6
+months. The uplift examples use the `nba_nbo` (next best offer) world, where
+each customer gets one of three product offers or none and `converted` is 1
+if they took up a product. Both are described in
+[simulate/README.md](../simulate/README.md#ready-made-worlds). They share this setup:
 
 ```python
 import numpy as np

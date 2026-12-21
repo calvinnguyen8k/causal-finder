@@ -14,7 +14,11 @@ The estimators already run the overlap and balance checks and put them in
 reading those checks. The longer guide is
 [docs/sensitivity.md](../../docs/sensitivity.md).
 
-All the examples below run as written (CI runs them). They share this setup:
+All the examples below run as written (CI runs them). They use the
+synthetic `churn` world: churn is a customer leaving the bank, the treatment
+`offer` is a retention offer, and `churned_6m` is 1 if the customer left
+within 6 months (see [simulate/README.md](../simulate/README.md#churn)). They
+share this setup:
 
 ```python
 import numpy as np
