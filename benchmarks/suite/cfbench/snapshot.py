@@ -37,9 +37,9 @@ from .tasks import TASKS, TaskData, make
 FLOAT_FORMAT = "%.10g"
 FINGERPRINT_FORMAT = "%.6g"
 LICENCE = "CC-BY-4.0"
-# Zenodo DOI of each published suite version. The archive's own card predates its DOI, so the v1
-# zip on Zenodo says "add the DOI"; cards built from this checkout carry it.
-DOIS = {"v1": "10.5281/zenodo.25471833"}
+# Zenodo DOI of each published suite version. An archive's own card predates its DOI (the v1 zip says
+# "add the DOI", the v2 zip "not yet archived"); cards built from this checkout carry it.
+DOIS = {"v1": "10.5281/zenodo.25471833", "v2": "10.5281/zenodo.25481018"}
 
 
 def _gz(text: str) -> bytes:
