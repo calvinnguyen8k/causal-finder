@@ -138,6 +138,11 @@ train, test = ds.split(0.3, random_state=0)
 
 `Truth` also answers `CATE`, `Uplift`, `ProbabilityOfCausation`,
 `SurvivalEffect`, `NetworkEffects` and `Structure` queries.
+`truth.propensity(treatment)` gives each unit's true probability of every
+arm given the treatment's parents (exact for logistic, probit and
+categorical mechanisms, Monte Carlo otherwise); the overlap-weighted effect
+`cf.ATE(..., population="overlap")` uses it. It raises when the treatment
+has hidden parents or a design set it.
 
 ## Random graphs and models
 

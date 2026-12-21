@@ -13,6 +13,21 @@
 ### Added
 - `benchmarks/pc_collider_rules.py`: PC's three collider rules and
   causal-learn's PC on the discovery grid, paired by data set.
+- The overlap-weighted effect (ATO): `cf.ATE(..., population="overlap")`,
+  answered by `AIPW` (doubly robust, with a score orthogonal to the
+  propensity's role in the weights) and `IPW` (overlap weights, which balance
+  covariate means exactly with the logistic default). For when overlap is
+  too thin to support the ATE: the weights `e_a e_b / (e_a + e_b)` are
+  bounded, so nothing is clipped. A new `overlap_population` check shows who
+  the number is about. On a world where 11% of propensities are below 1% or
+  above 99%, AIPW's RMSE against the true ATO is 0.051 with 96% coverage
+  (AIPW on the ATE: 0.095). The ATE default is unchanged. Design:
+  docs/design.md, Section 4.2.1.
+- `Truth.propensity(treatment)`: each unit's true arm probabilities given
+  the treatment's parents; `Truth.ate` answers the overlap-weighted effect.
+- `cf.validate.overlap_weights` and `overlap_population_check`.
+- `ATE.estimand`: a readable name (ATE, ATT, ATC or the overlap-weighted
+  effect), used by `EffectResult.summary()`.
 
 ### Fixed
 - README discovery example: PC oriented one edge backwards on the example's

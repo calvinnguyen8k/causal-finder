@@ -16,6 +16,10 @@ Truth: analytic where a number is shown in the test, else the population value b
 | churn-aipw-boosting-ate | all ('fee_waiver', 'none') | 300 | 94.3% | 91.7% to 98.0% | -0.0005 (0.0007) | 0.0129 | 1.02 | yes |
 | nba-aipw-ate | all ('credit_card', 'none') | 500 | 96.2% | 92.4% to 97.4% | -0.0009 (0.0008) | 0.0177 | 1.07 | yes |
 | nba-ipw-ate | all ('personal_loan', 'none') | 500 | 94.0% | 92.4% to 97.4% | +0.0002 (0.0006) | 0.0141 | 0.98 | yes |
+| weak-overlap-aipw-ato | overlap (1, 0) | 300 | 96.3% | 91.7% to 98.0% | +0.0022 (0.0029) | 0.0507 | 1.04 | yes |
+| weak-overlap-ipw-ato | overlap (1, 0) | 300 | 95.3% | 91.7% to 98.0% | -0.0009 (0.0035) | 0.0597 | 1.00 | yes |
+| nba-aipw-ato | overlap ('credit_card', 'none') | 300 | 97.3% | 91.7% to 98.0% | +0.0000 (0.0010) | 0.0174 | 1.04 | yes |
+| nba-ipw-ato | overlap ('personal_loan', 'none') | 300 | 94.0% | 91.7% to 98.0% | +0.0012 (0.0008) | 0.0140 | 0.97 | yes |
 | continuous-dml-plr-linear | all (1, 0) | 500 | 94.6% | 92.4% to 97.4% | -0.0004 (0.0007) | 0.0152 | 0.99 | yes |
 | continuous-dml-plr-boosting | all (1, 0) | 300 | 92.3% | 91.7% to 98.0% | +0.0024 (0.0009) | 0.0165 | 0.96 | yes |
 | randomized-dim | all (1, 0) | 500 | 94.4% | 92.4% to 97.4% | -0.0008 (0.0066) | 0.1464 | 0.99 | yes |

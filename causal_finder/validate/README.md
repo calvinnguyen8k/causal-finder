@@ -6,7 +6,7 @@ Four kinds of check:
 |---|---|
 | How strong would a hidden confounder have to be to change the conclusion? | [`linear_sensitivity`](#linear_sensitivity), [`AIPW.sensitivity` / `DML.sensitivity`](#general-bounds-for-aipw-and-dml), [`e_value`](#e_value) |
 | Does the estimator find effects where there are none, or hinge on a few rows? | [`refute`](#refute) and the four refuters |
-| Do treated and control units overlap, and are covariates balanced? | [`overlap_checks`](#overlap-and-balance), [`effective_sample_size`](#overlap-and-balance), [`standardized_mean_differences`](#overlap-and-balance), [`balance_check`](#overlap-and-balance) |
+| Do treated and control units overlap, and are covariates balanced? | [`overlap_checks`](#overlap-and-balance), [`overlap_weights`](#overlap-and-balance), [`effective_sample_size`](#overlap-and-balance), [`standardized_mean_differences`](#overlap-and-balance), [`balance_check`](#overlap-and-balance) |
 | Do the intervals cover the truth as often as they claim? | [`coverage_study`](#coverage_study), [`binomial_band`](#binomial_band) |
 
 The estimators already run the overlap and balance checks and put them in
@@ -202,6 +202,11 @@ print(balance_check(smd, weighted=False))          # warns if any |SMD| > 0.1
 e = 1 / (1 + np.exp(-f["engagement"].to_numpy()))   # some propensity model's P(fee_waiver)
 print(overlap_checks(e, 1 - e, in_a, in_b))                # overlap and effective-sample-size checks
 print(effective_sample_size(1 / e[in_a]))                  # Kish ESS of the arm's weights
+
+from causal_finder.validate import overlap_population_check, overlap_weights
+
+h = overlap_weights(e, 1 - e)                              # e (1 - e), in [0, 1/4]
+print(overlap_population_check(X, ["tenure", "log_balance", "engagement"], h))   # who the ATO is about
 ```
 
 - `standardized_mean_differences(X, names, in_a, in_b, w_a=None, w_b=None)`:
@@ -210,7 +215,13 @@ print(effective_sample_size(1 / e[in_a]))                  # Kish ESS of the arm
 - `balance_check(smd)`: a `Check` that warns when any absolute SMD exceeds 0.1.
 - `overlap_checks(e_a, e_b, in_a, in_b, population)`: warns when more than 5%
   of target units have a propensity below 0.05 for an arm they are compared
-  with, and when the effective sample size is below 25% of the arm.
+  with, and when the effective sample size is below 25% of the arm. With
+  `population="overlap"` it reports extreme propensities without warning,
+  since overlap weights are bounded.
+- `overlap_weights(e_a, e_b)`: `e_a e_b / (e_a + e_b)`, the weights of the
+  overlap-weighted effect (`e (1 - e)` for two arms).
+- `overlap_population_check(X, names, h)`: covariate means under weights `h`
+  against the whole sample; informational, never warns.
 - `effective_sample_size(weights)`: `(sum w)^2 / sum w^2`.
 
 ---

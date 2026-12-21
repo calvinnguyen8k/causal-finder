@@ -53,7 +53,7 @@ and the tools in [`validate`](../validate/README.md). Longer guides:
 
 ---
 
-## Average effects (ATE, ATT, ATC)
+## Average effects (ATE, ATT, ATC, ATO)
 
 All five handle any number of arms, and one fitted estimator answers every
 contrast and population without refitting.
@@ -133,6 +133,44 @@ print(est.estimate(cf.ATE("offer", "churned_6m", ("rate_bump", "fee_waiver"))))
 - **Fails when:** both models are wrong; overlap is poor (wider interval,
   `overlap` and `effective_sample_size` warn); you adjust for a mediator or a
   collider (with `graph=`, `fit` refuses the set).
+
+### Limited overlap: the overlap-weighted effect (ATO)
+
+When many customers were almost sure to get one arm (the `overlap` check
+warns), the ATE rests on a few heavily weighted units. `population="overlap"`
+asks a different question that the data can support: the effect averaged
+with weights `h = e_a e_b / (e_a + e_b)` (`e (1 - e)` for two arms), so
+customers who could have gone either way count most (Li, Morgan and
+Zaslavsky, 2018). The weights are bounded, so nothing is clipped. `AIPW` and
+`IPW` answer it.
+
+```python
+import causal_finder as cf
+from causal_finder.estimation import AIPW
+
+ato = cf.ATE("offer", "churned_6m", ("fee_waiver", "none"), population="overlap")
+res = AIPW(random_state=0).fit(ds.data).estimate(ato)
+print(res.summary())
+print(res.diagnostics["overlap_population"].value["weighted_mean"])   # who the number is about
+print(ds.truth.ate(ato))                                               # the simulator knows it too
+```
+
+- **What you get:** the estimand is labelled "overlap-weighted effect (ATO)".
+  The `overlap_population` check compares covariate means under the weights
+  with the whole sample. With the default logistic propensity, `IPW`'s
+  overlap weights balance every covariate's mean exactly.
+- **Assumes:** no unmeasured confounding, as for the ATE. Overlap weights fix
+  the variance problem, not hidden confounding.
+- **Fails when:** the decision is about everyone (offer it to the whole
+  base): then the ATE is the question, and thin overlap calls for the
+  `overlap` warning and sensitivity analysis, not a change of estimand. The
+  population it describes depends on the covariates and the propensity
+  model. `IPW` with a flexible propensity model (`"boosting"`) is biased here
+  (no exact balance); use `AIPW`. `sensitivity` is not available for it.
+- **Evidence:** on a world where 11% of propensities are below 1% or above
+  99%, AIPW's RMSE against the true ATO is 0.051 with 96% interval coverage
+  over 300 simulated datasets, against 0.095 for AIPW on the ATE
+  (docs/design.md, Section 4.2.1).
 
 ### DML
 
@@ -476,7 +514,8 @@ For writing your own estimators:
   `"binary"`, `"categorical"` or `"continuous"`.
 - `aipw_score(y, in_a, in_b, mu_a, mu_b, ea, eb, population)`: doubly robust
   estimate and influence function for one contrast (`population` is `"all"`,
-  `"treated"` or `"control"`).
+  `"treated"`, `"control"` or `"overlap"`; for `"overlap"` pass unclipped
+  propensities).
 - `ipw_score(...)`: the same for IPW.
 - `plr_score(y_res, d_res)`: the partialling-out estimate from residuals.
 

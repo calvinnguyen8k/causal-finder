@@ -33,7 +33,7 @@ from ..core.query import ATE, Query
 from ..core.random import check_random_state
 from ..core.result import Assumption, Check, Result
 from ..validate.balance import balance_check, standardized_mean_differences
-from ..validate.overlap import overlap_checks
+from ..validate.overlap import overlap_arm_weights, overlap_checks, overlap_population_check, overlap_weights
 from ..validate.sensitivity import ScoreElements
 from ._common import (
     Prepared,
@@ -268,8 +268,10 @@ class _CrossFitted(Estimator):
     def _default_query(self) -> Query:
         return default_query(self.prep_)
 
-    def _clipped(self, e: np.ndarray, a: int, b: int) -> tuple[np.ndarray, np.ndarray, int]:
+    def _clipped(self, e: np.ndarray, a: int, b: int, population: str = "all") -> tuple[np.ndarray, np.ndarray, int]:
         ea, eb = e[:, a], e[:, b]
+        if population == "overlap":  # overlap weights are bounded: no clipping needed
+            return ea, eb, 0
         lo, hi = self.clip, 1 - self.clip
         n_clipped = int(np.sum((ea < lo) | (ea > hi) | (eb < lo) | (eb > hi)))
         return np.clip(ea, lo, hi), np.clip(eb, lo, hi), n_clipped
@@ -321,10 +323,15 @@ class _CrossFitted(Estimator):
                 w_a, w_b = 1 / ea[in_a], 1 / eb[in_b]
             elif query.population == "treated":
                 w_a, w_b = np.ones(in_a.sum()), (ea / eb)[in_b]
-            else:
+            elif query.population == "control":
                 w_a, w_b = (eb / ea)[in_a], np.ones(in_b.sum())
+            else:
+                wa_all, wb_all = overlap_arm_weights(ea, eb)
+                w_a, w_b = wa_all[in_a], wb_all[in_b]
             smd = standardized_mean_differences(prep.X, prep.feature_names, in_a, in_b, w_a, w_b)
             checks.append(balance_check(smd, "weighted_balance", weighted=True))
+            if query.population == "overlap":
+                checks.append(overlap_population_check(prep.X, prep.feature_names, overlap_weights(ea, eb)))
         return checks
 
     def _aggregate(self, thetas: list[float], ses: list[float]) -> tuple[float, float]:
@@ -344,9 +351,15 @@ class IPW(_CrossFitted):
     which keeps the estimate inside the outcome's range and is usually more
     stable than ``normalize=False`` (Horvitz-Thompson).
 
-    For the ATE with the default logistic propensity model, the standard
-    error accounts for estimating the propensities (Lunceford and Davidian,
-    2004). Otherwise (ATT, ATC, other models) it treats the cross-fitted
+    ``population="overlap"`` weights units in arm ``a`` by ``h / e_a`` and in
+    arm ``b`` by ``h / e_b``, with ``h = e_a e_b / (e_a + e_b)``: the overlap
+    weights of Li, Morgan and Zaslavsky (2018). They are bounded, so nothing
+    is clipped.
+
+    For the ATE, and the two-arm overlap-weighted effect, with the default
+    logistic propensity model, the standard error accounts for estimating the
+    propensities (Lunceford and Davidian, 2004; Li, Morgan and Zaslavsky,
+    2018). Otherwise (ATT, ATC, other models) it treats the cross-fitted
     propensities as known, which is conservative for a correctly specified
     parametric model (Hirano, Imbens and Ridder, 2003); the ``ipw_variance``
     check says which applies.
@@ -387,15 +400,18 @@ class IPW(_CrossFitted):
 
     def _estimate(self, query: Query) -> Result:
         prep = self.prep_
-        query = check_query(query, prep)
+        query = check_query(query, prep, populations=("all", "treated", "control", "overlap"))
+        if query.population == "overlap" and not self.normalize:
+            raise ValueError("overlap weights are normalised by definition; use IPW(normalize=True)")
         a, b = prep.arm_code(query.arm), prep.arm_code(query.reference)
-        ea, eb, n_clipped = self._clipped(self.reps_[0]["e"], a, b)
+        ea, eb, n_clipped = self._clipped(self.reps_[0]["e"], a, b, query.population)
         est, psi = ipw_score(prep.y, prep.t == a, prep.t == b, ea, eb, query.population, self.normalize)
-        adjusted = (
-            query.population == "all" and isinstance(self.propensity_model, str) and (self.propensity_model == "linear")
-        )
-        if adjusted:
+        linear = isinstance(self.propensity_model, str) and self.propensity_model == "linear"
+        adjusted = linear and (query.population == "all" or (query.population == "overlap" and len(prep.arms) == 2))
+        if adjusted and query.population == "all":
             psi = _project_out_logistic_score(psi, prep, self.reps_[0]["e"])
+        elif adjusted:
+            psi = _overlap_logistic_adjustment(psi, prep, self.reps_[0]["e"][:, a], prep.t == a)
         se = float(np.sqrt(np.mean(psi**2) / len(psi)))
         variance = Check(
             "ipw_variance",
@@ -403,7 +419,7 @@ class IPW(_CrossFitted):
             "adjusted" if adjusted else "propensity treated as known",
             message=(
                 "the standard error accounts for estimating the logistic propensity model "
-                "(Lunceford and Davidian, 2004)"
+                + ("(Lunceford and Davidian, 2004)" if query.population == "all" else "(M-estimation, two arms)")
                 if adjusted
                 else "the standard error treats the propensities as known, which is conservative for a correctly "
                 "specified parametric model (Hirano, Imbens and Ridder, 2003)"
@@ -430,13 +446,18 @@ def ipw_score(
     """IPW estimate and its influence function (propensities treated as known)."""
     A, B = in_a.astype(float), in_b.astype(float)
     n = len(y)
-    if population == "all":
+    if population == "overlap":
+        ha, hb = overlap_arm_weights(ea, eb)
+        wa, wb = A * ha, B * hb
+        if not normalize:
+            raise ValueError("overlap weights are normalised by definition")
+    elif population == "all":
         wa, wb = A / ea, B / eb
     elif population == "treated":
         wa, wb = A, B * ea / eb
     else:
         wa, wb = A * eb / ea, B
-    if population == "all":
+    if population in ("all", "overlap"):
         scale = 1.0
     else:
         scale = (A if population == "treated" else B).mean()
@@ -466,6 +487,31 @@ def _project_out_logistic_score(psi: np.ndarray, prep: Prepared, e: np.ndarray) 
     return psi - S @ beta
 
 
+def _overlap_logistic_adjustment(psi: np.ndarray, prep: Prepared, e: np.ndarray, in_a: np.ndarray) -> np.ndarray:
+    """Influence function of two-arm overlap weighting with a maximum-likelihood logistic propensity.
+
+    ``psi`` treats the propensities as known; this adds the delta-method
+    term for the logistic coefficients ``beta`` (M-estimation; Li, Morgan and
+    Zaslavsky, 2018): ``psi + (d theta / d beta) I^-1 S_i``, with ``S_i`` the
+    unit's score and ``I`` the information. ``e`` is the arm's propensity.
+    """
+    n, y = len(psi), prep.y
+    Xt = np.column_stack([np.ones(n), prep.X])
+    A = in_a.astype(float)
+    B = 1.0 - A
+    wa, wb = A * (1 - e), B * e
+    ma = np.sum(wa * y) / np.sum(wa)
+    mb = np.sum(wb * y) / np.sum(wb)
+    v = e * (1 - e)  # d e / d eta
+    # d(w_a)/d eta = -A v, d(w_b)/d eta = B v
+    d_ma = -((A * v * (y - ma)) @ Xt) / np.sum(wa)
+    d_mb = ((B * v * (y - mb)) @ Xt) / np.sum(wb)
+    grad = d_ma - d_mb  # d theta / d beta
+    info = (Xt * v[:, None]).T @ Xt / n
+    S = (A - e)[:, None] * Xt  # score of the logistic likelihood
+    return psi + S @ np.linalg.solve(info, grad)
+
+
 def _overlap_status(checks) -> str:
     for c in checks:
         if c is not None and c.name == "overlap":
@@ -485,6 +531,10 @@ class AIPW(SensitivityMixin, _CrossFitted):
     ATE score: ``mu_a - mu_b + 1{T=a}(Y - mu_a)/e_a - 1{T=b}(Y - mu_b)/e_b``.
     ATT and ATC use the scores of Hahn (1998) and Chernozhukov et al. (2018),
     which need only the reference (ATT) or treated (ATC) outcome model.
+    ``population="overlap"`` (the overlap-weighted effect, ATO) uses
+    ``h = e_a e_b / (e_a + e_b)`` with a score that is also orthogonal to the
+    propensity's role in ``h`` (Section 4.2.1 of docs/design.md); its
+    propensities are not clipped.
 
     Parameters
     ----------
@@ -525,18 +575,18 @@ class AIPW(SensitivityMixin, _CrossFitted):
 
     def _estimate(self, query: Query) -> Result:
         prep = self.prep_
-        query = check_query(query, prep)
+        query = check_query(query, prep, populations=("all", "treated", "control", "overlap"))
         a, b = prep.arm_code(query.arm), prep.arm_code(query.reference)
         thetas, ses = [], []
         for rep in self.reps_:
-            ea, eb, _ = self._clipped(rep["e"], a, b)
+            ea, eb, _ = self._clipped(rep["e"], a, b, query.population)
             th, psi = aipw_score(
                 prep.y, prep.t == a, prep.t == b, rep["mu"][:, a], rep["mu"][:, b], ea, eb, query.population
             )
             thetas.append(th)
             ses.append(float(np.sqrt(np.mean(psi**2) / len(psi))))
         est, se = self._aggregate(thetas, ses)
-        ea, eb, n_clipped = self._clipped(self.reps_[0]["e"], a, b)
+        ea, eb, n_clipped = self._clipped(self.reps_[0]["e"], a, b, query.population)
         checks = [*prep.checks, self.nuisance_fit_, *self._weights_checks(a, b, query, ea, eb, n_clipped)]
         if self.n_rep > 1:
             checks.append(
@@ -593,8 +643,21 @@ def aipw_score(
     eb: np.ndarray,
     population: str,
 ) -> tuple[float, np.ndarray]:
-    """Doubly robust estimate and its influence function for one contrast."""
+    """Doubly robust estimate and its influence function for one contrast.
+
+    For ``population="overlap"``, ``ea`` and ``eb`` must be the unclipped
+    propensities, since they define the target weights ``h``.
+    """
     A, B = in_a.astype(float), in_b.astype(float)
+    if population == "overlap":
+        h = overlap_weights(ea, eb)
+        wa, wb = overlap_arm_weights(ea, eb)  # h / e_a, h / e_b
+        # dh/de_a = (e_b / (e_a + e_b))^2 and dh/de_b = (e_a / (e_a + e_b))^2
+        c = wa**2 * (A - ea) + wb**2 * (B - eb)
+        tau = mu_a - mu_b
+        aug = A * wa * (y - mu_a) - B * wb * (y - mu_b)
+        est = float(np.sum((h + c) * tau + aug) / np.sum(h + c))
+        return est, ((h + c) * (tau - est) + aug) / h.mean()
     if population == "all":
         phi = mu_a - mu_b + A * (y - mu_a) / ea - B * (y - mu_b) / eb
         est = float(phi.mean())

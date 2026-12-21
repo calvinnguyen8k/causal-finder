@@ -15,7 +15,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-Population = Literal["all", "treated", "control"]
+Population = Literal["all", "treated", "control", "overlap"]
 
 
 @dataclass(frozen=True)
@@ -60,7 +60,12 @@ class ATE(_Contrast):
 
     ``population`` restricts the average: ``"all"`` (ATE), ``"treated"``
     (units observed in ``arm``: ATT) or ``"control"`` (units observed in
-    ``reference``: ATC). ``scope="sample"`` averages over the units at hand;
+    ``reference``: ATC). ``"overlap"`` weights each unit by
+    ``h = e_a e_b / (e_a + e_b)`` (``e(1 - e)`` for two arms), the
+    overlap-weighted effect (ATO; Li, Morgan and Zaslavsky, 2018): units that
+    could have gone either way count most. It is a different question from
+    the ATE, for when overlap is too thin to support the ATE (AIPW and IPW
+    only). ``scope="sample"`` averages over the units at hand;
     ``scope="superpopulation"`` targets the population they were drawn from.
     """
 
@@ -69,10 +74,17 @@ class ATE(_Contrast):
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        if self.population not in ("all", "treated", "control"):
-            raise ValueError("population is 'all', 'treated' or 'control'")
+        if self.population not in ("all", "treated", "control", "overlap"):
+            raise ValueError("population is 'all', 'treated', 'control' or 'overlap'")
         if self.scope not in ("sample", "superpopulation"):
             raise ValueError("scope is 'sample' or 'superpopulation'")
+
+    @property
+    def estimand(self) -> str:
+        """A readable name: ``"ATE"``, ``"ATT"``, ``"ATC"`` or ``"overlap-weighted effect (ATO)"``."""
+        return {"all": "ATE", "treated": "ATT", "control": "ATC", "overlap": "overlap-weighted effect (ATO)"}[
+            self.population
+        ]
 
 
 def ATT(treatment: Hashable, outcome: Hashable, contrast: tuple = (1, 0), **kw) -> ATE:

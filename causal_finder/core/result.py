@@ -239,7 +239,8 @@ class Result:
         return self.uncertainty.ci(level)
 
     def summary(self) -> str:
-        lines = [f"{type(self).__name__}: {self.query.query_type} by {self.provenance.method or 'unknown method'}"]
+        what = getattr(self.query, "estimand", self.query.query_type)
+        lines = [f"{type(self).__name__}: {what} by {self.provenance.method or 'unknown method'}"]
         lines.append(f"  estimate: {_short(self.estimate)}")
         if self.uncertainty is not None:
             try:
