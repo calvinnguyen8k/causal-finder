@@ -27,6 +27,18 @@ BASELINES = {
     "campaign-2x2-contaminated": "causal-finder/CampaignEstimator/default",
     "discovery-linear-gaussian": "causal-finder/PC/default",
     "discovery-linear-nongaussian": "causal-finder/DirectLiNGAM/default",
+    # real-data track (r1)
+    "lalonde-att-cps": "causal-finder/AIPW/default",
+    "lalonde-att-psid": "causal-finder/AIPW/default",
+    "lalonde-zero-cps": "causal-finder/AIPW/default",
+    "lalonde-zero-psid": "causal-finder/AIPW/default",
+    "ihdp-cate": "causal-finder/DRLearner/default",
+    "ihdp-ate": "causal-finder/AIPW/default",
+    "hillstrom-uplift": "causal-finder/DRLearner/default",
+    "hillstrom-nbo": "causal-finder/DRLearner/default",
+    "hillstrom-confounded": "causal-finder/AIPW/default",
+    "hillstrom-hidden": "causal-finder/AIPW/default",
+    "sachs-graph": "causal-finder/PC/default",
 }
 
 # (column title, score, aggregate) per family; aggregate is "mean", "rmse" (of an error) or "rate"
@@ -44,6 +56,25 @@ COLUMNS = {
         ("mean abs error", "abs_error", "mean"),
         ("95% coverage", "covered", "rate"),
         ("mean width", "width", "mean"),
+    ],
+    "att": [
+        ("bias", "error", "mean"),
+        ("RMSE", "error", "rmse"),
+        ("mean abs error", "abs_error", "mean"),
+        ("bias in benchmark SEs", "error_in_se", "mean"),
+        ("95% coverage", "covered", "rate"),
+        ("mean width", "width", "mean"),
+    ],
+    "uplift_obs": [
+        ("Qini (observed)", "qini_observed", "mean"),
+        ("AUUC (observed)", "auuc_observed", "mean"),
+        ("observed uplift, top 10%", "uplift_top10", "mean"),
+        ("observed uplift, top 30%", "uplift_top30", "mean"),
+    ],
+    "nbo": [
+        ("policy value", "policy_value", "mean"),
+        ("gain over best single arm", "gain", "mean"),
+        ("share given nothing", "share_none", "rate"),
     ],
     "cate": [("PEHE", "pehe", "mean"), ("Spearman", "spearman", "mean"), ("policy regret", "regret", "mean")],
     "uplift": [
@@ -95,16 +126,23 @@ def frame(doc: dict) -> pd.DataFrame:
     return pd.DataFrame(doc["results"])
 
 
-def paired(df: pd.DataFrame, task: str, a: str, b: str, metric: str) -> dict:
-    """Mean of (b - a) over seeds where both succeeded, with a 95% t-interval."""
+def paired(df: pd.DataFrame, task: str, a: str, b: str, metric: str, rho: float = 0.0, full_data: bool = False) -> dict:
+    """Mean of (b - a) over seeds where both succeeded, with a 95% t-interval.
+
+    ``rho`` is the correlation between seeds that share data (the real-data track's subsamples and splits
+    of one dataset). The interval then uses the corrected resampled t-test of Nadeau and Bengio (2003):
+    the variance of the mean is ``s^2 (1/n + rho / (1 - rho))`` instead of ``s^2 / n``. With ``full_data``,
+    seed 0 is the full dataset, not a draw, and is left out."""
     d = df[(df["task"] == task) & (df["status"] == "ok")]
+    if full_data:
+        d = d[d["seed"] != 0]
     pa = d[d["method"] == a].set_index("seed")[metric]
     pb = d[d["method"] == b].set_index("seed")[metric]
     diff = (pd.to_numeric(pb, errors="coerce") - pd.to_numeric(pa, errors="coerce")).dropna()
     n = len(diff)
     if n < 2:
         return {"n": n, "mean": math.nan, "low": math.nan, "high": math.nan}
-    m, se = float(diff.mean()), float(diff.std(ddof=1) / math.sqrt(n))
+    m, se = float(diff.mean()), float(diff.std(ddof=1) * math.sqrt(1 / n + rho / (1 - rho)))
     q = float(stats.t.ppf(0.975, n - 1))
     return {"n": n, "mean": m, "low": m - q * se, "high": m + q * se}
 
@@ -142,16 +180,33 @@ def _marker(doc: dict, task: str, key: str) -> str:
 def task_table(doc: dict, df: pd.DataFrame, task: str) -> str:
     info = doc["tasks"][task]
     cols = COLUMNS[info["family"]]
-    d = df[df["task"] == task]
-    extra = (
-        [("sensitivity bounds contain truth", "sens_covers_truth", "rate")] if task == "ate-hidden-confounder" else []
-    )
-    head = ["method", "runs ok", "failed", *[c[0] for c in cols + extra], "median seconds"]
+    every = df[df["task"] == task]
+    full = info.get("full_data", False)
+    d = every[every["seed"] != 0] if full else every  # seed 0 is the full dataset: shown on its own
+    extra = []
+    if "sens_covers_truth" in d:
+        if d["sens_covers_truth"].notna().any():
+            extra.append(("sensitivity bounds contain truth", "sens_covers_truth", "rate"))
+    if "adjacency_f1_alt" in d and d["adjacency_f1_alt"].notna().any():
+        extra += [
+            ("adjacency F1 (2nd reference)", "adjacency_f1_alt", "mean"),
+            ("SHD (2nd reference)", "shd_alt", "mean"),
+        ]
+    full_cols = []
+    if full:
+        has_error = "error" in d and d["error"].notna().any()
+        full_cols = [f"full data: {info['primary']}"] + (["full data: error"] if has_error else [])
+    head = ["method", "runs ok", "failed", *full_cols, *[c[0] for c in cols + extra], "median seconds"]
     lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for key in [k for k in doc["methods"] if task in doc["methods"][k]["tasks"]]:
         r = d[d["method"] == key]
         ok = r[r["status"] == "ok"]
         cells = [_short(key) + _marker(doc, task, key), str(len(ok)), str(len(r) - len(ok))]
+        if full:
+            f0 = every[(every["method"] == key) & (every["seed"] == 0) & (every["status"] == "ok")]
+            cells.append(_fmt(float(f0[info["primary"]].iloc[0])) if len(f0) else "failed")
+            if has_error:
+                cells.append(_fmt(float(f0["error"].iloc[0])) if len(f0) else "–")
         for _, score, how in cols + extra:
             if isinstance(score, tuple):
                 cells.append(", ".join(_agg(ok[s], how) if s in ok else "–" for s in score))
@@ -168,9 +223,11 @@ def comparisons(doc: dict, df: pd.DataFrame, task: str) -> str:
     if base not in doc["methods"]:
         return ""
     metric, lib = info["primary"], info["lower_is_better"]
+    rho = info.get("seed_correlation", 0.0)
     lines = [
         f"Paired by seed against **{_short(base)}**, on `{metric}` "
-        f"({'lower' if lib else 'higher'} is better): mean difference (other minus baseline) and 95% interval.",
+        f"({'lower' if lib else 'higher'} is better): mean difference (other minus baseline) and 95% interval"
+        + (f", corrected for seeds that share data (Nadeau and Bengio 2003, correlation {rho:.2g})." if rho else "."),
         "",
         "| method | pairs | difference | 95% interval | verdict |",
         "|---|---|---|---|---|",
@@ -178,30 +235,52 @@ def comparisons(doc: dict, df: pd.DataFrame, task: str) -> str:
     for key in doc["methods"]:
         if key == base or task not in doc["methods"][key]["tasks"]:
             continue
-        c = paired(df, task, base, key, metric)
+        c = paired(df, task, base, key, metric, info.get("seed_correlation", 0.0), info.get("full_data", False))
         v = verdict(c, lib, _short(base), _short(key))
         lines.append(f"| {_short(key)} | {c['n']} | {_fmt(c['mean'])} | [{_fmt(c['low'])}, {_fmt(c['high'])}] | {v} |")
     return "\n".join(lines)
 
 
+REAL_INTRO = (
+    "This is the real-data track. Its truths are not exact: the LaLonde benchmark is an experiment's estimate "
+    "with its own standard error (except the zero tasks, where the truth is exactly 0); IHDP's outcomes are "
+    "simulated on real covariates; Hillstrom's scores are estimated from a randomised experiment's observed "
+    "outcomes; Sachs is scored against literature reference graphs that disagree with each other. Where a task "
+    "has a full-data column, that is the headline number; the other seeds are 80% subsamples that show its "
+    "stability. One dataset cannot show that a method is better in general (see `benchmarks/suite/README.md`, "
+    "*Real-data track*)."
+)
+
+
 def to_markdown(doc: dict) -> str:
     df = frame(doc)
     v, hw = doc["versions"], doc["hardware"]
+    real = str(doc["suite_version"]).startswith("r")
     out = [
-        f"# Leaderboard, suite {doc['suite_version']}, causal-finder {v.get('causal-finder', '?')}"
-        + (f" (commit {doc['commit']})" if doc.get("commit") else ""),
+        f"# Leaderboard, {'real-data track' if real else 'suite'} {doc['suite_version']}, "
+        f"causal-finder {v.get('causal-finder', '?')}" + (f" (commit {doc['commit']})" if doc.get("commit") else ""),
         "",
         "Generated by `benchmarks/suite/run.py`; do not edit by hand. "
         f"{len(doc['seeds'])} seeds ({doc['seeds'][0]} to {doc['seeds'][-1]}) per task; every method sees the "
-        "same data for a seed. CATE and uplift are fitted on 70% of the rows and scored on the other 30%.",
+        "same data for a seed. "
+        + (
+            "CATE, uplift and policy methods are fitted on training rows and scored on held-out rows (IHDP: the "
+            "files' own split, about 90/10; Hillstrom: 70/30)."
+            if real
+            else "CATE and uplift are fitted on 70% of the rows and scored on the other 30%."
+        ),
         "",
         "Versions: " + ", ".join(f"{k} {val}" for k, val in v.items()) + ".",
         f"Hardware: {hw['cpu']}, {hw['cpus']} CPUs, {hw['os']}, Python {hw['python']}; "
         f"one thread per method (OMP_NUM_THREADS={hw['threads_per_method']}). Run on {doc['created']}.",
         "",
         'Read the paired comparisons, not the ranks: a verdict other than "no detectable difference" '
-        "needs a 95% interval that excludes zero. The tasks are causal-finder's own simulators (see "
-        "*Home advantage* in `benchmarks/suite/README.md`).",
+        "needs a 95% interval that excludes zero. "
+        + (
+            REAL_INTRO
+            if real
+            else "The tasks are causal-finder's own simulators (see *Home advantage* in `benchmarks/suite/README.md`)."
+        ),
     ]
     for task, info in doc["tasks"].items():
         out += ["", f"## `{task}`", "", info["description"] + ".", "", task_table(doc, df, task), ""]

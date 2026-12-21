@@ -5,6 +5,7 @@
     python benchmarks/suite/run.py                                  # every task, seed and installed library
     python benchmarks/suite/run.py --tasks ate-weak-overlap --seeds 2 --libraries cf,econml
     python benchmarks/suite/run.py --leaderboard-only results.json  # regenerate LEADERBOARD.md
+    python benchmarks/suite/run.py --track r1                       # the real-data track (run fetch.py first)
 
 Results go to ``benchmarks/results/suite/<suite version>/<causal-finder version>+<commit>.json`` and
 ``LEADERBOARD.md`` next to it, unless ``--out`` says otherwise.
@@ -29,6 +30,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cfbench import SEEDS, SUITE_VERSION  # noqa: E402
 from cfbench.adapters import LIBRARIES  # noqa: E402
 from cfbench.leaderboard import to_markdown  # noqa: E402
+from cfbench.real import TRACK_VERSION  # noqa: E402
+from cfbench.real.tasks import IHDP_HELD_BACK, REAL_TASKS  # noqa: E402
 from cfbench.runner import run  # noqa: E402
 from cfbench.tasks import TASKS  # noqa: E402
 
@@ -50,6 +53,12 @@ def dump(doc: dict) -> str:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument(
+        "--track",
+        default=SUITE_VERSION,
+        choices=(SUITE_VERSION, TRACK_VERSION),
+        help=f"{SUITE_VERSION}: the simulated suite (default); {TRACK_VERSION}: the real-data track",
+    )
     ap.add_argument("--tasks", default="all", help="comma-separated task names, or all")
     ap.add_argument(
         "--libraries",
@@ -62,6 +71,11 @@ def main(argv=None) -> int:
     ap.add_argument("--out", type=Path, help="results JSON path")
     ap.add_argument("--fail-on-error", action="store_true", help="exit with status 1 if any run failed")
     ap.add_argument("--leaderboard-only", type=Path, metavar="RESULTS", help="only regenerate LEADERBOARD.md")
+    ap.add_argument(
+        "--held-back",
+        action="store_true",
+        help="real-data track, IHDP only: run the 50 held-back realisations (seeds 1050 to 1099)",
+    )
     a = ap.parse_args(argv)
 
     if a.leaderboard_only:
@@ -69,10 +83,24 @@ def main(argv=None) -> int:
         (a.leaderboard_only.parent / "LEADERBOARD.md").write_text(to_markdown(doc))
         return 0
 
-    tasks = list(TASKS) if a.tasks == "all" else a.tasks.split(",")
-    unknown = set(tasks) - set(TASKS)
+    registry = REAL_TASKS if a.track == TRACK_VERSION else TASKS
+    tasks = list(registry) if a.tasks == "all" else a.tasks.split(",")
+    unknown = set(tasks) - set(registry)
     if unknown:
-        ap.error(f"unknown tasks {sorted(unknown)}; known: {list(TASKS)}")
+        ap.error(f"unknown tasks {sorted(unknown)} in track {a.track}; known: {list(registry)}")
+    if a.track == TRACK_VERSION:
+        from cfbench.real.sources import NotFetched
+
+        try:
+            for t in tasks:
+                registry[t].make(SEEDS[0])
+        except NotFetched as exc:
+            ap.error(str(exc))
+    seeds = SEEDS[: a.seeds]
+    if a.held_back:
+        if a.track != TRACK_VERSION or any(not t.startswith("ihdp-") for t in tasks):
+            ap.error("--held-back is for the real-data track's IHDP tasks only")
+        seeds = IHDP_HELD_BACK[: a.seeds]
     if a.libraries in ("all", "installed"):
         libs = [lib for lib in LIBRARIES if a.libraries == "all" or _installed(lib)]
     else:
@@ -84,12 +112,14 @@ def main(argv=None) -> int:
     def progress(i, n, task, seed):
         print(f"[{i}/{n}] {task} seed {seed}", file=sys.stderr, flush=True)
 
-    doc = run(tasks, SEEDS[: a.seeds], libs, jobs=a.jobs, only=only, progress=progress)
+    doc = run(tasks, seeds, libs, jobs=a.jobs, only=only, progress=progress, suite_version=a.track)
     name = doc["versions"]["causal-finder"] + (f"+{doc['commit']}" if doc.get("commit") else "")
-    out = a.out or ROOT / "benchmarks" / "results" / "suite" / SUITE_VERSION / f"{name}.json"
+    name += "-held-back" if a.held_back else ""
+    out = a.out or ROOT / "benchmarks" / "results" / "suite" / a.track / f"{name}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(dump(doc))
-    (out.parent / "LEADERBOARD.md").write_text(to_markdown(doc))
+    board = "LEADERBOARD-held-back.md" if a.held_back else "LEADERBOARD.md"
+    (out.parent / board).write_text(to_markdown(doc))
     failed = sum(r["status"] != "ok" for r in doc["results"])
     print(f"{len(doc['results'])} runs, {failed} failed, {doc['wall_clock_seconds']} s; wrote {out}", file=sys.stderr)
     return 1 if failed and a.fail_on_error else 0

@@ -12,6 +12,7 @@ from . import Method
 from .common import (
     ATE_TASKS,
     ATO_TASKS,
+    ATT_TASKS,
     CATE_TASKS,
     UPLIFT_TASKS,
     ate_record,
@@ -66,6 +67,20 @@ def _ato(cls):
     return run
 
 
+def _att(cls, config):
+    """CATE on every row (in-sample, as CausalML's own estimate_ate), averaged over the treated rows; no
+    interval (CausalML's ATE intervals are for the average over all rows)."""
+
+    def run(td, seed):
+        X, t, y = xty(td)
+        est = cls(learner=shared_regressor(seed), control_name=0)
+        cate = np.asarray(est.fit_predict(X, t, y, p=_p(config, X, t, seed), **_seed(cls, seed))).ravel()
+        return ate_record(cate[t == 1].mean())
+
+    return run
+
+
+ATT_NOTE = "in-sample CATE averaged over the treated rows; no interval"
 ATO_NOTE = "CATE averaged with overlap weights from the shared cross-fitted propensity; no interval"
 
 
@@ -112,6 +127,11 @@ _NOTES = {"default": NOTE_DEFAULT, "shared": ""}
 METHODS = [
     *[Method(LIB, n, c, ATE_TASKS, _ate(k, c), note=_NOTES[c]) for n, k in CLASSES.items() for c in _NOTES],
     *[Method(LIB, n, "shared", ATO_TASKS, _ato(k), note=ATO_NOTE) for n, k in CLASSES.items()],
+    *[
+        Method(LIB, n, c, ATT_TASKS, _att(k, c), note=ATT_NOTE + ("; " + _NOTES[c] if _NOTES[c] else ""))
+        for n, k in CLASSES.items()
+        for c in _NOTES
+    ],
     *[Method(LIB, n, c, CATE_TASKS, _cate(k, c), note=_NOTES[c]) for n, k in CLASSES.items() for c in _NOTES],
     *[Method(LIB, n, c, UPLIFT_TASKS, _uplift_meta(k, c), note=_NOTES[c]) for n, k in CLASSES.items() for c in _NOTES],
     Method(LIB, "UpliftRandomForestClassifier", "default", UPLIFT_TASKS, _uplift_forest),

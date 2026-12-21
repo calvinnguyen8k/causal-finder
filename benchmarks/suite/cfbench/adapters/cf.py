@@ -15,10 +15,12 @@ from . import Method
 from .common import (
     ATE_TASKS,
     ATO_TASKS,
+    ATT_TASKS,
     CAMPAIGN_TASKS,
     CATE_TASKS,
     DISCOVERY_GAUSSIAN,
     DISCOVERY_NONGAUSSIAN,
+    SENSITIVITY_BENCHMARK,
     UPLIFT_TASKS,
     ate_record,
     shared_classifier,
@@ -58,9 +60,9 @@ def _ate(cls, config, sensitivity=False, population="all", **fixed):
         res = est.estimate(q)
         lo, hi = res.ci()
         rec = ate_record(res.estimate, lo, hi)
-        if sensitivity and td.task == "ate-hidden-confounder":
-            # bounds for a hidden confounder as strong as the strongest observed covariate
-            s = est.sensitivity(q, benchmarks=["engagement"], data=data)
+        if sensitivity and td.task in SENSITIVITY_BENCHMARK:
+            # bounds for a hidden confounder as strong as a strong observed covariate
+            s = est.sensitivity(q, benchmarks=[SENSITIVITY_BENCHMARK[td.task]], data=data)
             row = s.scenarios.iloc[-1]
             rec.update(sens_low=float(row["ci_lower"]), sens_high=float(row["ci_upper"]))
         return rec
@@ -135,6 +137,9 @@ METHODS = [
     *[Method(LIB, "AIPW", c, ATE_TASKS, _ate(AIPW, c, sensitivity=True)) for c in ("default", "shared")],
     # DML's default (the interactive model) is AIPW; the partially linear model is the distinct one
     *[Method(LIB, "DML-PLR", c, ATE_TASKS, _ate(DML, c, model="plr"), note=PLR_NOTE) for c in ("default", "shared")],
+    # the effect on the treated (real-data track, LaLonde)
+    *[Method(LIB, "AIPW", c, ATT_TASKS, _ate(AIPW, c, population="treated")) for c in ("default", "shared")],
+    Method(LIB, "IPW", "default", ATT_TASKS, _ate(IPW, "default", population="treated")),
     # the overlap-weighted effect (suite v2)
     *[Method(LIB, "AIPW", c, ATO_TASKS, _ate(AIPW, c, population="overlap")) for c in ("default", "shared")],
     Method(LIB, "IPW", "default", ATO_TASKS, _ate(IPW, "default", population="overlap")),

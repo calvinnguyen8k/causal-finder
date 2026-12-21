@@ -21,7 +21,7 @@ import causal_finder
 from . import SUITE_VERSION
 from .adapters import _MODULES, methods
 from .scoring import score
-from .tasks import TASKS, make
+from .tasks import all_tasks, make
 
 DISTRIBUTIONS = {
     "causal-finder": "causal-finder",
@@ -119,14 +119,18 @@ def run_unit(task: str, seed: int, libraries: tuple[str, ...], only: tuple[str, 
     return out
 
 
-def run(tasks, seeds, libraries, jobs: int = 1, only=(), progress=None) -> dict:
-    """Run and return the results document (see ``benchmarks/suite/README.md`` for its layout)."""
+def run(tasks, seeds, libraries, jobs: int = 1, only=(), progress=None, suite_version: str = SUITE_VERSION) -> dict:
+    """Run and return the results document (see ``benchmarks/suite/README.md`` for its layout).
+
+    A real-data task with ``full_data`` also runs seed 0, the full dataset; the leaderboard reports it
+    beside the subsample seeds and leaves it out of their averages."""
     libraries = tuple(libraries)
     unknown = set(libraries) - set(_MODULES)
     if unknown:
         raise ValueError(f"unknown libraries {sorted(unknown)}; known: {list(_MODULES)}")
     tasks = list(tasks)
-    units = [(t, s) for t in tasks for s in seeds]
+    registry = all_tasks()
+    units = [(t, s) for t in tasks for s in ((0,) if registry[t].full_data else ()) + tuple(seeds)]
     results = []
     started = time.perf_counter()
     if jobs == 1:
@@ -152,7 +156,7 @@ def run(tasks, seeds, libraries, jobs: int = 1, only=(), progress=None) -> dict:
                 if m.note:
                     entry["notes"][t] = m.note
     return {
-        "suite_version": SUITE_VERSION,
+        "suite_version": suite_version,
         "created": _dt.datetime.now(_dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "versions": versions(libraries),
         "commit": git_commit(),
@@ -160,10 +164,12 @@ def run(tasks, seeds, libraries, jobs: int = 1, only=(), progress=None) -> dict:
         "seeds": list(seeds),
         "tasks": {
             t: {
-                "family": TASKS[t].family,
-                "description": TASKS[t].description,
-                "primary": TASKS[t].primary,
-                "lower_is_better": TASKS[t].lower_is_better,
+                "family": registry[t].family,
+                "description": registry[t].description,
+                "primary": registry[t].primary,
+                "lower_is_better": registry[t].lower_is_better,
+                **({"full_data": True} if registry[t].full_data else {}),
+                **({"seed_correlation": registry[t].seed_correlation} if registry[t].seed_correlation else {}),
             }
             for t in tasks
         },

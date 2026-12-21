@@ -12,6 +12,7 @@ from . import Method
 from .common import (
     ATE_TASKS,
     ATO_TASKS,
+    ATT_TASKS,
     CATE_TASKS,
     UPLIFT_TASKS,
     ate_record,
@@ -104,12 +105,31 @@ def _dr_ato(config):
     return run
 
 
+def _att(cls, config):
+    """The CATE model's average over the treated rows, with EconML's interval for that average."""
+
+    def run(td, seed):
+        X, t, y = xty(td)
+        if cls is LinearDML:
+            est = LinearDML(discrete_treatment=True, random_state=seed, **_dml_kw(config, seed)).fit(y, t, X=X)
+            lo, hi = est.ate_interval(X[t == 1], alpha=0.05)
+            return ate_record(est.ate(X[t == 1]), lo, hi)
+        est = LinearDRLearner(random_state=seed, **_dr_kw(config, seed)).fit(y, t, X=X)
+        lo, hi = est.ate_interval(X[t == 1], T0=0, T1=1, alpha=0.05)
+        return ate_record(est.ate(X[t == 1], T0=0, T1=1), lo, hi)
+
+    return run
+
+
+ATT_NOTE = "linear CATE model averaged over the treated rows"
 PLR_ATO_NOTE = "constant-effect partially linear model: for a binary treatment its estimand is the ATO"
 DR_ATO_NOTE = "CATE averaged with overlap weights from the shared cross-fitted propensity; no interval"
 CONFIGS = ("default", "shared")
+ATT_CLASSES = {"LinearDML": LinearDML, "LinearDRLearner": LinearDRLearner}
 METHODS = [
     *[Method(LIB, "LinearDML", c, ATE_TASKS, _linear_dml(c)) for c in CONFIGS],
     *[Method(LIB, "LinearDRLearner", c, ATE_TASKS, _linear_dr_ate(c)) for c in CONFIGS],
+    *[Method(LIB, n, c, ATT_TASKS, _att(k, c), note=ATT_NOTE) for n, k in ATT_CLASSES.items() for c in CONFIGS],
     *[Method(LIB, "LinearDML-PLR", c, ATO_TASKS, _linear_dml_plr(c), note=PLR_ATO_NOTE) for c in CONFIGS],
     *[Method(LIB, "LinearDRLearner", c, ATO_TASKS, _dr_ato(c), note=DR_ATO_NOTE) for c in CONFIGS],
     *[Method(LIB, "LinearDRLearner", c, CATE_TASKS, _linear_dr_cate(c)) for c in CONFIGS],

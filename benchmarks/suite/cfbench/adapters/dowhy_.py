@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from . import Method
-from .common import ATE_TASKS, CAMPAIGN_TASKS, Z95, ate_record
+from .common import ATE_TASKS, ATT_TASKS, CAMPAIGN_TASKS, Z95, ate_record
 
 LIB = "dowhy"
 logging.getLogger("dowhy").setLevel(logging.ERROR)
@@ -36,13 +36,13 @@ def _interval(est):
         return float("nan"), float("nan")
 
 
-def _backdoor(method, with_ci):
+def _backdoor(method, with_ci, target_units="ate"):
     def run(td, seed):
         np.random.seed(seed)  # noqa: NPY002 - DoWhy draws from the global RNG
         f = td.frame[[*td.covariates, "t", "y"]].assign(t=lambda d: d["t"].astype(bool))
         m = _model(f, "t", "y", common_causes=list(td.covariates))
         ident = m.identify_effect(proceed_when_unidentifiable=True)
-        est = m.estimate_effect(ident, method_name=method, confidence_intervals=with_ci)
+        est = m.estimate_effect(ident, method_name=method, confidence_intervals=with_ci, target_units=target_units)
         lo, hi = _interval(est) if with_ci else (None, None)
         return ate_record(est.value, lo, hi)
 
@@ -88,4 +88,20 @@ METHODS = [
     ),
     Method(LIB, "linear_regression", "default", ATE_TASKS, _backdoor("backdoor.linear_regression", True)),
     Method(LIB, "linear_regression+iv", "default", CAMPAIGN_TASKS, _campaign),
+    # the effect on the treated (real-data track, LaLonde)
+    Method(
+        LIB,
+        "propensity_score_weighting",
+        "default",
+        ATT_TASKS,
+        _backdoor("backdoor.propensity_score_weighting", False, "att"),
+    ),
+    Method(
+        LIB,
+        "propensity_score_matching",
+        "default",
+        ATT_TASKS,
+        _backdoor("backdoor.propensity_score_matching", False, "att"),
+    ),
+    Method(LIB, "linear_regression", "default", ATT_TASKS, _backdoor("backdoor.linear_regression", True, "att")),
 ]

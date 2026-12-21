@@ -14,7 +14,7 @@ import math
 import numpy as np
 
 from causal_finder.evaluate import graph_metrics
-from causal_finder.evaluate.uplift_metrics import pehe, qini_coefficient, rank_correlation
+from causal_finder.evaluate.uplift_metrics import auuc, pehe, qini_coefficient, rank_correlation, uplift_at_k
 
 from .tasks import TaskData
 
@@ -50,6 +50,16 @@ def score_ate(rec: dict, td: TaskData, target: str = "ate") -> dict:
 def score_ato(rec: dict, td: TaskData) -> dict:
     """As :func:`score_ate`, against the overlap-weighted effect."""
     return score_ate(rec, td, "ato")
+
+
+def score_att(rec: dict, td: TaskData) -> dict:
+    """As :func:`score_ate`, against the effect on the treated. On the real-data track the truth can be an
+    experiment's estimate with its own standard error ``att_se``: ``error_in_se`` is the error in those units
+    (NaN when the truth is exact)."""
+    out = score_ate(rec, td, "att")
+    se = td.truth.get("att_se", 0.0)
+    out["error_in_se"] = out["error"] / se if se > 0 else math.nan
+    return out
 
 
 def score_cate(rec: dict, td: TaskData) -> dict:
@@ -117,6 +127,50 @@ def score_uplift(rec: dict, td: TaskData) -> dict:
     }
 
 
+def _test_scores(rec: dict, td: TaskData, key: str) -> np.ndarray:
+    s = np.asarray(rec[key], dtype=float)
+    n = len(td.test)
+    if s.shape[0] != n:
+        raise ValueError(f"{key} has {s.shape[0]} rows, expected {n}")
+    if not np.isfinite(s).all():
+        raise ValueError(f"{key} has missing or infinite values")
+    return s
+
+
+def score_uplift_observed(rec: dict, td: TaskData) -> dict:
+    """Ranking quality from observed outcomes on held-out rows of a randomised experiment (no per-row truth):
+    Qini coefficient, AUUC, and the observed uplift (treated minus control mean) among the top 10% and 30%."""
+    s = _test_scores(rec, td, "uplift").ravel()
+    test = td.frame.iloc[td.test]
+    t, y = test["t"].to_numpy(), test["y"].to_numpy(float)
+    return {
+        "qini_observed": qini_coefficient(s, t, y),
+        "auuc_observed": auuc(s, t, y),
+        "uplift_top10": uplift_at_k(s, t, y, 0.1)["uplift"],
+        "uplift_top30": uplift_at_k(s, t, y, 0.3)["uplift"],
+    }
+
+
+def score_nbo(rec: dict, td: TaskData) -> dict:
+    """Value of the policy "the arm with the highest estimated effect, or none if no effect is positive" on
+    held-out rows of a randomised experiment, by inverse probability weighting with the known assignment
+    probability: ``mean(1{T = policy} Y) / p``. ``gain`` is the value minus that of the best single arm for
+    everyone (its observed mean on the same rows); ``share_<arm>``: how often the policy picks each arm."""
+    est = _test_scores(rec, td, "cate")
+    k = len(td.arms) - 1
+    if est.ndim != 2 or est.shape[1] != k:
+        raise ValueError(f"cate has shape {est.shape}, expected ({len(td.test)}, {k})")
+    test = td.frame.iloc[td.test]
+    t, y = test["t"].to_numpy(int), test["y"].to_numpy(float)
+    p = td.truth["assignment_probability"]
+    chosen = np.column_stack([np.zeros(len(est)), est]).argmax(axis=1)
+    value = float(np.mean((t == chosen) * y) / p)
+    best = max(float(y[t == a].mean()) for a in range(len(td.arms)))
+    out = {"policy_value": value, "gain": value - best, "best_single_arm": best}
+    out.update({f"share_{a}": float(np.mean(chosen == i)) for i, a in enumerate(td.arms)})
+    return out
+
+
 def score_campaign(rec: dict, td: TaskData) -> dict:
     out = {}
     for q in CAMPAIGN_QUANTITIES:
@@ -131,12 +185,20 @@ def score_campaign(rec: dict, td: TaskData) -> dict:
 def score_discovery(rec: dict, td: TaskData) -> dict:
     m = graph_metrics(rec["graph"], td.graph)
     keep = ("shd", "adjacency_f1", "arrowhead_f1", "adjacency_precision", "adjacency_recall", "n_edges_estimated")
-    return {k: float(m[k]) for k in keep}
+    out = {k: float(m[k]) for k in keep}
+    alt = td.truth.get("graph_alt")  # a second reference graph (real-data track, Sachs)
+    if alt is not None:
+        m = graph_metrics(rec["graph"], alt)
+        out.update({f"{k}_alt": float(m[k]) for k in ("shd", "adjacency_f1", "arrowhead_f1")})
+    return out
 
 
 SCORERS = {
     "ate": score_ate,
     "ato": score_ato,
+    "att": score_att,
+    "uplift_obs": score_uplift_observed,
+    "nbo": score_nbo,
     "cate": score_cate,
     "uplift": score_uplift,
     "campaign": score_campaign,
