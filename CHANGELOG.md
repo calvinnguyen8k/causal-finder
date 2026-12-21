@@ -3,6 +3,11 @@
 ## Unreleased
 
 ### Fixed
+- README discovery example: the default PC collider rule oriented one edge
+  backwards on the example's graph (`shd 1.0`), and the output had no true
+  graph to compare with. It now prints the true graph, uses
+  `collider_rule="majority"` (and says why), and shows the bootstrap edge
+  table instead of a 37-entry dict.
 - Benchmark suite: CausalML's DR learner drew its cross-fitting folds without a
   seed, so its numbers changed on every rerun. The adapter now passes the task
   seed. The committed v1 results were rerun with causal-finder 0.2.0
