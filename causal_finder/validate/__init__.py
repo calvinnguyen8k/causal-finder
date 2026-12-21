@@ -4,7 +4,7 @@
 
 from .balance import balance_check, standardized_mean_differences
 from .coverage import CoverageStudy, binomial_band, coverage_study
-from .overlap import effective_sample_size, overlap_checks
+from .overlap import effective_sample_size, overlap_checks, overlap_population_check, overlap_weights
 from .refute import Refutation, data_subset, placebo_outcome, placebo_treatment, random_common_cause, refute
 from .sensitivity import (
     ScoreElements,
@@ -23,6 +23,8 @@ __all__ = [
     "standardized_mean_differences",
     "effective_sample_size",
     "overlap_checks",
+    "overlap_weights",
+    "overlap_population_check",
     "coverage_study",
     "CoverageStudy",
     "binomial_band",

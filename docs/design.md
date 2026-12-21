@@ -406,9 +406,9 @@ res = est.fit(data, graph=G).estimate(cf.ATE("offer", "churned", contrast=("fee_
 res.estimate, res.uncertainty.ci(), res.diagnostics["overlap"]
 ```
 
-### 4.2.1 Limited overlap: the overlap-weighted effect (proposed)
+### 4.2.1 Limited overlap: the overlap-weighted effect
 
-*Status: proposed 2026-12-21, for review before any code.*
+*Status: proposed 2026-12-21; built 2026-12-21 (see As built below).*
 
 **Why.** The benchmark suite's `ate-weak-overlap` task showed AIPW with a
 larger error than several other methods. On 60 fresh seeds (not the
@@ -492,6 +492,31 @@ learners averaged with overlap weights.
 drops customers outright. A trimmed ATE can be added later with the same
 machinery if the overlap-weighted effect proves hard to explain to business
 readers.
+
+**As built (2026-12-21).** As proposed, with these details:
+
+- `Truth` cannot see an estimator's covariates, so the true ATO uses the
+  propensity given the treatment's parents (`Truth.propensity`). An estimator
+  targets the same number when its covariates include every parent of the
+  treatment and no descendant. The propensity is exact for logistic, probit
+  and categorical mechanisms, and Monte Carlo over the treatment's noise
+  (10,000 draws per unit) otherwise; the superpopulation value needs the
+  exact form. It raises when the treatment has hidden or lagged parents, is
+  intervened on, or was set by a design (`with_assignment`).
+- `IPW`'s standard error for the two-arm ATO with the logistic default adds
+  the M-estimation term for the propensity coefficients. Treating the
+  propensities as known is far too conservative here (mean standard error
+  0.106 against an actual spread of 0.063 over 200 datasets). For more arms
+  or other models the propensities are treated as known, which the
+  `ipw_variance` check says.
+- `IPW` with a boosting propensity is biased for the ATO (+0.03 to +0.05 in
+  the weak-overlap world): overlap weights rely on the exact balance a
+  logistic model gives. The README says to use `AIPW` instead.
+- `sensitivity()` is not defined for the ATO and raises.
+- Coverage (R = 300, superpopulation truth, all inside the binomial band):
+  weak overlap AIPW 96.3% (RMSE 0.051), IPW 95.3% (0.060); four-arm NBA world
+  AIPW 97.3%, IPW 94.0%.
+- The v2 benchmark task comes in its own change.
 
 ### 4.3 Heterogeneous effects and uplift
 

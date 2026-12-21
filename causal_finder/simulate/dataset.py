@@ -31,6 +31,7 @@ from ..core.query import (
 )
 from ..core.random import RandomState, check_random_state
 from ..core.variables import VariableSpec, VarKind
+from .mechanisms import Categorical, Gaussian, Logistic, Threshold, parse_parent
 from .scm import SCM, Noise, Values
 
 
@@ -127,7 +128,14 @@ class Truth:
         raise TypeError(f"no truth for {type(query).__name__}")
 
     def ate(self, query: ATE, n_mc: int = 200_000) -> float:
-        """Sample ATE/ATT/ATC over these units, or the superpopulation value by a fresh large draw."""
+        """Sample ATE/ATT/ATC/ATO over these units, or the superpopulation value by a fresh large draw.
+
+        The overlap-weighted effect (``population="overlap"``) weights each unit
+        by ``h = e_a e_b / (e_a + e_b)``, where ``e_k`` is the true probability
+        of arm ``k`` given the treatment's parents (:meth:`propensity`). An
+        estimator targets the same number when its covariates include every
+        parent of the treatment and no descendant of it.
+        """
         t, y, (a, b) = query.treatment, query.outcome, query.contrast
         if query.scope == "superpopulation":
             if getattr(self.scm, "fixed_population", False):
@@ -137,6 +145,17 @@ class Truth:
             f = self.scm.evaluate(noise, rng)
             ya = self.scm.do({t: a}).evaluate(noise, rng)[y]
             yb = self.scm.do({t: b}).evaluate(noise, rng)[y]
+            if query.population == "overlap":
+                mech = self._treatment_mechanism(t)
+                pa = {p: f[p] for p in mech.parents}
+                e = _exact_propensity(mech, pa, n_mc)
+                if e is None:
+                    raise NotImplementedError(
+                        f"the superpopulation overlap-weighted effect needs a logistic, probit or categorical "
+                        f"mechanism for {t!r}; use scope='sample'"
+                    )
+                h = _overlap_h(e, self._arm_codes(t, a), self._arm_codes(t, b))
+                return float(np.sum(h * (ya - yb)) / np.sum(h))
             mask = np.ones(n_mc, dtype=bool)
             if query.population != "all":
                 target = a if query.population == "treated" else b
@@ -144,10 +163,64 @@ class Truth:
             return float(np.mean(ya[mask] - yb[mask]))
         ya = self._world({t: a})[y][self._rows]
         yb = self._world({t: b})[y][self._rows]
+        if query.population == "overlap":
+            e = self.propensity(t).to_numpy()
+            h = _overlap_h(e, self._arm_codes(t, a), self._arm_codes(t, b))
+            return float(np.sum(h * (ya - yb)) / np.sum(h))
         mask = self._population_mask(t, a, b, query.population)
         if not mask.any():
             raise ValueError(f"no units in population {query.population!r}")
         return float(np.mean(ya[mask] - yb[mask]))
+
+    def _treatment_mechanism(self, treatment: str):
+        scm = self.scm
+        if not isinstance(scm, SCM) or treatment not in scm.mechanisms:
+            raise ValueError(f"no mechanism for {treatment!r} in this world")
+        if treatment in scm.interventions or treatment in scm.cuts:
+            raise ValueError(f"{treatment!r} is intervened on in this world, so it has no propensity")
+        mech = scm.mechanisms[treatment]
+        if mech.kind not in (VarKind.BINARY, VarKind.CATEGORICAL):
+            raise ValueError(f"a propensity needs a binary or categorical treatment, not {mech.kind.value}")
+        if getattr(mech, "cross_unit", False):
+            raise NotImplementedError(f"{treatment!r} depends on other units; its propensity is not implemented")
+        lagged = [p for p in mech.parents if parse_parent(p)[1]]
+        hidden = [p for p in mech.parents if p in scm.hidden]
+        if lagged or hidden:
+            raise ValueError(
+                f"{treatment!r} has {'hidden' if hidden else 'lagged'} parents {hidden or lagged}: no estimator can "
+                "condition on them, so the true propensity given the observed covariates is not defined here"
+            )
+        return mech
+
+    def propensity(self, treatment: str, n_mc: int = 10_000) -> pd.DataFrame:
+        """True ``P(treatment = k | parents of treatment)`` for every unit and arm.
+
+        Exact for logistic or probit (``Threshold`` with logistic or Gaussian
+        noise) and categorical mechanisms; otherwise by Monte Carlo over the
+        treatment's own noise with ``n_mc`` draws per unit. Raises when the
+        treatment has hidden or lagged parents, is intervened on, or was not
+        assigned by its mechanism (for example after :meth:`SimulatedDataset.with_assignment`).
+        """
+        mech = self._treatment_mechanism(treatment)
+        n = len(self._rows)
+        pa = {p: self._factual[p][self._rows] for p in mech.parents}
+        noise = self._noise.get(treatment)
+        if noise is not None:
+            u = noise[self._rows]
+            if not np.array_equal(mech(pa, u, n), self._factual[treatment][self._rows]):
+                raise ValueError(f"{treatment!r} in this data was not assigned by its mechanism (a design set it)")
+        e = _exact_propensity(mech, pa, n)
+        if e is None:
+            rng = np.random.default_rng([self._seed, 4])
+            k = 2 if mech.kind is VarKind.BINARY else len(mech.levels)
+            counts = np.zeros((n, k))
+            for _ in range(n_mc):
+                draw = mech(pa, mech.sample_noise(n, rng), n)
+                counts[np.arange(n), draw] += 1
+            e = counts / n_mc
+        spec = self.scm.specs[treatment]
+        cols = [0, 1] if spec.kind is VarKind.BINARY else list(spec.levels)
+        return pd.DataFrame(e, index=self._index, columns=cols)
 
     def ite(self, query: ITE) -> pd.Series:
         t, y, (a, b) = query.treatment, query.outcome, query.contrast
@@ -461,3 +534,21 @@ def _hashable(v: Any) -> Any:
     if isinstance(v, np.ndarray):
         return (v.shape, v.tobytes())
     return v
+
+
+def _exact_propensity(mech, pa: Mapping[str, np.ndarray], n: int) -> np.ndarray | None:
+    """Arm probabilities in closed form, or ``None`` when the mechanism has none."""
+    from scipy import special, stats
+
+    if isinstance(mech, Categorical):
+        return mech.probabilities(pa, n)
+    if isinstance(mech, Threshold) and isinstance(mech.noise, Logistic | Gaussian):
+        z = mech.eta(pa, n) / mech.noise.scale
+        p1 = special.expit(z) if isinstance(mech.noise, Logistic) else stats.norm.cdf(z)
+        return np.column_stack([1 - p1, p1])
+    return None
+
+
+def _overlap_h(e: np.ndarray, a: Any, b: Any) -> np.ndarray:
+    ea, eb = e[:, int(a)], e[:, int(b)]
+    return ea * eb / np.maximum(ea + eb, 1e-300)

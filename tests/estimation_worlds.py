@@ -8,7 +8,7 @@ nominal rate" sharp checks.
 import numpy as np
 from scipy import special
 
-from causal_finder.simulate import SCM, Bernoulli, Custom, Gaussian, Linear, Logistic, Uniform01, simulate
+from causal_finder.simulate import SCM, Bernoulli, Custom, Gaussian, Linear, Logistic, Threshold, Uniform01, simulate
 
 
 def confounded_binary(
@@ -70,6 +70,32 @@ def confounded_binary(
         mechs["y"] = Custom(y_fn, parents=("t", "x1", "x2", "x3", *u), noise=Gaussian(1.0))
     scm = SCM(mechs, hidden=set(u))
     return simulate(scm, n, seed, treatment="t", outcome="y", covariates=["x1", "x2", "x3"], name="confounded")
+
+
+def overlap_world(n=4_000, seed=0, overlap=3.0, constant_effect=False):
+    """``confounded_binary(nonlinear=True)`` with a ``Threshold`` treatment, so the true propensity is exact.
+
+    Propensity: ``expit(overlap * (0.8 x1 - 0.5 x2) + 0.5 x3 - 0.3)``; with
+    ``overlap=3`` about 11% of units have a propensity below 1% or above 99%.
+    Outcome: ``1 + t * tau + x1 + 0.5 x2 - x3 + sin(2 x1) + x2^2 / 2 + N(0, 1)``,
+    ``tau = 2 + x1`` (or ``2``). Covariate ``x4`` is pure noise.
+    """
+    mechs = {
+        "x1": Linear({}, noise=Gaussian(1.0)),
+        "x2": Linear({}, noise=Gaussian(1.0)),
+        "x3": Bernoulli(0.4),
+        "x4": Linear({}, noise=Gaussian(1.0)),
+        "t": Threshold({"x1": 0.8 * overlap, "x2": -0.5 * overlap, "x3": 0.5}, intercept=-0.3),
+    }
+
+    def y_fn(pa, e):
+        t, x1, x2, x3 = pa["t"], pa["x1"], pa["x2"], pa["x3"]
+        tau = 2.0 if constant_effect else 2 + x1
+        return 1 + t * tau + x1 + 0.5 * x2 - x3 + np.sin(2 * x1) + x2**2 / 2 + e
+
+    mechs["y"] = Custom(y_fn, parents=("t", "x1", "x2", "x3"), noise=Gaussian(1.0))
+    covs = ["x1", "x2", "x3", "x4"]
+    return simulate(SCM(mechs), n, seed, treatment="t", outcome="y", covariates=covs, name="overlap")
 
 
 def true_propensity(ds, overlap=1.0):

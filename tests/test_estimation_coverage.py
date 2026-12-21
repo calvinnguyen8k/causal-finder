@@ -7,7 +7,7 @@ errors of zero.
 """
 
 import pytest
-from estimation_worlds import confounded_binary, continuous_treatment, randomized_binary
+from estimation_worlds import confounded_binary, continuous_treatment, overlap_world, randomized_binary
 
 import causal_finder as cf
 from causal_finder.estimation import AIPW, DML, IPW, DifferenceInMeans, RegressionAdjustment
@@ -101,6 +101,35 @@ CASES = {
         cf.ATE("offer", "converted", ("personal_loan", "none")),
         "superpopulation",
         500,
+    ),
+    # overlap-weighted effect (ATO): weak overlap (11% of propensities below 1% or above 99%), non-linear outcome
+    "weak-overlap-aipw-ato": (
+        lambda s: overlap_world(4_000, s),
+        lambda: AIPW(random_state=1),
+        cf.ATE("t", "y", population="overlap"),
+        "superpopulation",
+        300,
+    ),
+    "weak-overlap-ipw-ato": (
+        lambda s: overlap_world(4_000, s),
+        lambda: IPW(random_state=1),
+        cf.ATE("t", "y", population="overlap"),
+        "superpopulation",
+        300,
+    ),
+    "nba-aipw-ato": (
+        _nba,
+        lambda: AIPW(outcome_model="linear", random_state=1),
+        cf.ATE("offer", "converted", ("credit_card", "none"), population="overlap"),
+        "superpopulation",
+        300,
+    ),
+    "nba-ipw-ato": (
+        _nba,
+        lambda: IPW(random_state=1),
+        cf.ATE("offer", "converted", ("personal_loan", "none"), population="overlap"),
+        "superpopulation",
+        300,
     ),
     # continuous treatment, constant effect
     "continuous-dml-plr-linear": (

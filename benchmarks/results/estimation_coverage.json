@@ -231,6 +231,90 @@
   "seconds": 5.765482150000025
  },
  {
+  "n_reps": 300,
+  "n_failed": 0,
+  "coverage": 0.9633333333333334,
+  "band": [
+   0.9166666666666666,
+   0.98
+  ],
+  "within_band": true,
+  "bias": 0.0022327755178935876,
+  "bias_se": 0.002931416707674414,
+  "rmse": 0.05073808487525996,
+  "mean_se": 0.05305009519795865,
+  "sd_estimate": 0.050773626758483695,
+  "se_ratio": 1.0448356476543126,
+  "mean_width": 0.20795255192884043,
+  "truth_scope": "superpopulation",
+  "name": "weak-overlap-aipw-ato",
+  "estimand": "overlap (1, 0)",
+  "seconds": 53.157345835
+ },
+ {
+  "n_reps": 300,
+  "n_failed": 0,
+  "coverage": 0.9533333333333334,
+  "band": [
+   0.9166666666666666,
+   0.98
+  ],
+  "within_band": true,
+  "bias": -0.000931441983971318,
+  "bias_se": 0.0034514516371744967,
+  "rmse": 0.059688446008353276,
+  "mean_se": 0.05994726433806948,
+  "sd_estimate": 0.05978089595453011,
+  "se_ratio": 1.0027829690552967,
+  "mean_width": 0.23498895814863704,
+  "truth_scope": "superpopulation",
+  "name": "weak-overlap-ipw-ato",
+  "estimand": "overlap (1, 0)",
+  "seconds": 2.9345697740000105
+ },
+ {
+  "n_reps": 300,
+  "n_failed": 0,
+  "coverage": 0.9733333333333334,
+  "band": [
+   0.9166666666666666,
+   0.98
+  ],
+  "within_band": true,
+  "bias": 1.6522094509760683e-05,
+  "bias_se": 0.001004689289171989,
+  "rmse": 0.017372709712215453,
+  "mean_se": 0.01812987376210817,
+  "sd_estimate": 0.017401728946661452,
+  "se_ratio": 1.0418432454429427,
+  "mean_width": 0.0710677992359794,
+  "truth_scope": "superpopulation",
+  "name": "nba-aipw-ato",
+  "estimand": "overlap ('credit_card', 'none')",
+  "seconds": 19.653302015999998
+ },
+ {
+  "n_reps": 300,
+  "n_failed": 0,
+  "coverage": 0.94,
+  "band": [
+   0.9166666666666666,
+   0.98
+  ],
+  "within_band": true,
+  "bias": 0.0011973972148999693,
+  "bias_se": 0.0008059828752325007,
+  "rmse": 0.01398809030016238,
+  "mean_se": 0.013566670310944863,
+  "sd_estimate": 0.013960032899331388,
+  "se_ratio": 0.9718222305618374,
+  "mean_width": 0.053180370399161486,
+  "truth_scope": "superpopulation",
+  "name": "nba-ipw-ato",
+  "estimand": "overlap ('personal_loan', 'none')",
+  "seconds": 8.971928198
+ },
+ {
   "n_reps": 500,
   "n_failed": 0,
   "coverage": 0.946,
