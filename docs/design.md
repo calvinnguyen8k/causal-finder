@@ -1031,6 +1031,257 @@ are in `benchmarks/results/suite/v1/`; they show two places where
 causal-finder is behind (AIPW under weak overlap, PC's orientations), listed
 in `benchmarks/suite/README.md`.
 
+### 9.2 Real-data track (proposed)
+
+*Status: proposed 2026-12-21, for review. Nothing below is built yet.*
+
+**Why.** Every task in suite v1 and v2 runs on causal-finder's own
+simulators. Only simulated data comes with an exact true graph and exact
+true effects, so it stays the base for proving that a method is correct.
+But simulated worlds can be easier than real data, and they share the
+library's own assumptions (Section 9.1, "home advantage"). Reviewers and
+users will ask how the methods do on real data. This section adds a small
+set of public datasets where the right answer is known some other way:
+from a randomised experiment run on the same people, from a simulated
+outcome on real covariates and a real treatment assignment, or from a
+reference graph built by domain experts.
+
+The answer on real data is never as exact as on simulated data. Each task
+below says what its "truth" is, how it was obtained and how it can be
+wrong, and the scoring is built around that.
+
+#### 9.2.1 Datasets
+
+Proposed for the first version (`r1`):
+
+| Dataset | What it is | Rows | What the "truth" is |
+|---|---|---|---|
+| **LaLonde / NSW** (LaLonde 1986; Dehejia and Wahba 1999) | A US job-training programme (National Supported Work) that was run as a randomised experiment. The classic test: drop the experiment's control group, use people from two national surveys (CPS, PSID) as controls instead, and see whether an observational method recovers the experiment's answer. Outcome: 1978 earnings in US dollars. | 185 treated, 260 experimental controls (Dehejia-Wahba sample); 15,992 CPS-1 and 2,490 PSID-1 survey controls | The experimental effect on the treated (about $1,794 with a standard error of about $670; Imbens and Xu 2025), and, for a second task, exactly zero (see below) |
+| **IHDP** (Hill 2011) | Real covariates and treatment from a randomised trial of support for premature, low-birth-weight infants (Infant Health and Development Program), with part of the treated group removed so that treatment is no longer random, and an outcome simulated from those covariates ("response surface B"). The most-used benchmark for individual and heterogeneous effects. | 747 children (139 treated), 25 covariates, 100 simulated outcomes | Exact: both simulated potential outcomes (`mu0`, `mu1`) are known for every child |
+| **Hillstrom email campaign** (Hillstrom 2008) | A retailer's randomised email test: one third of 64,000 recent customers got a men's merchandise email, one third a women's email, one third nothing. Outcomes over the next two weeks: visit, purchase, spend. The closest public analogue of a randomised NBO campaign (two offers and a holdout). | 64,000 (21,307 / 21,387 / 21,306) | Randomisation: the difference in means between arms is unbiased for the average effect, and uplift curves from observed outcomes on held-out rows are consistent estimates of a ranking's true uplift curve |
+| **Sachs protein network** (Sachs et al. 2005) | Single-cell measurements of 11 proteins and lipids in human immune cells. The standard real-data test for causal discovery. | 853 cells (the CD3/CD28 condition without inhibitors), 11 variables | A reference graph from the biology literature, not an exact truth (see caveats) |
+
+Optional, off by default (Open question 10):
+
+| Dataset | What it is | Why optional |
+|---|---|---|
+| **Criteo uplift v2.1** (Diemert et al. 2018, 2021) | Randomised ad-exposure tests merged across advertisers: about 14 million users, 12 anonymised features, 85% treated; outcomes visit and conversion. | Licence is CC BY-NC-SA 4.0 (non-commercial). About 300 MB compressed. Diemert et al. report that common uplift methods only separate at around one million test rows, so it needs a large, slow run. |
+| **Tübingen cause-effect pairs** (Mooij et al. 2016) | 108 real two-variable datasets (for example altitude and temperature), each with a direction known from domain knowledge. | causal-finder has no non-linear two-variable method (additive noise models), so this would mostly record a gap; most pairs are non-linear, where LiNGAM's assumptions fail. |
+
+Considered and left for later: **Twins** (Louizos et al. 2017; real twin
+pairs, both outcomes observed, confounding added by simulation),
+**ACIC 2016** (Dorie et al. 2019; 77 simulated settings on real covariates;
+its data ship in a GPL R package, so redistribution needs checking), the
+**NSW female AFDC samples** (Calónico and Smith 2017), and the Lenta, X5 and
+MegaFon uplift sets (competition data with unclear licences).
+
+No dataset is from banking, and none can be: the project uses no
+Techcombank data, and no bank has published a randomised campaign with
+customer-level data. Hillstrom and Criteo are the nearest public analogues
+for campaign uplift and NBO.
+
+#### 9.2.2 Tasks
+
+Each task keeps the suite's canonical layout (covariates, treatment `t`
+coded 0 for control, outcome `y`), so the existing adapters run unchanged
+where the family is the same.
+
+| Task | Data | Estimand | Primary score | Truth and its error |
+|---|---|---|---|---|
+| `lalonde-att-cps`, `lalonde-att-psid` | NSW treated (Dehejia-Wahba sample) with CPS-1 or PSID-1 controls; covariates age, education, Black, Hispanic, married, no degree, 1974 and 1975 earnings and unemployment indicators | ATT on 1978 earnings | error against the experimental ATT, in dollars and in units of the benchmark's standard error | The experimental ATT has sampling error (SE about $670); the same 185 treated people are in both, so only the control side differs |
+| `lalonde-zero-cps`, `lalonde-zero-psid` | The experiment's own controls (`t = 1`) against the CPS-1 or PSID-1 controls (`t = 0`) | ATT on 1978 earnings | absolute error against 0; whether the 95% interval contains 0 | 0, with no sampling error: no one in either group received the training, so a valid adjustment must find no difference. A non-zero estimate is selection bias that the method, with these covariates, did not remove; if every method misses, the covariates are not enough, which is a finding about the data rather than one method. This is the "evaluation bias" test of Heckman, Ichimura and Todd (1997) |
+| `ihdp-cate` | IHDP response surface B, realisations 1 to 100 | CATE on held-out children; ATE | root PEHE on the held-out split; absolute ATE error | Exact (simulated outcomes); the covariates, the treatment assignment and its limited overlap are real |
+| `hillstrom-uplift` | Men's email versus no email (the larger effect on visits: 18.3% against 10.6%), outcome `visit`; 70/30 split per seed | uplift ranking on held-out rows | Qini coefficient and AUUC from observed outcomes on held-out rows, plus uplift at the top 10% and 30% | Valid because treatment was randomised with known probability; no per-customer truth exists, so these are estimates with sampling noise, not exact scores |
+| `hillstrom-nbo` | All three arms, outcome `visit`; 70/30 split per seed | best arm per customer (men's, women's or none) | policy value on held-out rows by inverse probability weighting with the known 1/3 assignment probability; regret against the best single arm for everyone | Unbiased estimate of the policy's true value, with sampling noise |
+| `hillstrom-confounded` | Men's email versus none, made observational by **sampling from the experiment** (OSRCT; Gentzel, Pruthi and Jensen 2021): each customer is offered the email with probability `p = expit(z(log(1 + history)) - 0.5 z(recency))` (`z` standardises over the full data, `history` is past-year spend), and kept only if that draw matches the arm they were actually randomised to; about half of the 42,613 rows are kept | ATE on `visit` | absolute error; 95% coverage | The difference in means on the full experiment (0.077, SE about 0.003). Confounding is real-outcome but designed: it acts only through the two stated covariates, and the true propensity of every kept customer is known, so overlap and propensity diagnostics can be scored too |
+| `hillstrom-hidden` | As `hillstrom-confounded`, with past spend (`history` and its banded copy `history_segment`) removed from the covariates | ATE | as above; whether causal-finder's sensitivity bounds contain the benchmark | Every backdoor method should be biased: the real-data mirror of `ate-hidden-confounder` |
+| `sachs-graph` | Sachs CD3/CD28 condition, 853 cells, log-transformed | CPDAG or DAG | adjacency F1 against the reference graph; SHD and orientation F1 as secondary scores | A literature-based reference, not ground truth (see caveats) |
+| `criteo-uplift` (optional) | Criteo v2.1, outcome `visit`, fixed 80/20 split; models fitted on a fixed 1,000,000-row sample of the training part | uplift ranking on the full held-out part (about 2.8 million rows) | Qini and AUUC from observed outcomes | As Hillstrom: unbiased, noisy, and only informative at this test size |
+
+**Seeds on fixed datasets.** A real dataset gives one number per method.
+To show how stable that number is, and to keep the suite's paired
+comparisons, the tasks use 50 frozen seeds (1000 to 1049), each a
+different draw of something that is random by design:
+
+- LaLonde and Sachs: a random 80% subsample without replacement (with
+  replacement would put copies of one person into both halves of a
+  cross-fitting split). The full-data result is reported as well and is
+  the headline number.
+- IHDP: the first 50 of the 100 outcome realisations, so seeds stay 50 as
+  in v1 and v2; the other 50 are kept back to check that the leaderboard's
+  conclusions hold on outcomes no one looked at while building it.
+- Hillstrom: a different 70/30 split (uplift, NBO) or a different OSRCT
+  draw (confounded tasks) per seed.
+- Criteo: one split only (one run is already long).
+
+Seeds on one dataset overlap, so a plain paired t-interval across them is
+too narrow. For LaLonde, Sachs and Hillstrom the leaderboard uses the
+corrected resampled t-test of Nadeau and Bengio (2003) for paired
+differences, which widens the interval for that overlap. IHDP realisations
+share covariates but not outcomes; there the plain paired interval is used,
+plus the median difference and the share of realisations each method wins,
+because IHDP errors are heavy-tailed (Curth et al. 2021).
+
+**Nothing is evaluated on training rows.** CATE, uplift and NBO methods
+are fitted on the training part and scored on the held-out part, as in
+v1. For IHDP the held-out part is the test file that ships with the
+Shalit et al. (2017) data (about 10% of the children), so the numbers line
+up with published ones.
+
+#### 9.2.3 Caveats, task by task
+
+- **LaLonde.** Results depend on the sample (LaLonde's original 297
+  treated, the Dehejia-Wahba 185, or later subsets) and the covariates
+  (Smith and Todd 2005). We use the Dehejia-Wahba sample with its standard
+  covariates, fixed here. The PSID controls overlap poorly with the treated
+  (most have much higher earnings), so PSID is a limited-overlap test:
+  estimators that trim or weight for overlap answer a different question
+  from the ATT, and the leaderboard notes it (as for ATO in v2). Imbens and
+  Xu (2025) find that modern estimators agree with each other on these data
+  but that agreement does not prove they recover the experiment, which is
+  why the zero tasks are included. With 185 treated and an SE of about $670
+  on the benchmark, only large errors can be detected; that is a property
+  of the data and is stated next to the scores.
+- **IHDP.** The outcome is simulated, so IHDP tests estimators on real
+  covariates and a real (non-random) assignment, not on real outcomes.
+  Surface B is exponential and favours methods that model the two outcomes
+  separately (Curth et al. 2021); a few realisations with very large effect
+  spread dominate the mean. The held-out split is small (about 75
+  children), so PEHE per realisation is noisy.
+- **Hillstrom.** The experiment is from 2008 and retail email, not
+  banking. Effects are small (several percentage points on visits, under one
+  on purchases), and the uplift
+  scores are estimates, so differences between methods can be within
+  noise; the corrected interval says so. Customers were last active within
+  12 months, which limits who the results describe.
+- **OSRCT tasks.** The confounding is designed, so it is only as hard as
+  the stated selection function. It acts through observed covariates
+  alone (except in `hillstrom-hidden`), and keeping about half the rows
+  loses power. The benchmark is itself an estimate (SE about 0.003), the
+  same for every seed, so a small constant offset across seeds is expected.
+- **Sachs.** The reference graph is contested. The common 17-arc graph
+  (as distributed by bnlearn) and the 20-edge `GroundTruth.csv` of the
+  CC BY 4.0 Zenodo copy disagree on several edges and directions; the
+  latter also has a two-way link between PKA and PIP3. Real signalling has
+  feedback loops, the cells are not identical, and the data are skewed and
+  non-linear, so no method is expected to score well, and published SHDs
+  vary widely with preprocessing. Adjacency F1 against both references is
+  the primary score, since directions are the least reliable part; SHD is
+  reported against both. The build commits the exact list of edges where
+  the two references differ.
+- **Criteo.** Features are anonymised; the data were sub-sampled, so
+  absolute rates are not the real ones; v1 of the data had a leak (the merged tests
+  had different treatment ratios) that v2 fixed, so only v2.1 is used.
+
+#### 9.2.4 Licences: download, never bundle
+
+None of these datasets is redistributed in the repository or on Zenodo.
+A fetch script downloads each from its source on the user's machine and
+checks its SHA-256 against a committed manifest; a mismatch stops the run.
+
+| Dataset | Source | Licence / terms | Plan |
+|---|---|---|---|
+| LaLonde / NSW | Dehejia's NBER page (`users.nber.org/~rdehejia/data/`); mirror: `github.com/xuyiqing/lalonde` (MIT code, Imbens and Xu) | No licence stated; published with LaLonde's permission and widely used | Download; cite LaLonde 1986 and Dehejia and Wahba 1999 |
+| IHDP | Files of Shalit, Johansson and Sontag (2017), `ihdp_npci_1-100` (train and test); mirror of the first 10: `github.com/AMLab-Amsterdam/CEVAE` | No licence stated | Download; cite Hill 2011 and Shalit et al. 2017 |
+| Hillstrom | Hillstrom's MineThatData blog (2008); mirror: scikit-uplift's GitHub release (checked: 64,000 rows, MD5 matches scikit-uplift's) | Released as an open challenge; no licence stated | Download; cite Hillstrom 2008 |
+| Sachs | Zenodo record 10.5281/zenodo.7681811 | CC BY 4.0, granted by G. Nolan and D. Lauffenburger | Download (it could be bundled; downloading keeps one rule for all) |
+| Criteo v2.1 | Criteo AI Lab, hosted on Hugging Face (`criteo/criteo-uplift`) | CC BY-NC-SA 4.0 | Opt-in download only, with the licence printed before download; never in default or CI runs |
+| Tübingen pairs | MPI Tübingen (`webdav.tuebingen.mpg.de/cause-effect/`) | No licence stated; cite Mooij et al. 2016; pairs 1 to 41 come from UCI | Opt-in download only |
+
+What is ours to publish, under CC-BY-4.0 like v1 and v2: the task code,
+the source checksums, the derived split, subsample and OSRCT indices per
+seed, and the results. That set can go to Zenodo as `cfbench-r1` without
+any third-party data in it.
+
+Scores are aggregate numbers computed from the data, not copies of it, so
+publishing them is not redistribution. The exception to watch is Criteo's
+non-commercial term: running it inside a company may count as commercial
+use, which is why it is opt-in and separate.
+
+#### 9.2.5 How it fits the suite
+
+- **A separate track, not v3.** The real-data tasks live in a track named
+  `r1`, next to the simulated `v1` and `v2`, which stay frozen. A separate
+  track because the truths are of a different kind (a benchmark estimate
+  with its own error, a reference graph), the licences stop the data from
+  going into the CC-BY archive, and mixing exact and approximate scores in
+  one ranking would mislead. Its leaderboard opens by saying what its
+  truths are.
+- **Code.** `benchmarks/suite/cfbench/real/` (sources with URLs, checksums,
+  licences and citations; loaders; tasks) and `benchmarks/suite/fetch.py`
+  (download and verify). Downloads go to `benchmarks/suite/data/real/`,
+  which is git-ignored like the v1 and v2 data. Only the standard library is
+  used to download (`urllib`, `hashlib`); numeric files are read with
+  pandas, and `.npz` files with `allow_pickle=False`. Library code never
+  imports any of it, and no new dependency is added.
+- **Running.** `python benchmarks/suite/fetch.py --track r1` then
+  `python benchmarks/suite/run.py --track r1`. Optional datasets need
+  `--include criteo,tuebingen`. Results go to
+  `benchmarks/results/suite/r1/<cf-version>.json` and `LEADERBOARD.md`.
+- **Versioning.** A change to a task's data, preprocessing, split or
+  scoring makes `r2`; `r1` stays reproducible from its checksums and
+  indices. A source that changes its file (a new checksum) is a new track
+  version too, never a silent update.
+- **CI.** Fast tests run the loaders and tasks offline on small synthetic
+  files with the same layout. A smoke job (2 seeds, every r1 task and
+  library) runs on GitHub's runners when the real-data code changes; it
+  downloads LaLonde, IHDP, Hillstrom and Sachs (a few tens of MB) and
+  caches them by checksum. Criteo is never run in CI.
+- **Methods.** The same adapters as v1 and v2 by family: ATT tasks use
+  each library's ATT where it has one (causal-finder's `ATT` with AIPW,
+  IPW and DML; DoWhy's backdoor estimators with `target_units="att"`;
+  EconML and CausalML through the average of their CATE over the treated,
+  noted in the leaderboard); CATE and uplift use the v1 learners; discovery
+  uses causal-finder's PC, GES, DirectLiNGAM and NOTEARS against
+  causal-learn's PC and GES and lingam's DirectLiNGAM.
+
+#### 9.2.6 Reference comparisons and published numbers
+
+Two kinds of comparison, kept apart:
+
+- **Libraries run on the same rows** (EconML, CausalML, DoWhy,
+  causal-learn, lingam), as in v1 and v2. These are the comparisons the
+  leaderboard ranks, with the paired intervals above. For the uplift
+  metrics on observed outcomes, causal-finder's `qini_coefficient` and
+  `auuc` are also checked against CausalML's `qini_score` and `auuc_score`
+  on the Hillstrom rows (a test, not a leaderboard entry).
+- **Published numbers**, as a sanity check only: the experimental and
+  observational estimates in Dehejia and Wahba (1999) and Imbens and Xu
+  (2025) for LaLonde; the PEHE and ATE errors in Shalit et al. (2017) for
+  IHDP; the arm means in Hillstrom (2008), which our loader must reproduce
+  exactly (visit rate 18.3% men's email, 15.1% women's, 10.6% none). These
+  used other splits, tuning and preprocessing, so the leaderboard lists
+  them beside ours, never in the ranking.
+
+#### 9.2.7 What this track can and cannot show
+
+- It can show whether a method's answer on real data agrees with an
+  experiment or a reference, within the stated error of each. It cannot
+  show that a method is better in general: each task is one dataset, and
+  the rule of Section 9 stands (a "better" claim needs paired evidence
+  across many worlds). A real-data result supports a claim like "recovers
+  the LaLonde experimental effect within its standard error with CPS
+  controls", not "beats X".
+- Where no method does well (likely on Sachs and on PSID), that is a
+  finding about the data and the assumptions, and it is reported as such.
+- Results that disagree with the simulated tracks are the point of the
+  track: they go in the README's findings, not in a footnote.
+
+#### 9.2.8 Build plan (after this section is accepted)
+
+1. Sources, fetch script, loaders and their offline tests; loaders checked
+   against the published arm means and sample sizes.
+2. Effect tasks: LaLonde (four), IHDP, Hillstrom (four), with adapters
+   and scoring, and the corrected paired intervals.
+3. Discovery task: Sachs, scored against both references.
+4. Full run, results, leaderboard, README section, docs, and the
+   `cfbench-r1` index archive for Calvin to put on Zenodo.
+5. Optional tasks (Criteo, Tübingen) only if Open question 10 says so.
+
+Done when: every r1 task runs for every library without unexplained
+failures, the loaders reproduce the published sample sizes and arm means,
+and the first results with their caveats are committed.
+
 ---
 
 ## 10. Campaign experiments: incremental effect and model effect
@@ -1715,6 +1966,13 @@ Done when: every method has the known-truth and reference tests listed in
 whose examples run in CI, and the suite's first results are recorded. The
 release (0.2.0) is Calvin's to publish.
 
+### Phase 9: real-data benchmarks (proposed)
+
+A real-data track for the benchmark suite (Section 9.2): public datasets
+whose answer is known from an experiment, a simulated outcome on real
+covariates, or a reference graph. Built in the order of Section 9.2.8,
+after the section is accepted. Done when the conditions in 9.2.8 hold.
+
 ---
 
 ## 12. Open questions
@@ -1759,6 +2017,23 @@ release (0.2.0) is Calvin's to publish.
    overlap-weighted effect as `ATE(..., population="overlap")` for AIPW and
    IPW, with simulator truth and a `v2` benchmark task. The ATE stays the
    default. Built in PR #35; suite v2 follows.
+10. **Real-data track (proposed 2026-12-21, Section 9.2).** Proposed
+    defaults: a separate track `r1` (v1 and v2 stay frozen); LaLonde,
+    IHDP, Hillstrom and Sachs in it; every dataset downloaded from its
+    source and checked against a committed checksum, never bundled; no
+    `cf.datasets` module in the library for now (loaders stay in
+    `benchmarks/`). To decide:
+    - **Criteo** (CC BY-NC-SA, non-commercial): include as an opt-in task,
+      or leave it out? Default: opt-in, never in CI or default runs.
+    - **Tübingen pairs**: include now (it would mostly show that
+      causal-finder has no non-linear two-variable method), or wait until
+      one exists? Default: wait.
+    - **Public loaders**: should users get `cf.datasets.load_lalonde()` and
+      the like, as scikit-learn does? Default: not now; it would put
+      download code and dataset terms into the library.
+    - **Zenodo**: publish `cfbench-r1` with our indices, checksums and
+      results only (no third-party data)? Default: yes, from Calvin's
+      account as before.
 
 ---
 
@@ -1791,30 +2066,48 @@ release (0.2.0) is Calvin's to publish.
 - Aronow, P. M. and Samii, C. (2017). Estimating average causal effects under general interference. *Annals of Applied Statistics*.
 - Athey, S. and Wager, S. (2021). Policy learning with observational data. *Econometrica*.
 - Balke, A. and Pearl, J. (1997). Bounds on treatment effects from studies with imperfect compliance. *JASA*.
+- Calónico, S. and Smith, J. (2017). The women of the National Supported Work demonstration. *Journal of Labor Economics*.
 - Chernozhukov, V. et al. (2018). Double/debiased machine learning for treatment and structural parameters. *Econometrics Journal*.
 - Chernozhukov, V., Demirer, M., Duflo, E. and Fernández-Val, I. Generic machine learning inference on heterogeneous treatment effects (BLP and GATES).
 - Chickering, D. M. (2002). Optimal structure identification with greedy search. *JMLR*.
 - Cinelli, C. and Hazlett, C. (2020). Making sense of sensitivity: extending omitted variable bias. *JRSS B*.
 - Colombo, D. and Maathuis, M. (2014). Order-independent constraint-based causal structure learning. *JMLR*.
 - Crump, R., Hotz, V. J., Imbens, G. and Mitnik, O. (2009). Dealing with limited overlap in estimation of average treatment effects. *Biometrika*.
+- Curth, A., Svensson, D., Weatherall, J. and van der Schaar, M. (2021). Really doing great at estimating CATE? A critical look at ML benchmarking practices in treatment effect estimation. *NeurIPS Datasets and Benchmarks*.
+- Dehejia, R. and Wahba, S. (1999). Causal effects in nonexperimental studies: reevaluating the evaluation of training programs. *JASA*.
 - Deng, A., Xu, Y., Kohavi, R. and Walker, T. (2013). Improving the sensitivity of online controlled experiments by utilizing pre-experiment data. *WSDM*.
+- Diemert, E., Betlei, A., Renaudin, C. and Amini, M.-R. (2018). A large scale benchmark for uplift modeling. *AdKDD workshop, KDD*.
+- Diemert, E., Betlei, A., Renaudin, C., Amini, M.-R., Gregoir, T. and Rahier, T. (2021). A large scale benchmark for individual treatment effect prediction and uplift modeling. arXiv:2111.10106.
+- Dorie, V., Hill, J., Shalit, U., Scott, M. and Cervone, D. (2019). Automated versus do-it-yourself methods for causal inference: lessons learned from a data analysis competition. *Statistical Science*.
 - Dudík, M., Langford, J. and Li, L. (2011). Doubly robust policy evaluation and learning. *ICML*.
+- Gentzel, A., Pruthi, P. and Jensen, D. (2021). How and why to use experimental data to evaluate methods for observational causal inference. *ICML*.
 - Guo, Y., Coey, D., Konutgan, M., Li, W., Schoener, C. and Goldman, M. (2021). Machine learning for variance reduction in online experiments. *NeurIPS*.
+- Heckman, J., Ichimura, H. and Todd, P. (1997). Matching as an econometric evaluation estimator: evidence from evaluating a job training programme. *Review of Economic Studies*.
+- Hill, J. (2011). Bayesian nonparametric modeling for causal inference. *Journal of Computational and Graphical Statistics*.
+- Hillstrom, K. (2008). The MineThatData e-mail analytics and data mining challenge. MineThatData blog.
 - Hudgens, M. and Halloran, M. E. (2008). Toward causal inference with interference. *JASA*.
 - Hyvärinen, A. et al. (2010). Estimation of a structural vector autoregression model using non-Gaussianity. *JMLR*.
+- Imbens, G. and Xu, Y. (2025). Comparing experimental and nonexperimental methods: what lessons have we learned four decades after LaLonde (1986)? *Journal of Economic Perspectives*.
 - Kennedy, E. H. (2023). Towards optimal doubly robust estimation of heterogeneous causal effects. *Electronic Journal of Statistics*.
 - Künzel, S. et al. (2019). Metalearners for estimating heterogeneous treatment effects using machine learning. *PNAS*.
+- LaLonde, R. (1986). Evaluating the econometric evaluations of training programs with experimental data. *American Economic Review*.
 - Lei, L. and Candès, E. (2021). Conformal inference of counterfactuals and individual treatment effects. *JRSS B*.
 - Li, J., Tang, Y. and Bauman, J. (2020). Improving experimental power through control using predictions as covariate (CUPAC). DoorDash Engineering blog.
 - Li, F., Morgan, K. L. and Zaslavsky, A. M. (2018). Balancing covariates via propensity score weighting. *JASA*.
 - Li, F. and Li, F. (2019). Propensity score weighting for causal inference with multiple treatments. *Annals of Applied Statistics*.
 - Lin, W. (2013). Agnostic notes on regression adjustments to experimental data. *Annals of Applied Statistics*.
+- Louizos, C., Shalit, U., Mooij, J., Sontag, D., Zemel, R. and Welling, M. (2017). Causal effect inference with deep latent-variable models. *NeurIPS*.
+- Mooij, J., Peters, J., Janzing, D., Zscheischler, J. and Schölkopf, B. (2016). Distinguishing cause from effect using observational data: methods and benchmarks. *JMLR*.
+- Nadeau, C. and Bengio, Y. (2003). Inference for the generalization error. *Machine Learning*.
 - Nie, X. and Wager, S. (2021). Quasi-oracle estimation of heterogeneous treatment effects. *Biometrika*.
 - Pearl, J. (2009). *Causality*, 2nd edition.
 - Radcliffe, N. (2007). Using control groups to target on predicted lift (Qini).
 - Robins, J. and Finkelstein, D. (2000). Correcting for noncompliance and dependent censoring in an AIDS clinical trial with inverse probability of censoring weighted (IPCW) log-rank tests. *Biometrics*.
 - Royston, P. and Parmar, M. (2013). Restricted mean survival time: an alternative to the hazard ratio for the design and analysis of randomized trials with a time-to-event outcome. *BMC Medical Research Methodology*.
+- Sachs, K., Perez, O., Pe'er, D., Lauffenburger, D. and Nolan, G. (2005). Causal protein-signaling networks derived from multiparameter single-cell data. *Science*.
+- Shalit, U., Johansson, F. and Sontag, D. (2017). Estimating individual treatment effect: generalization bounds and algorithms. *ICML*.
 - Shimizu, S. et al. (2011). DirectLiNGAM. *JMLR*.
+- Smith, J. and Todd, P. (2005). Does matching overcome LaLonde's critique of nonexperimental estimators? *Journal of Econometrics*.
 - Spirtes, P., Glymour, C. and Scheines, R. (2000). *Causation, Prediction, and Search*.
 - Tian, J. and Pearl, J. (2000). Probabilities of causation: bounds and identification. *Annals of Mathematics and Artificial Intelligence*.
 - VanderWeele, T. and Ding, P. (2017). Sensitivity analysis in observational research: the E-value. *Annals of Internal Medicine*.
