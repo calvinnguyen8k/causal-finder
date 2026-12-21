@@ -1329,6 +1329,23 @@ As above, with these details.
   seeds per task against them when the data are present.
 - **CI.** The benchmark-suite job fetches the four sources (cached by
   their checksums), checks the index snapshot and runs a 2-seed r1 smoke.
+- **Runner.** Every finished task and seed is appended to
+  `<results>.partial.jsonl`, and `run.py --resume` continues from it; each
+  unit runs in a fresh worker process (the first full run lost its results
+  when a worker ran out of memory). `--held-back` runs IHDP realisations 51
+  to 100 into `LEADERBOARD-held-back.md`.
+- **Heavy tails.** As 9.2.2 says for IHDP, the r1 leaderboard adds the
+  median paired difference and the share of seeds the baseline wins to every
+  comparison; the verdict still uses the mean and its interval.
+- **Published numbers are not listed** beside ours (a change from 9.2.6):
+  the published LaLonde and IHDP tables use other samples, numbers of
+  realisations and splits, and their figures differ between versions of the
+  papers. The loaders check the published sample facts instead.
+- **First results** (commit e55036c, 6,813 runs and 1,200 held-back, none
+  failed) are in `benchmarks/results/suite/r1/` and summarised in
+  `benchmarks/suite/README.md`. The run found that causal-finder's IPW and
+  AIPW clipped both arms' propensities for the ATT, which biases IPW by
+  about $5,000 on LaLonde with CPS controls; the fix is a separate change.
 - **Not built.** Criteo stays opt-in and is not built yet: it needs
   `huggingface.co`, about 300 MB, and a run of several hours. Tübingen
   waits for a non-linear two-variable method (Open question 10).

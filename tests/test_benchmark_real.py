@@ -279,6 +279,19 @@ def test_paired_interval_is_widened_for_seeds_that_share_data():
     assert ratio == pytest.approx(math.sqrt((1 / 20 + 4) / (1 / 20)))
 
 
+def test_paired_median_and_share_show_when_one_seed_drives_the_mean():
+    rows = []
+    for i, seed in enumerate(range(1000, 1010)):
+        d = 1000.0 if i == 0 else -1.0  # b is better in 9 seeds, but one seed explodes
+        rows += [
+            {"task": "x", "seed": seed, "method": "a", "status": "ok", "m": 5.0},
+            {"task": "x", "seed": seed, "method": "b", "status": "ok", "m": 5.0 + d},
+        ]
+    c = paired(pd.DataFrame(rows), "x", "a", "b", "m")
+    assert c["mean"] == pytest.approx(99.1) and c["median"] == -1.0
+    assert c["share_negative"] == pytest.approx(0.9) and c["share_positive"] == pytest.approx(0.1)
+
+
 def test_run_and_leaderboard_on_synthetic_files(synthetic):
     doc = run(
         ["lalonde-zero-psid", "hillstrom-uplift", "sachs-graph"],

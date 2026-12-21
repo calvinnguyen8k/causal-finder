@@ -388,7 +388,15 @@ truth. Comparisons are paired by seed with 95% intervals; see the
 [leaderboard](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/suite/v2/LEADERBOARD.md).
 The tasks are causal-finder's own simulators, so read the results as
 behaviour on these worlds, not on real data.
-The datasets are archived on Zenodo under CC-BY-4.0, with a DOI for citing:
+A separate real-data track, r1, runs the same libraries on LaLonde's
+job-training data, IHDP, the Hillstrom e-mail test and Sachs's protein
+signalling data, where the answer is known from an experiment, a simulated
+outcome or a reference graph; the datasets are downloaded from their sources,
+never bundled. See its
+[leaderboard](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/suite/r1/LEADERBOARD.md)
+and the findings in the
+[suite's README](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/suite/README.md#real-data-track-r1).
+The simulated datasets are archived on Zenodo under CC-BY-4.0, with a DOI for citing:
 [10.5281/zenodo.25481018](https://doi.org/10.5281/zenodo.25481018) (suite v2) and
 [10.5281/zenodo.25471833](https://doi.org/10.5281/zenodo.25471833) (suite v1).
 

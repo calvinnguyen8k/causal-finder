@@ -17,7 +17,10 @@
   `benchmarks/suite/fetch.py` downloads each dataset from its source and
   checks it against a committed SHA-256; nothing is redistributed. Run it
   with `run.py --track r1`. Results and their caveats are in
-  `benchmarks/results/suite/r1/`. Suites v1 and v2 are unchanged.
+  `benchmarks/results/suite/r1/`, findings in `benchmarks/suite/README.md`.
+  Suites v1 and v2 are unchanged.
+- The suite runner saves each finished task and seed and can resume after a
+  crash (`run.py --resume`).
 
 ## 0.3.0 (2026-12-21)
 

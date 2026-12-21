@@ -87,7 +87,9 @@ def main(argv=None) -> int:
 
     if a.leaderboard_only:
         doc = json.loads(a.leaderboard_only.read_text())
-        (a.leaderboard_only.parent / "LEADERBOARD.md").write_text(to_markdown(doc))
+        held_back = doc.setdefault("held_back", a.leaderboard_only.stem.endswith("-held-back"))
+        board = "LEADERBOARD-held-back.md" if held_back else "LEADERBOARD.md"
+        (a.leaderboard_only.parent / board).write_text(to_markdown(doc))
         return 0
 
     registry = REAL_TASKS if a.track == TRACK_VERSION else TASKS
@@ -128,6 +130,8 @@ def main(argv=None) -> int:
         tasks, seeds, libs, jobs=a.jobs, only=only, progress=progress, suite_version=a.track, checkpoint=checkpoint
     )
     doc["commit"] = commit  # the code that ran: the checkout when the run started
+    if a.held_back:
+        doc["held_back"] = True
     out.write_text(dump(doc))
     board = "LEADERBOARD-held-back.md" if a.held_back else "LEADERBOARD.md"
     (out.parent / board).write_text(to_markdown(doc))
