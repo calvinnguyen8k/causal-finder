@@ -397,3 +397,14 @@ def test_index_snapshot_matches_the_committed_manifest():
     assert want["track"] == "r1" and set(want["tasks"]) == set(REAL_TASKS)
     got = rs.build((1000, 1001))
     assert got and all(want["sha256"][p] == h for p, h in got.items())
+
+
+def test_a_checkpointed_run_resumes_without_rerunning(synthetic, tmp_path):
+    ck = tmp_path / "results.partial.jsonl"
+    fake = {"task": "sachs-graph", "seed": 0, "method": "causal-finder/PC/default", "status": "ok", "shd": -1}
+    ck.write_text(__import__("json").dumps({"task": "sachs-graph", "seed": 0, "records": [fake]}) + "\n")
+    doc = run(["sachs-graph"], (1000,), ("causal-finder",), only=("causal-finder/PC/default",), checkpoint=ck)
+    res = {r["seed"]: r for r in doc["results"]}
+    assert res[0]["shd"] == -1  # taken from the checkpoint, not run again
+    assert res[1000]["status"] == "ok" and res[1000]["shd"] >= 0
+    assert len(ck.read_text().splitlines()) == 2  # the new unit was appended
