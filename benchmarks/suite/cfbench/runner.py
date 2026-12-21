@@ -16,6 +16,8 @@ import warnings
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
+import causal_finder
+
 from . import SUITE_VERSION
 from .adapters import _MODULES, methods
 from .scoring import score
@@ -35,8 +37,11 @@ SUPPORT = ("numpy", "pandas", "scipy", "scikit-learn")
 def versions(libraries) -> dict[str, str]:
     """Versions of the libraries run, of causal-finder (which makes the data, even when none of its methods run)
     and of the support libraries."""
-    out = {}
-    for name in dict.fromkeys(("causal-finder", *libraries, *SUPPORT)):
+    # the imported package's own version: an editable install's metadata can be stale
+    out = {"causal-finder": causal_finder.__version__}
+    for name in dict.fromkeys((*libraries, *SUPPORT)):
+        if name in out:
+            continue
         dist = DISTRIBUTIONS.get(name, name)
         try:
             out[name] = _md.version(dist)

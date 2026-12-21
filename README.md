@@ -348,15 +348,16 @@ record, which loads back unchanged). See [docs/scale.md](https://github.com/calv
 ## Benchmark suite
 
 [benchmarks/suite](https://github.com/calvinnguyen8k/causal-finder/tree/main/benchmarks/suite)
-holds eight named tasks with frozen seeds (ATE, CATE, uplift, a contaminated
-campaign test, and discovery), run on the same data with causal-finder,
+holds nine named tasks with frozen seeds (ATE, the overlap-weighted effect,
+CATE, uplift, a contaminated campaign test, and discovery), run on the same data with causal-finder,
 EconML, CausalML, DoWhy, causal-learn and lingam and scored against the known
 truth. Comparisons are paired by seed with 95% intervals; see the
-[leaderboard](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/suite/v1/LEADERBOARD.md).
+[leaderboard](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/suite/v2/LEADERBOARD.md).
 The tasks are causal-finder's own simulators, so read the results as
 behaviour on these worlds, not on real data.
 The datasets are archived on Zenodo under CC-BY-4.0, with a DOI for citing:
-[10.5281/zenodo.25471833](https://doi.org/10.5281/zenodo.25471833) (suite v1).
+[10.5281/zenodo.25471833](https://doi.org/10.5281/zenodo.25471833) (suite v1;
+v2 adds one task and is not archived yet).
 
 ## Development
 

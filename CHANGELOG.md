@@ -28,6 +28,14 @@
 - `cf.validate.overlap_weights` and `overlap_population_check`.
 - `ATE.estimand`: a readable name (ATE, ATT, ATC or the overlap-weighted
   effect), used by `EffectResult.summary()`.
+- Benchmark suite v2: every v1 task unchanged (all 1,000 v1 files
+  byte-for-byte the same, `manifest-v2.json`) plus `ato-weak-overlap`, the
+  weak-overlap data scored against the overlap-weighted effect, with
+  adapters for causal-finder (AIPW, IPW, DML-PLR), EconML (`LinearDML` as a
+  constant-effect partially linear model, `LinearDRLearner`) and CausalML
+  (DR and X learners averaged with overlap weights). Results in
+  `benchmarks/results/suite/v2/`. v1 stays reproducible from 0.2.0 and its
+  Zenodo record; v2 is not on Zenodo yet.
 
 ### Fixed
 - README discovery example: PC oriented one edge backwards on the example's

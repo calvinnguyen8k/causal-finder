@@ -516,7 +516,15 @@ readers.
 - Coverage (R = 300, superpopulation truth, all inside the binomial band):
   weak overlap AIPW 96.3% (RMSE 0.051), IPW 95.3% (0.060); four-arm NBA world
   AIPW 97.3%, IPW 94.0%.
-- The v2 benchmark task comes in its own change.
+- Benchmark suite v2 (Calvin chose "build v2 now", 2026-12-21): every v1
+  task unchanged (all 1,000 v1 files byte-identical) plus `ato-weak-overlap`,
+  which reuses the `ate-weak-overlap` data and scores against the sample ATO
+  (closed form). Compared: cf AIPW, IPW and DML-PLR; EconML `LinearDML` as a
+  constant-effect partially linear model and `LinearDRLearner` averaged with
+  overlap weights; CausalML's DR and X learners averaged with overlap
+  weights. For a binary treatment the partially linear model's estimand,
+  `E[Var(T|X) tau] / E[Var(T|X)]`, is the ATO, so PLR is a reference that
+  computes it directly.
 
 ### 4.3 Heterogeneous effects and uplift
 
@@ -1747,9 +1755,10 @@ release (0.2.0) is Calvin's to publish.
    listed, discovery included (causal-learn and lingam); CSV.gz snapshots;
    dataset licence CC-BY-4.0 (code stays Apache-2.0); Zenodo first for a
    DOI, Hugging Face as an optional mirror.
-9. **Limited overlap (proposed, Section 4.2.1).** Add the overlap-weighted
-   effect as `ATE(..., population="overlap")` for AIPW and IPW, with
-   simulator truth and a `v2` benchmark task. The ATE stays the default.
+9. **Limited overlap (decided 2026-12-21, Section 4.2.1).** Add the
+   overlap-weighted effect as `ATE(..., population="overlap")` for AIPW and
+   IPW, with simulator truth and a `v2` benchmark task. The ATE stays the
+   default. Built in PR #35; suite v2 follows.
 
 ---
 
