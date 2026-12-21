@@ -25,6 +25,11 @@ NOTE_DEFAULT = "propensity estimated by CausalML itself (elastic-net logistic wi
 CLASSES = {"BaseXRegressor": BaseXRegressor, "BaseDRRegressor": BaseDRRegressor}
 
 
+def _seed(cls, seed):
+    """The DR learner draws its three cross-fitting folds at random; without a seed a rerun differs."""
+    return {"seed": seed} if cls is BaseDRRegressor else {}
+
+
 def _p(config, X, t, seed):
     """The shared propensity: cross-fitted, clipped; per treated arm, P(arm | arm or control)."""
     if config != "shared":
@@ -39,7 +44,7 @@ def _ate(cls, config):
     def run(td, seed):
         X, t, y = xty(td)
         est = cls(learner=shared_regressor(seed), control_name=0)
-        ate, lo, hi = est.estimate_ate(X, t, y, p=_p(config, X, t, seed))
+        ate, lo, hi = est.estimate_ate(X, t, y, p=_p(config, X, t, seed), **_seed(cls, seed))
         return ate_record(ate, lo, hi)
 
     return run
@@ -50,7 +55,7 @@ def _cate(cls, config):
         X, t, y = xty(td, td.train)
         Xt, _, _ = xty(td, td.test)
         est = cls(learner=shared_regressor(seed), control_name=0)
-        est.fit(X, t, y, p=_p(config, X, t, seed))
+        est.fit(X, t, y, p=_p(config, X, t, seed), **_seed(cls, seed))
         kw = {}
         if config == "shared" and cls is BaseXRegressor:  # the X-learner weights by the propensity at prediction
             prob = np.clip(shared_classifier(seed).fit(X, t).predict_proba(Xt), 0.01, 0.99)
