@@ -406,6 +406,93 @@ res = est.fit(data, graph=G).estimate(cf.ATE("offer", "churned", contrast=("fee_
 res.estimate, res.uncertainty.ci(), res.diagnostics["overlap"]
 ```
 
+### 4.2.1 Limited overlap: the overlap-weighted effect (proposed)
+
+*Status: proposed 2026-12-21, for review before any code.*
+
+**Why.** The benchmark suite's `ate-weak-overlap` task showed AIPW with a
+larger error than several other methods. On 60 fresh seeds (not the
+benchmark's), AIPW's RMSE is 0.095. AIPW with the true outcome and
+propensity models gets 0.092 unclipped, or 0.067 with the default 1%
+clipping. The estimated propensities cost nothing, and a better outcome
+model only reaches 0.090. Most of the error is the `1/propensity` noise that
+any estimator of the ATE pays when about 11% of customers have a propensity
+below 1% or above 99%, unless it extrapolates an outcome model into regions
+with no data. Harder clipping (5%) lowers the error but drops coverage to
+87%. When overlap is this thin, the ATE is poorly supported by the data, and
+the honest options are to say so (the `overlap` check already warns) or to
+answer a question the data can support.
+
+**Proposal.** A new population for `ATE`: `population="overlap"`, the
+overlap-weighted average treatment effect (ATO; Li, Morgan and Zaslavsky,
+2018):
+
+`ATO = E[h(X) (Y(a) - Y(b))] / E[h(X)]`, with `h = e_a e_b / (e_a + e_b)`,
+which for two arms is `e (1 - e)`.
+
+It weights each customer by how comparable the two arms are around them:
+customers who could have gone either way count most, and those almost sure
+to get one arm count almost nothing. The weights are bounded, so no clipping
+is needed.
+
+- **Estimators.** `AIPW` gets the doubly robust form, with a score made
+  orthogonal to the propensity as well as the outcome model:
+  `psi = [h (mu_a - mu_b - theta) + 1{T=a} h/e_a (Y - mu_a) - 1{T=b} h/e_b (Y - mu_b)
+  + dh/de (mu_a - mu_b - theta)(1{T=a} - e_a)] / E[h]`. The last term corrects
+  for estimating `h` from the propensity, which plain overlap weighting
+  ignores. `IPW(normalize=True)` gets the weighting-only form.
+- **Multi-arm treatments.** A contrast uses the two arms' propensities,
+  `h = e_a e_b / (e_a + e_b)`, the pairwise version of the generalised
+  overlap weights (Li and Li, 2019).
+- **What the result says.** The estimand label is "overlap-weighted effect
+  (ATO)". A check reports the weighted population: covariate means under the
+  overlap weights against the full sample, so the reader can see who the
+  number is about. `ATE` keeps `population="all"` as the default; nothing
+  changes for existing code.
+- **Simulator truth.** `Truth.ate(ATE(..., population="overlap"))` uses the
+  true propensity given the covariates. It is exact when the covariates
+  include every parent of the treatment and no descendant (then `e(X)` is the
+  treatment mechanism's own probability, computed analytically for logistic
+  and Bernoulli mechanisms and by Monte Carlo over the treatment's noise
+  otherwise). For any other covariate set it raises, because `e(X)` would
+  need the joint distribution.
+- **First evidence (prototype, 100 fresh seeds of the weak-overlap world).**
+  The doubly robust ATO has RMSE 0.052 against the true sample ATO (AIPW on
+  the ATE: 0.095), with 97% interval coverage. The ATO and the ATE differ by
+  0.02 on average in this world.
+
+**Tests.** Known truth: the ATO's estimate and coverage on worlds with weak
+and with good overlap, with and without effect heterogeneity (with a
+constant effect the ATO equals the ATE). Invariants: with a logistic
+propensity model that has an intercept, overlap weights balance every
+covariate's mean exactly (Li et al., 2018), so weighted standardised mean
+differences are zero to rounding; the weights stay in `[0, 1/4]`. Reference:
+no maintained Python library computes the ATO, so the weighting-only form is
+compared with a weighted least-squares regression on the treatment with the
+same weights (statsmodels), which gives the same point estimate. The R
+package PSweight is the usual reference but is not run in CI.
+
+**Benchmark.** Suite `v1` is frozen. A task `ato-weak-overlap` (the same
+data, scored against the true ATO) goes into `v2`, with the methods that
+estimate an ATO: causal-finder's AIPW and IPW, and EconML's and CausalML's
+learners averaged with overlap weights.
+
+**Assumes and fails when.**
+- It answers a different question from the ATE. When the decision is about
+  everyone (offer the fee waiver to the whole base), the ATE is the question,
+  and the right response to thin overlap is the `overlap` warning and
+  sensitivity analysis, not a change of estimand.
+- The population it describes depends on the covariates and the propensity
+  model, so it changes when they change. The weighted-population check makes
+  that visible.
+- Unconfoundedness is still needed: overlap weights fix the variance
+  problem, not hidden confounding.
+
+**Not proposed now.** Trimming (Crump et al., 2009) needs a threshold and
+drops customers outright. A trimmed ATE can be added later with the same
+machinery if the overlap-weighted effect proves hard to explain to business
+readers.
+
 ### 4.3 Heterogeneous effects and uplift
 
 ```python
@@ -1635,6 +1722,9 @@ release (0.2.0) is Calvin's to publish.
    listed, discovery included (causal-learn and lingam); CSV.gz snapshots;
    dataset licence CC-BY-4.0 (code stays Apache-2.0); Zenodo first for a
    DOI, Hugging Face as an optional mirror.
+9. **Limited overlap (proposed, Section 4.2.1).** Add the overlap-weighted
+   effect as `ATE(..., population="overlap")` for AIPW and IPW, with
+   simulator truth and a `v2` benchmark task. The ATE stays the default.
 
 ---
 
@@ -1672,6 +1762,7 @@ release (0.2.0) is Calvin's to publish.
 - Chickering, D. M. (2002). Optimal structure identification with greedy search. *JMLR*.
 - Cinelli, C. and Hazlett, C. (2020). Making sense of sensitivity: extending omitted variable bias. *JRSS B*.
 - Colombo, D. and Maathuis, M. (2014). Order-independent constraint-based causal structure learning. *JMLR*.
+- Crump, R., Hotz, V. J., Imbens, G. and Mitnik, O. (2009). Dealing with limited overlap in estimation of average treatment effects. *Biometrika*.
 - Deng, A., Xu, Y., Kohavi, R. and Walker, T. (2013). Improving the sensitivity of online controlled experiments by utilizing pre-experiment data. *WSDM*.
 - Dudík, M., Langford, J. and Li, L. (2011). Doubly robust policy evaluation and learning. *ICML*.
 - Guo, Y., Coey, D., Konutgan, M., Li, W., Schoener, C. and Goldman, M. (2021). Machine learning for variance reduction in online experiments. *NeurIPS*.
@@ -1681,6 +1772,8 @@ release (0.2.0) is Calvin's to publish.
 - Künzel, S. et al. (2019). Metalearners for estimating heterogeneous treatment effects using machine learning. *PNAS*.
 - Lei, L. and Candès, E. (2021). Conformal inference of counterfactuals and individual treatment effects. *JRSS B*.
 - Li, J., Tang, Y. and Bauman, J. (2020). Improving experimental power through control using predictions as covariate (CUPAC). DoorDash Engineering blog.
+- Li, F., Morgan, K. L. and Zaslavsky, A. M. (2018). Balancing covariates via propensity score weighting. *JASA*.
+- Li, F. and Li, F. (2019). Propensity score weighting for causal inference with multiple treatments. *Annals of Applied Statistics*.
 - Lin, W. (2013). Agnostic notes on regression adjustments to experimental data. *Annals of Applied Statistics*.
 - Nie, X. and Wager, S. (2021). Quasi-oracle estimation of heterogeneous treatment effects. *Biometrika*.
 - Pearl, J. (2009). *Causality*, 2nd edition.
