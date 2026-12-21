@@ -13,7 +13,7 @@ sys.path.insert(0, str(SUITE))
 
 from cfbench import SEEDS, SUITE_VERSION  # noqa: E402
 from cfbench.leaderboard import paired, to_markdown, verdict  # noqa: E402
-from cfbench.runner import run, run_unit  # noqa: E402
+from cfbench.runner import run, run_unit, versions  # noqa: E402
 from cfbench.scoring import CAMPAIGN_QUANTITIES, score  # noqa: E402
 from cfbench.snapshot import FINGERPRINT_FORMAT, files, sha256  # noqa: E402
 from cfbench.tasks import TASKS, make  # noqa: E402
@@ -162,6 +162,27 @@ def test_leaderboard_renders_every_task():
     assert "## `uplift-random-campaign`" in md and "## `discovery-linear-nongaussian`" in md
     assert "Paired by seed against **causal-finder DRLearner**" in md
     assert "OMP_NUM_THREADS" in md
+
+
+def test_versions_always_name_causal_finder():
+    # causal-finder makes the data, so a run of reference libraries only still records its version
+    v = versions(["econml"])
+    assert list(v)[:2] == ["causal-finder", "econml"]
+    assert "scikit-learn" in v
+
+
+@pytest.mark.reference
+def test_reference_adapters_give_the_same_numbers_on_a_rerun():
+    # a seeded rerun must reproduce every record (CausalML's DR learner draws its folds at random unless seeded)
+    for module in ("econml", "causalml", "dowhy"):
+        pytest.importorskip(module)
+    libs = ("econml", "causalml", "dowhy")
+
+    def records(task):
+        return [{k: v for k, v in r.items() if k != "runtime"} for r in run_unit(task, 1001, libs)]
+
+    for task in ("ate-churn-confounded", "cate-nbo-multiarm"):
+        assert records(task) == records(task), task
 
 
 @pytest.mark.reference

@@ -33,8 +33,10 @@ SUPPORT = ("numpy", "pandas", "scipy", "scikit-learn")
 
 
 def versions(libraries) -> dict[str, str]:
+    """Versions of the libraries run, of causal-finder (which makes the data, even when none of its methods run)
+    and of the support libraries."""
     out = {}
-    for name in (*libraries, *SUPPORT):
+    for name in dict.fromkeys(("causal-finder", *libraries, *SUPPORT)):
         dist = DISTRIBUTIONS.get(name, name)
         try:
             out[name] = _md.version(dist)
