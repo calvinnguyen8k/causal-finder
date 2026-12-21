@@ -6,6 +6,8 @@ Records by task family:
 
 - ``ate``: ``estimate``, ``ci_low``, ``ci_high`` (and, where offered,
   ``sens_low``, ``sens_high``: sensitivity bounds);
+- ``ato``: as ``ate``, for the overlap-weighted effect (``ci_low`` and
+  ``ci_high`` NaN where a method gives no interval for it);
 - ``cate``: ``cate``, an array of shape (test rows, arms - 1), arms in the
   task's order without the control;
 - ``uplift``: ``uplift``, an array over the test rows;

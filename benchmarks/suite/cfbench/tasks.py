@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 The causal-finder authors
-"""The tasks of suite version 1: data, roles and truth for one seed.
+"""The tasks of the suite: data, roles and truth for one seed.
+
+Version 2 holds every version 1 task unchanged and adds ``ato-weak-overlap``
+(the data of ``ate-weak-overlap``, scored against the overlap-weighted effect).
 
 Every task returns a :class:`TaskData` in one canonical, numeric layout
 (covariates, treatment ``t`` coded 0 for control, outcome ``y``), so that every
@@ -60,7 +63,7 @@ class TaskData:
 @dataclass(frozen=True)
 class Task:
     name: str
-    family: str  # "ate", "cate", "uplift", "campaign", "discovery"
+    family: str  # "ate", "ato", "cate", "uplift", "campaign", "discovery"
     description: str
     primary: str  # the metric the leaderboard ranks on
     lower_is_better: bool
@@ -106,9 +109,11 @@ def ate_hidden_confounder(seed: int) -> TaskData:
     return td
 
 
-def ate_weak_overlap(seed: int) -> TaskData:
-    """Propensities pushed towards 0 and 1 (overlap factor 3), outcome non-linear in the covariates."""
-    k = 3.0
+WEAK_OVERLAP_K = 3.0
+
+
+def _weak_overlap_world(seed: int):
+    k = WEAK_OVERLAP_K
     mechs = {
         "x1": Linear({}, noise=Gaussian(1.0)),
         "x2": Linear({}, noise=Gaussian(1.0)),
@@ -131,11 +136,36 @@ def ate_weak_overlap(seed: int) -> TaskData:
     f = ds.data.frame
     covs = ["x1", "x2", "x3", "x4"]
     frame = f[covs].astype(float).assign(t=f["t"].astype(int), y=f["y"].astype(float))
+    propensity = special.expit(k * (0.8 * f["x1"] - 0.5 * f["x2"]) + 0.5 * f["x3"] - 0.3).to_numpy()
+    return ds, frame, covs, propensity
+
+
+def ate_weak_overlap(seed: int) -> TaskData:
+    """Propensities pushed towards 0 and 1 (overlap factor 3), outcome non-linear in the covariates."""
+    ds, frame, covs, propensity = _weak_overlap_world(seed)
     truth = {
         "ate": float(ds.truth.ate(cf.ATE("t", "y"))),
-        "propensity_min": float(special.expit(k * (0.8 * f["x1"] - 0.5 * f["x2"]) + 0.5 * f["x3"] - 0.3).min()),
+        "propensity_min": float(propensity.min()),
     }
     return TaskData("ate-weak-overlap", seed, "ate", frame.reset_index(drop=True), covs, ["control", "treated"], truth)
+
+
+def ato_weak_overlap(seed: int) -> TaskData:
+    """The data of ``ate-weak-overlap``; truth: the sample overlap-weighted effect (ATO, suite v2).
+
+    ``ATO = sum h (Y(1) - Y(0)) / sum h`` with ``h = e (1 - e)`` and ``e`` the true propensity, in closed
+    form (the treatment mechanism is logistic); it equals ``Truth.ate(ATE(population="overlap"))`` up to
+    that method's Monte Carlo error.
+    """
+    ds, frame, covs, e = _weak_overlap_world(seed)
+    po = ds.truth.potential_outcomes("t", "y", (1, 0))
+    h = e * (1 - e)
+    truth = {
+        "ato": float(np.sum(h * (po[1] - po[0]).to_numpy()) / np.sum(h)),
+        "ate": float(ds.truth.ate(cf.ATE("t", "y"))),
+        "propensity_min": float(e.min()),
+    }
+    return TaskData("ato-weak-overlap", seed, "ato", frame.reset_index(drop=True), covs, ["control", "treated"], truth)
 
 
 # ---------------------------------------------------------------------- CATE and uplift
@@ -269,6 +299,14 @@ TASKS: dict[str, Task] = {
             "abs_error",
             True,
             ate_weak_overlap,
+        ),
+        Task(
+            "ato-weak-overlap",
+            "ato",
+            "the data of ate-weak-overlap; overlap-weighted effect (ATO), weights e (1 - e) (suite v2)",
+            "abs_error",
+            True,
+            ato_weak_overlap,
         ),
         Task(
             "ate-hidden-confounder",

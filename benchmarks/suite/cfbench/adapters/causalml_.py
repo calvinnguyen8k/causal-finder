@@ -11,10 +11,12 @@ from causalml.inference.tree import UpliftRandomForestClassifier
 from . import Method
 from .common import (
     ATE_TASKS,
+    ATO_TASKS,
     CATE_TASKS,
     UPLIFT_TASKS,
     ate_record,
     oof_propensity,
+    overlap_average,
     shared_classifier,
     shared_regressor,
     xty,
@@ -48,6 +50,23 @@ def _ate(cls, config):
         return ate_record(ate, lo, hi)
 
     return run
+
+
+def _ato(cls):
+    """CATE on every row (in-sample, as CausalML's own estimate_ate), averaged with overlap weights from
+    the shared cross-fitted propensity, which is also the propensity the learner uses."""
+
+    def run(td, seed):
+        X, t, y = xty(td)
+        e = oof_propensity(X, t, seed)[:, 1]
+        est = cls(learner=shared_regressor(seed), control_name=0)
+        cate = est.fit_predict(X, t, y, p=e, **_seed(cls, seed))
+        return ate_record(overlap_average(np.asarray(cate).ravel(), e))
+
+    return run
+
+
+ATO_NOTE = "CATE averaged with overlap weights from the shared cross-fitted propensity; no interval"
 
 
 def _cate(cls, config):
@@ -92,6 +111,7 @@ def _uplift_forest(td, seed):
 _NOTES = {"default": NOTE_DEFAULT, "shared": ""}
 METHODS = [
     *[Method(LIB, n, c, ATE_TASKS, _ate(k, c), note=_NOTES[c]) for n, k in CLASSES.items() for c in _NOTES],
+    *[Method(LIB, n, "shared", ATO_TASKS, _ato(k), note=ATO_NOTE) for n, k in CLASSES.items()],
     *[Method(LIB, n, c, CATE_TASKS, _cate(k, c), note=_NOTES[c]) for n, k in CLASSES.items() for c in _NOTES],
     *[Method(LIB, n, c, UPLIFT_TASKS, _uplift_meta(k, c), note=_NOTES[c]) for n, k in CLASSES.items() for c in _NOTES],
     Method(LIB, "UpliftRandomForestClassifier", "default", UPLIFT_TASKS, _uplift_forest),

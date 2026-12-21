@@ -8,5 +8,7 @@ known truth (``scoring``), and dataset snapshots (``snapshot``). Not part of
 the installed package: library code never imports it.
 """
 
-SUITE_VERSION = "v1"
+# v2 (2026-12-21) = every v1 task, unchanged, plus ato-weak-overlap. v1 stays reproducible from
+# causal-finder 0.2.0 (manifest-v1.json; Zenodo 10.5281/zenodo.25471833).
+SUITE_VERSION = "v2"
 SEEDS = tuple(range(1000, 1050))

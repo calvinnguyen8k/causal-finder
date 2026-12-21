@@ -8,12 +8,13 @@ import numpy as np
 
 import causal_finder as cf
 from causal_finder.discovery import GES, NOTEARS, PC, DirectLiNGAM
-from causal_finder.estimation import AIPW, DML, DRLearner, TLearner, XLearner
+from causal_finder.estimation import AIPW, DML, IPW, DRLearner, TLearner, XLearner
 from causal_finder.experiments import CampaignEstimator, FactorialCampaign
 
 from . import Method
 from .common import (
     ATE_TASKS,
+    ATO_TASKS,
     CAMPAIGN_TASKS,
     CATE_TASKS,
     DISCOVERY_GAUSSIAN,
@@ -26,6 +27,8 @@ from .common import (
 
 LIB = "causal-finder"
 PLR_NOTE = "partially linear model: a variance-weighted average effect, the ATE only if the effect is constant"
+# For a binary treatment Var(T | X) = e (1 - e), so the partially linear model's estimand is the ATO.
+PLR_ATO_NOTE = "partially linear model: for a binary treatment its estimand E[e(1-e) tau] / E[e(1-e)] is the ATO"
 
 
 def _data(td, rows=None):
@@ -42,14 +45,16 @@ def _models(config, seed):
     return {}
 
 
-def _ate(cls, config, sensitivity=False, **fixed):
+def _ate(cls, config, sensitivity=False, population="all", **fixed):
     def run(td, seed):
         kw = _models(config, seed)
         if cls is DML and "propensity_model" in kw:
             kw["treatment_model"] = kw.pop("propensity_model")
+        if cls is IPW:
+            kw.pop("outcome_model", None)
         data = _data(td)
         est = cls(random_state=seed, **fixed, **kw).fit(data)
-        q = cf.ATE("t", "y")
+        q = cf.ATE("t", "y", population=population)
         res = est.estimate(q)
         lo, hi = res.ci()
         rec = ate_record(res.estimate, lo, hi)
@@ -130,6 +135,13 @@ METHODS = [
     *[Method(LIB, "AIPW", c, ATE_TASKS, _ate(AIPW, c, sensitivity=True)) for c in ("default", "shared")],
     # DML's default (the interactive model) is AIPW; the partially linear model is the distinct one
     *[Method(LIB, "DML-PLR", c, ATE_TASKS, _ate(DML, c, model="plr"), note=PLR_NOTE) for c in ("default", "shared")],
+    # the overlap-weighted effect (suite v2)
+    *[Method(LIB, "AIPW", c, ATO_TASKS, _ate(AIPW, c, population="overlap")) for c in ("default", "shared")],
+    Method(LIB, "IPW", "default", ATO_TASKS, _ate(IPW, "default", population="overlap")),
+    *[
+        Method(LIB, "DML-PLR", c, ATO_TASKS, _ate(DML, c, model="plr"), note=PLR_ATO_NOTE)
+        for c in ("default", "shared")
+    ],
     *[Method(LIB, "DRLearner", c, CATE_TASKS, _cate(DRLearner, c)) for c in ("default", "shared")],
     *[Method(LIB, "XLearner", c, CATE_TASKS, _cate(XLearner, c)) for c in ("default", "shared")],
     *[

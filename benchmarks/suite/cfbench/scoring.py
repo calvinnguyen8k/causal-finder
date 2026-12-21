@@ -36,8 +36,8 @@ def _interval_scores(est, lo, hi, truth, prefix=""):
     return out
 
 
-def score_ate(rec: dict, td: TaskData) -> dict:
-    truth = td.truth["ate"]
+def score_ate(rec: dict, td: TaskData, target: str = "ate") -> dict:
+    truth = td.truth[target]
     est = float(rec["estimate"])
     if not _finite(est):
         raise ValueError("the estimate is not a finite number")
@@ -45,6 +45,11 @@ def score_ate(rec: dict, td: TaskData) -> dict:
     if "sens_low" in rec:
         out["sens_covers_truth"] = float(rec["sens_low"] <= truth <= rec["sens_high"])
     return out
+
+
+def score_ato(rec: dict, td: TaskData) -> dict:
+    """As :func:`score_ate`, against the overlap-weighted effect."""
+    return score_ate(rec, td, "ato")
 
 
 def score_cate(rec: dict, td: TaskData) -> dict:
@@ -131,6 +136,7 @@ def score_discovery(rec: dict, td: TaskData) -> dict:
 
 SCORERS = {
     "ate": score_ate,
+    "ato": score_ato,
     "cate": score_cate,
     "uplift": score_uplift,
     "campaign": score_campaign,

@@ -7,21 +7,33 @@ it. The design is in [docs/design.md, Section 9.1](../../docs/design.md). The
 suite is not part of the installed package, and library code never imports it.
 
 The latest results are in
-[`benchmarks/results/suite/v1/LEADERBOARD.md`](../results/suite/v1/LEADERBOARD.md).
+[`benchmarks/results/suite/v2/LEADERBOARD.md`](../results/suite/v2/LEADERBOARD.md). The v1
+results stay in [`benchmarks/results/suite/v1/`](../results/suite/v1/LEADERBOARD.md).
 
-## Results (v1, 50 seeds, causal-finder 0.2.0, commit f9aad8f)
+## Results (v2, 50 seeds, causal-finder 0.2.0 plus unreleased changes, commit 702bb7e)
 
-All 3,600 runs finished without a failure. Every number matches the first
-run (causal-finder 0.1.1, commit 93d2968) except CausalML's DR learner, which
-that run left unseeded (see the changelog). Paired differences with 95%
-intervals are in the leaderboard; the main points:
+All 4,150 runs finished without a failure. On the eight v1 tasks every
+number is identical to the v1 run (causal-finder 0.2.0, commit f9aad8f),
+except causal-finder's PC, whose default collider rule is now `"majority"`.
+Paired differences with 95% intervals are in the leaderboard; the main points:
 
-- **Where causal-finder is behind.** Under weak overlap, its default AIPW has
-  a larger absolute error (0.085) than its own partially linear DML (0.048),
-  CausalML's X-learner (0.046) and EconML's `LinearDML` with the shared
-  learners (0.042); the intervals exclude zero. Its PC orients fewer edges
-  correctly than causal-learn's PC (SHD 3.56 against 2.96, same adjacencies),
-  so the orientation rules are worth revisiting.
+- **Weak overlap: ATE against the overlap-weighted effect.** On the ATE,
+  causal-finder's default AIPW still has a larger absolute error (0.085) than
+  its own partially linear DML (0.048), CausalML's X-learner (0.046) and
+  EconML's `LinearDML` with the shared learners (0.042): with propensities
+  near 0 and 1, the ATE leans on a few heavily weighted units. On the new
+  `ato-weak-overlap` task, the same data scored against the overlap-weighted
+  effect, causal-finder's AIPW has an absolute error of 0.040 (RMSE 0.046)
+  and its 95% intervals cover the truth in every seed. Against it there is
+  no detectable difference from its IPW and DML-PLR, EconML's `LinearDML`
+  (shared learners) and CausalML's X-learner; it is better than EconML's
+  `LinearDRLearner` and CausalML's DR learner averaged with overlap weights.
+  The intervals are conservative here (100% coverage) because the truth is
+  the sample's ATO, while the intervals target the population's.
+- **PC.** With the majority collider rule causal-finder's PC has SHD 2.62
+  against causal-learn's 2.96 (same adjacencies). The difference is not
+  detectable over these 50 seeds; the larger discovery grid is in
+  `benchmarks/results/pc_collider_rules.md`.
 - **No detectable difference** on the confounded churn ATE among
   causal-finder, EconML, DoWhy and CausalML's DR learner with a cross-fitted
   propensity; on the campaign task (causal-finder and DoWhy agree exactly
@@ -39,7 +51,10 @@ intervals are in the leaderboard; the main points:
   for CausalML's DR learner with its own propensity);
   causal-finder's sensitivity bounds contain the truth in 96% of seeds.
 
-## Tasks, version 1
+## Tasks, version 2
+
+Version 2 keeps every version 1 task unchanged (all 1,000 v1 files are
+byte-for-byte the same) and adds `ato-weak-overlap`.
 
 Five tasks use causal-finder's synthetic banking worlds (invented, with no
 real customer data):
@@ -63,6 +78,7 @@ under each treatment. More in the
 |---|---|---|---|
 | `ate-churn-confounded` | `churn` world, fee waiver versus nothing, observational (offers targeted on engagement and balance), 4,000 rows; `t` = 1 if offered a fee waiver, `y` = 1 if churned within 6 months | ATE on the 6-month churn rate: how it would change if everyone got the fee waiver instead of nothing (about -0.04) | absolute error |
 | `ate-weak-overlap` | four covariates, propensities near 0 and 1, outcome non-linear in the covariates, 4,000 rows | ATE (about 2) | absolute error |
+| `ato-weak-overlap` (v2) | the data of `ate-weak-overlap` | overlap-weighted effect (ATO): the effect averaged with weights `e (1 - e)` | absolute error |
 | `ate-hidden-confounder` | `churn(hidden_confounding=0.5)`: an unobserved financial stress drives both the offer and churn | ATE; every backdoor method is biased | absolute error; also whether causal-finder's sensitivity bounds contain the truth |
 | `cate-nbo-multiarm` | `nba_nbo` world, four arms (none, credit card, personal loan, savings plus) assigned by a targeting rule, 8,000 rows; `y` = 1 if the customer took up a product | CATE of each offer versus none (each customer's change in conversion), on 30% held-out rows | PEHE (averaged over offers); policy regret |
 | `uplift-random-campaign` | `nba_nbo(randomized=True)`, credit card offer versus nothing, assigned at random, about 8,000 rows | uplift ranking on 30% held-out rows: are the customers whom the offer helps most ranked first? | Qini of the true uplift (1 = perfect ranking, 0 = random) |
@@ -108,7 +124,7 @@ pip install --no-deps lingam==1.13.0 causalml==0.18.0 forestci==0.9
 
 python benchmarks/suite/run.py --jobs 4                     # everything installed, all 50 seeds
 python benchmarks/suite/run.py --tasks ate-weak-overlap --seeds 5 --libraries cf,econml
-python benchmarks/suite/run.py --leaderboard-only benchmarks/results/suite/v1/0.2.0+f9aad8f.json
+python benchmarks/suite/run.py --leaderboard-only benchmarks/results/suite/v2/<results>.json
 ```
 
 Results go to `benchmarks/results/suite/<suite version>/<causal-finder version>+<commit>.json`,
@@ -124,9 +140,9 @@ results are committed.
 ## Dataset snapshots
 
 ```bash
-python benchmarks/suite/build.py --version v1              # writes benchmarks/suite/data/v1/ (about 50 MB)
-python benchmarks/suite/build.py --version v1 --archive    # also cfbench-v1.zip, for Zenodo
-python benchmarks/suite/build.py --version v1 --check      # regenerate, compare with manifest-v1.json
+python benchmarks/suite/build.py --version v2              # writes benchmarks/suite/data/v2/ (about 55 MB)
+python benchmarks/suite/build.py --version v2 --archive    # also cfbench-v2.zip, for Zenodo
+python benchmarks/suite/build.py --version v2 --check      # regenerate, compare with manifest-v2.json
 ```
 
 Each task and seed becomes `data.csv.gz`, `truth.json`, and, depending on the
@@ -135,18 +151,20 @@ folder also gets a `manifest.json` and a dataset card (`README.md`). The data
 licence is CC-BY-4.0. The code is Apache-2.0.
 
 The data are not committed (too large for git), but their checksums are, in
-[`manifest-v1.json`](manifest-v1.json). It holds the SHA-256 of each file and a
+[`manifest-v2.json`](manifest-v2.json) (and, for v1,
+[`manifest-v1.json`](manifest-v1.json)). It holds the SHA-256 of each file and a
 fingerprint (the same content with 6 significant digits). A fast test
 regenerates two seeds per task and compares fingerprints, so a change to a
-simulator that alters a task fails CI. Such a change has to become suite `v2`,
-and `v1` stays reproducible from its release. Files are byte-for-byte
+simulator that alters a task fails CI. Such a change has to become a new suite
+version, and the old one stays reproducible from its release. Files are byte-for-byte
 reproducible on one machine. Between CPUs, numpy's vectorised `exp` and `sin`
 can differ in the last bit, which is why the check uses fingerprints.
 
 The v1 archive (`cfbench-v1.zip`, built with causal-finder 0.2.0) is on
 Zenodo: [10.5281/zenodo.25471833](https://doi.org/10.5281/zenodo.25471833).
 Its files match `manifest-v1.json`. A new suite version gets a new Zenodo
-version, published by the maintainer from their own account.
+version, published by the maintainer from their own account; v2's is not
+published yet.
 
 ## Citing
 

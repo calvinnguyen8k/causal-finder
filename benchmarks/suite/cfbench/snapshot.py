@@ -152,7 +152,9 @@ makes and scores them is Apache-2.0: https://github.com/calvinnguyen8k/causal-fi
 Use `benchmarks/suite/cfbench/scoring.py`, or see `benchmarks/suite/README.md`: ATE tasks by error and
 95% interval coverage; CATE by PEHE and policy regret on the test rows; uplift by the Qini of the true
 uplift on the test rows (1 = perfect ranking, 0 = random); campaign by the model-effect error and
-coverage; discovery by structural Hamming distance.
+coverage; discovery by structural Hamming distance. The ATO task (`ato-weak-overlap`, from v2) is scored
+like an ATE task against `truth.json`'s `ato`: the effect averaged with weights e (1 - e), e the true
+propensity.
 
 ## Caveats
 

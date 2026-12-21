@@ -74,6 +74,11 @@ def test_scores_of_the_truth_are_perfect():
     s = score({"estimate": a + 0.1, "ci_low": a + 0.05, "ci_high": a + 0.15}, td)
     assert s["error"] == pytest.approx(0.1) and s["covered"] == 0
 
+    td = make("ato-weak-overlap", 1000)
+    s = score({"estimate": td.truth["ato"], "ci_low": td.truth["ato"] - 0.01, "ci_high": td.truth["ato"] + 0.01}, td)
+    assert s["abs_error"] == 0 and s["covered"] == 1
+    assert score({"estimate": td.truth["ate"]}, td)["abs_error"] > 0  # scored against the ATO, not the ATE
+
     td = make("cate-nbo-multiarm", 1000)
     rows = td.truth["rows"].iloc[td.test]
     true = rows[[f"cate_{a}" for a in td.arms[1:]]].to_numpy()
@@ -100,6 +105,29 @@ def test_scores_of_the_truth_are_perfect():
     td = make("discovery-linear-gaussian", 1000)
     s = score({"graph": td.graph}, td)
     assert s["shd"] == 0 and s["adjacency_f1"] == 1
+
+
+def test_v2_keeps_every_v1_task_unchanged():
+    """Suite v2 adds a task; every v1 file is byte-for-byte the same, so v1 results stay comparable."""
+    v1 = json.loads((SUITE / "manifest-v1.json").read_text())
+    v2 = json.loads((SUITE / "manifest-v2.json").read_text())
+    assert v1["sha256"].items() <= v2["sha256"].items()
+    assert set(v2["tasks"]) - set(v1["tasks"]) == {"ato-weak-overlap"}
+
+
+def test_ato_task_truth_matches_the_simulator():
+    """The closed-form truth equals Truth.ate(population="overlap") (Monte Carlo propensity) and shares
+    the data of ate-weak-overlap."""
+    from cfbench.tasks import _weak_overlap_world
+
+    import causal_finder as cf
+
+    td = make("ato-weak-overlap", 1000)
+    assert td.frame.equals(make("ate-weak-overlap", 1000).frame)
+    ds = _weak_overlap_world(1000)[0]
+    mc = ds.truth.ate(cf.ATE("t", "y", population="overlap"))
+    assert abs(mc - td.truth["ato"]) < 2e-3
+    assert abs(td.truth["ato"] - td.truth["ate"]) > 1e-3  # a different estimand
 
 
 def test_scoring_rejects_malformed_records():
