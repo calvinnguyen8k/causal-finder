@@ -11,6 +11,7 @@ from sklearn.model_selection import KFold, cross_val_predict
 from causal_finder.estimation.nuisance import BOOSTING
 
 ATE_TASKS = ("ate-churn-confounded", "ate-weak-overlap", "ate-hidden-confounder")
+ATO_TASKS = ("ato-weak-overlap",)
 CATE_TASKS = ("cate-nbo-multiarm",)
 UPLIFT_TASKS = ("uplift-random-campaign",)
 CAMPAIGN_TASKS = ("campaign-2x2-contaminated",)
@@ -35,6 +36,12 @@ def oof_propensity(X: np.ndarray, t: np.ndarray, seed: int, clip: float = 0.01) 
     folds = KFold(5, shuffle=True, random_state=seed)
     p = cross_val_predict(shared_classifier(seed), X, t, cv=folds, method="predict_proba")
     return np.clip(p, clip, 1 - clip)
+
+
+def overlap_average(effects: np.ndarray, e: np.ndarray) -> float:
+    """``sum h tau / sum h`` with ``h = e (1 - e)``: a CATE model's overlap-weighted effect."""
+    h = e * (1 - e)
+    return float(np.sum(h * np.asarray(effects, float).ravel()) / np.sum(h))
 
 
 def xty(td, rows=None):

@@ -9,7 +9,18 @@ from econml.dml import CausalForestDML, LinearDML
 from econml.dr import LinearDRLearner
 
 from . import Method
-from .common import ATE_TASKS, CATE_TASKS, UPLIFT_TASKS, ate_record, shared_classifier, shared_regressor, xty
+from .common import (
+    ATE_TASKS,
+    ATO_TASKS,
+    CATE_TASKS,
+    UPLIFT_TASKS,
+    ate_record,
+    oof_propensity,
+    overlap_average,
+    shared_classifier,
+    shared_regressor,
+    xty,
+)
 
 LIB = "econml"
 
@@ -67,10 +78,40 @@ def _forest_uplift(config):
     return run
 
 
+def _linear_dml_plr(config):
+    """A constant-effect partially linear model (covariates as controls W): for a binary treatment its
+    estimand is the overlap-weighted effect."""
+
+    def run(td, seed):
+        X, t, y = xty(td)
+        est = LinearDML(discrete_treatment=True, random_state=seed, **_dml_kw(config, seed)).fit(y, t, W=X)
+        lo, hi = est.ate_interval(alpha=0.05)
+        return ate_record(est.ate(), lo, hi)
+
+    return run
+
+
+def _dr_ato(config):
+    """LinearDRLearner's CATE averaged with overlap weights from the shared cross-fitted propensity
+    (no interval: EconML has none for a weighted average with estimated weights)."""
+
+    def run(td, seed):
+        X, t, y = xty(td)
+        est = LinearDRLearner(random_state=seed, **_dr_kw(config, seed)).fit(y, t, X=X)
+        e = oof_propensity(X, t, seed, clip=0.0)[:, 1]
+        return ate_record(overlap_average(est.effect(X, T0=0, T1=1), e))
+
+    return run
+
+
+PLR_ATO_NOTE = "constant-effect partially linear model: for a binary treatment its estimand is the ATO"
+DR_ATO_NOTE = "CATE averaged with overlap weights from the shared cross-fitted propensity; no interval"
 CONFIGS = ("default", "shared")
 METHODS = [
     *[Method(LIB, "LinearDML", c, ATE_TASKS, _linear_dml(c)) for c in CONFIGS],
     *[Method(LIB, "LinearDRLearner", c, ATE_TASKS, _linear_dr_ate(c)) for c in CONFIGS],
+    *[Method(LIB, "LinearDML-PLR", c, ATO_TASKS, _linear_dml_plr(c), note=PLR_ATO_NOTE) for c in CONFIGS],
+    *[Method(LIB, "LinearDRLearner", c, ATO_TASKS, _dr_ato(c), note=DR_ATO_NOTE) for c in CONFIGS],
     *[Method(LIB, "LinearDRLearner", c, CATE_TASKS, _linear_dr_cate(c)) for c in CONFIGS],
     *[Method(LIB, "CausalForestDML", c, UPLIFT_TASKS, _forest_uplift(c)) for c in CONFIGS],
 ]

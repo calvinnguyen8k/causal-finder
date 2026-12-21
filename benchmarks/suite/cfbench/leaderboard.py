@@ -20,6 +20,7 @@ from scipy import stats
 BASELINES = {
     "ate-churn-confounded": "causal-finder/AIPW/default",
     "ate-weak-overlap": "causal-finder/AIPW/default",
+    "ato-weak-overlap": "causal-finder/AIPW/default",
     "ate-hidden-confounder": "causal-finder/AIPW/default",
     "cate-nbo-multiarm": "causal-finder/DRLearner/default",
     "uplift-random-campaign": "causal-finder/DRLearner/default",
@@ -31,6 +32,13 @@ BASELINES = {
 # (column title, score, aggregate) per family; aggregate is "mean", "rmse" (of an error) or "rate"
 COLUMNS = {
     "ate": [
+        ("bias", "error", "mean"),
+        ("RMSE", "error", "rmse"),
+        ("mean abs error", "abs_error", "mean"),
+        ("95% coverage", "covered", "rate"),
+        ("mean width", "width", "mean"),
+    ],
+    "ato": [
         ("bias", "error", "mean"),
         ("RMSE", "error", "rmse"),
         ("mean abs error", "abs_error", "mean"),
