@@ -6,6 +6,14 @@ and how they compare with CausalML and EconML. Average effects are in
 [estimation.md](estimation.md); the design is in [design.md](design.md),
 Sections 4.3, 9 and 11 (Phase 3).
 
+The examples use the synthetic `nba_nbo` world for **next best offer** (NBO,
+the product-offer case of next best action, NBA): choosing, for each
+customer, the offer that raises their chance of taking up a product the
+most, or no offer. The treatment `offer` is `none`, `credit_card`,
+`personal_loan` or `savings_plus`, and `converted` is 1 if the customer took
+up a product. See
+[the banking examples](index.md#the-banking-examples-churn-next-best-offer-campaign-tests).
+
 ```python
 import causal_finder as cf
 from causal_finder.estimation import DRLearner, cate_calibration

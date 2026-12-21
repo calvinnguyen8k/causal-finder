@@ -14,6 +14,14 @@ Each folder has a README with how to use every method in it: a short example
 that runs as written (CI runs them all), the options that matter, what the
 method assumes and when it fails.
 
+The examples use synthetic banking worlds. **Churn** is a customer leaving
+the bank; the `churn` world asks whether a retention offer stops that.
+**Next best action (NBA)** or **next best offer (NBO)** is choosing, for each
+customer, the action or offer (or none) that does the most good compared
+with doing nothing; the `nba_nbo` world has three product offers. What each
+world represents, and what its treatment, outcome and true effect mean, is in
+[simulate/README.md](simulate/README.md#ready-made-worlds).
+
 | Folder | What it does | Main entry points |
 |---|---|---|
 | [`core/`](core/README.md) | data, graphs, identification, queries, results, parallel backends | `cf.CausalData`, `cf.DAG`, `cf.identify`, `cf.ATE`, `cf.parallel_backend` |

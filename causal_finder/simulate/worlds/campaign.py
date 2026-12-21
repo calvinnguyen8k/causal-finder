@@ -2,6 +2,14 @@
 # Copyright 2026 The causal-finder authors
 """A factorial campaign test (selection method x holdout/campaign, with actual contact) with known truth.
 
+A campaign test checks whether a marketing campaign (for example a call or
+message promoting a product) works. Two selection methods each pick
+customers, a business rule (or random selection) and a model; within each, a
+random holdout group is not contacted. The campaign effect is the difference
+in the outcome (``converted`` by default) between campaign and holdout
+within an arm; the model effect is how much more the campaign gains on the
+model's picks than on the rule's.
+
 Invented customers and an invented campaign; no real bank data. See
 docs/design.md, Section 10.7. Every customer has a baseline probability of
 the outcome without contact, an uplift from contact, a compliance type

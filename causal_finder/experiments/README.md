@@ -1,8 +1,11 @@
 # `causal_finder.experiments`: campaign tests with holdouts
 
-For the standard 2 x 2 campaign test, where customers are picked either by a
-rule (or at random) or by a model, and each group is split into a holdout and
-a campaign group:
+A campaign test checks whether a marketing campaign (for example a call or
+message promoting a product) works, by leaving a random holdout group of the
+selected customers uncontacted and comparing outcomes, such as whether the
+customer took up the product. This folder handles the standard 2 x 2
+campaign test, where customers are picked either by a rule (or at random) or
+by a model, and each group is split into a holdout and a campaign group:
 
 |  | Holdout (not contacted) | Campaign (contacted) |
 |---|---|---|

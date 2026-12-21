@@ -2,6 +2,14 @@
 # Copyright 2026 The causal-finder authors
 """A synthetic retail-banking churn world with retention offers.
 
+**Churn** is a customer leaving the bank: closing their accounts or moving
+their money elsewhere. Banks try to keep customers with retention offers.
+This world asks whether an offer (``fee_waiver``: fees waived, or
+``rate_bump``: a better savings rate) reduces churn compared with no offer
+(``none``), and for whom. Offers are targeted on engagement and balance, as
+a bank would target them, so a naive comparison of offered and non-offered
+customers is confounded.
+
 Fully synthetic: the variables, effect sizes and functional forms are
 invented to exercise the methods, not taken from any bank.
 
@@ -172,6 +180,14 @@ def churn(
     engagement (rate ``dropout * exp(-dropout_by * engagement)``), so that
     censoring is independent of churn only given the covariates.
 
+    Each row is a customer: ``tenure`` (time with the bank), ``segment``
+    (``mass``, ``affluent`` or ``sme`` for small businesses),
+    ``log_balance``, ``engagement`` (how actively they use the bank) and the
+    retention ``offer`` they got. ``churned_{horizon}m`` is 1 if they left
+    within ``horizon`` months; ``months_observed`` and ``churned`` record
+    time to churn, censored at the end of follow-up (``horizon`` to
+    ``max_follow_up`` months).
+
     Roles: treatment ``offer``, outcome the yes/no churn column, covariates
     the four pre-treatment variables. The ``churn`` time-to-event variable is
     declared with ``latent_time="churn_time"``, so
@@ -179,6 +195,12 @@ def churn(
 
     The truth of the yes/no view is ``churned_{horizon}m``, defined for every
     customer whether or not it was observed.
+
+    True effects are exact for the customers drawn: the simulator keeps each
+    customer's noise, so it knows their churn under every offer. For example
+    ``truth.answer(cf.ATE("offer", "churned_6m", ("fee_waiver", "none")))``
+    is how the 6-month churn rate would change if every customer got a fee
+    waiver instead of nothing (about 14% to 10% with the defaults).
     """
     if dropout_by and not dropout:
         raise ValueError("dropout_by needs dropout > 0")

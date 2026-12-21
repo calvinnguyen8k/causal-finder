@@ -6,6 +6,11 @@ estimator for a selection-method by holdout test (the B1 to B4 design of
 estimators it relies on when contact did not follow the plan. Backdoor
 estimators are in [estimation.md](estimation.md).
 
+A campaign test checks whether a marketing campaign (for example a call or
+message promoting a product) works: a random holdout group of the selected
+customers is not contacted, and outcomes such as whether the customer took
+up the product are compared with the contacted group.
+
 ## A campaign test with contaminated holdouts
 
 ```python

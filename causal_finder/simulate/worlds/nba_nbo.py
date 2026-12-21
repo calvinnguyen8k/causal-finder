@@ -2,6 +2,14 @@
 # Copyright 2026 The causal-finder authors
 """A synthetic next-best-offer world: several offers, heterogeneous uptake, a legacy targeting rule.
 
+**Next best action (NBA)** or **next best offer (NBO)** means choosing, for
+each customer, the action or product offer that does the most good compared
+with doing nothing, or choosing nothing. NBA is the general term (any
+action); NBO is the case where the actions are product offers, which is what
+this world simulates. Causally it is an uplift question (how much does each
+offer change this customer's chance of buying?) followed by a policy (who
+gets which offer, within a budget).
+
 Fully synthetic: variables, effects and costs are invented to exercise the
 methods, not taken from any bank.
 
@@ -125,6 +133,18 @@ def nba_nbo(
     random_state: RandomState = None,
 ) -> SimulatedDataset:
     """Simulate the next-best-offer world.
+
+    Each row is a customer: ``age``, ``log_income``, ``digital`` (1 if they
+    use digital banking), ``products_held``, the ``offer`` they got,
+    ``converted`` (1 if they took up a new product in the window) and
+    ``margin`` (the product's value if converted, minus the offer's cost, in
+    made-up units; see ``VALUE`` and ``COST``).
+
+    True effects are exact for the customers drawn: each offer's uplift
+    against ``none``, per customer (``cf.ITE``, ``cf.Uplift``) and on average
+    (a credit card offer raises conversion from about 7% to 17%), and the
+    value of any policy. :func:`expected_outcomes` gives each customer's
+    exact expected outcome under every offer, for the true best policy.
 
     Roles: treatment ``offer`` (four arms, ``none`` is control), outcome
     ``converted``, covariates ``age``, ``log_income``, ``digital``,
