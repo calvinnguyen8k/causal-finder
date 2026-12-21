@@ -167,8 +167,11 @@ def test_subsamples_are_stratified_and_seed_0_is_the_full_data(synthetic):
 def test_lalonde_truths(synthetic):
     att = make("lalonde-att-cps", 0).truth
     exp = data.lalonde_experiment()
-    assert att == exp and exp["att_se"] > 0
-    assert make("lalonde-zero-psid", 0).truth == {"att": 0.0, "att_se": 0.0}
+    assert {k: att[k] for k in exp} == exp and exp["att_se"] > 0
+    zero = make("lalonde-zero-psid", 1000).truth
+    assert zero["att"] == 0 and zero["att_se"] == 0
+    rows = zero["source_rows"]  # which rows of which file: what the index snapshot publishes
+    assert set(rows["file"]) == {"nswre74_control.txt", "psid_controls.txt"} and rows["row"].is_unique is False
     zero = make("lalonde-zero-cps", 0)
     assert (zero.frame["t"] == 1).sum() == 260  # the experiment's controls play the treated group
     assert {"u74", "u75"} <= set(zero.covariates) and "y" in zero.frame and "re78" not in zero.frame
@@ -379,3 +382,18 @@ def test_synthetic_hillstrom_matches_the_published_means(synthetic):
     raw = pd.read_csv(io.BytesIO(gzip.decompress(gz)))
     assert len(raw) == 64_000
     data.hillstrom()
+
+
+@real_data
+def test_index_snapshot_matches_the_committed_manifest():
+    """The row indices and benchmark values of two seeds per task, against manifest-r1.json: a change to a
+    task's rows, split or truth fails here and has to become a new track version (r2)."""
+    import json
+
+    from cfbench.real import snapshot as rs
+
+    _clear_caches()
+    want = json.loads((SUITE / "manifest-r1.json").read_text())
+    assert want["track"] == "r1" and set(want["tasks"]) == set(REAL_TASKS)
+    got = rs.build((1000, 1001))
+    assert got and all(want["sha256"][p] == h for p, h in got.items())

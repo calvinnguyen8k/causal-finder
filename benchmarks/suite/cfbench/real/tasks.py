@@ -41,17 +41,18 @@ def _subsample(groups: np.ndarray, seed: int) -> np.ndarray:
 def _lalonde(task: str, treated_group: str, controls: str, seed: int) -> TaskData:
     g = data.lalonde()
     a, b = g[treated_group], g[controls]
-    frame = pd.concat(
-        [a.assign(t=1), b.assign(t=0)],
-        ignore_index=True,
-    ).rename(columns={"re78": "y"})
-    frame = frame[[*data.LALONDE_COVARIATES, "t", "y"]]
-    frame = frame.iloc[_subsample(frame["t"].to_numpy(), seed)].reset_index(drop=True)
+    frame = pd.concat([a.assign(t=1), b.assign(t=0)], ignore_index=True).rename(columns={"re78": "y"})
+    source = pd.DataFrame(
+        {"file": [data.LALONDE_FILES[treated_group]] * len(a) + [data.LALONDE_FILES[controls]] * len(b)}
+    ).assign(row=np.r_[np.arange(len(a)), np.arange(len(b))])
+    keep = _subsample(frame["t"].to_numpy(), seed)
+    frame = frame[[*data.LALONDE_COVARIATES, "t", "y"]].iloc[keep].reset_index(drop=True)
     if treated_group == "treated":
         truth = data.lalonde_experiment()
     else:  # experimental controls against survey controls: no one was trained, the effect is 0
         truth = {"att": 0.0, "att_se": 0.0}
     arms = ["survey control", "NSW treated" if treated_group == "treated" else "NSW control"]
+    truth["source_rows"] = source.iloc[keep].reset_index(drop=True)
     return TaskData(task, seed, "att", frame, list(data.LALONDE_COVARIATES), arms, truth)
 
 
@@ -106,10 +107,17 @@ HILLSTROM_OUTCOME = "visit"
 
 
 def _hillstrom_two_arm() -> pd.DataFrame:
-    """Men's e-mail (t = 1) against no e-mail (t = 0)."""
+    """Men's e-mail (t = 1) against no e-mail (t = 0); ``row`` is the customer's row in the source file."""
     f = data.hillstrom()
-    f = f[f["arm"].isin([0, 1])].reset_index(drop=True)
+    f = f[f["arm"].isin([0, 1])].rename_axis("row").reset_index()
     return f.assign(t=f["arm"], y=f[HILLSTROM_OUTCOME])
+
+
+def _source_rows(rows, split=None) -> pd.DataFrame:
+    out = pd.DataFrame({"row": np.asarray(rows, int)})
+    if split is not None:
+        out["split"] = split
+    return out
 
 
 def hillstrom_experiment() -> dict[str, float]:
@@ -127,7 +135,7 @@ def hillstrom_uplift(seed: int) -> TaskData:
     frame = f[[*data.HILLSTROM_COVARIATES, "t", "y"]].copy()
     frame["split"] = _split(len(frame), seed)
     td = TaskData("hillstrom-uplift", seed, "uplift_obs", frame, list(data.HILLSTROM_COVARIATES), ["none", "mens"])
-    td.truth = {"p_treated": 0.5}
+    td.truth = {"p_treated": 0.5, "source_rows": _source_rows(f["row"], frame["split"].to_numpy())}
     return td
 
 
@@ -136,7 +144,10 @@ def hillstrom_nbo(seed: int) -> TaskData:
     frame = f[data.HILLSTROM_COVARIATES].assign(t=f["arm"], y=f[HILLSTROM_OUTCOME])
     frame["split"] = _split(len(frame), seed)
     td = TaskData("hillstrom-nbo", seed, "nbo", frame, list(data.HILLSTROM_COVARIATES), ["none", "mens", "womens"])
-    td.truth = {"assignment_probability": 1 / 3}
+    td.truth = {
+        "assignment_probability": 1 / 3,
+        "source_rows": _source_rows(np.arange(len(frame)), frame["split"].to_numpy()),
+    }
     return td
 
 
@@ -164,6 +175,7 @@ def _osrct(task: str, seed: int, drop: tuple[str, ...]) -> TaskData:
     frame = f.loc[keep, [*covs, "t", "y"]].reset_index(drop=True)
     truth = hillstrom_experiment()
     truth.update(propensity_min=float(p[keep].min()), propensity_max=float(p[keep].max()))
+    truth["source_rows"] = _source_rows(f.loc[keep, "row"])
     return TaskData(task, seed, "ate", frame, covs, ["none", "mens"], truth)
 
 
@@ -178,10 +190,11 @@ def hillstrom_hidden(seed: int) -> TaskData:
 # ---------------------------------------------------------------------- Sachs
 def sachs_graph(seed: int) -> TaskData:
     f = data.sachs()
-    frame = f.iloc[_subsample(np.zeros(len(f), int), seed)].reset_index(drop=True)
+    keep = _subsample(np.zeros(len(f), int), seed)
+    frame = f.iloc[keep].reset_index(drop=True)
     alt, both = data.sachs_groundtruth()
     td = TaskData("sachs-graph", seed, "discovery", frame, list(frame.columns), arms=[], graph=data.sachs_consensus())
-    td.truth = {"target": "dag", "graph_alt": alt, "two_way_pairs": both}
+    td.truth = {"target": "dag", "graph_alt": alt, "two_way_pairs": both, "source_rows": _source_rows(keep)}
     return td
 
 
