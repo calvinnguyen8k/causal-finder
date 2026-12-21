@@ -126,7 +126,14 @@ median estimate, with the spread over repetitions added to the standard
 error (Chernozhukov et al., 2018).
 
 Propensities are clipped to `[clip, 1 - clip]` (default 0.01) in IPW and
-AIPW, and the share clipped is reported.
+AIPW for the ATE, and the share clipped is reported. For the effect on the
+treated (`population="treated"`) only the comparison arm's propensity is
+clipped, from below: controls are weighted by `e / (1 - e)`, so only a
+treated-like control can get an extreme weight. Raising the small
+propensities as well would give weight to controls unlike any treated unit,
+which biases the estimate when there are many of them (survey controls
+against a small programme, as in LaLonde's data). The effect on the controls
+is the mirror image.
 
 **Speed.** Histogram gradient boosting uses all cores by default. On small
 data, or when several fits run in parallel, that can be many times slower

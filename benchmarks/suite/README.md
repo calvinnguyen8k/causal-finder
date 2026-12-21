@@ -235,8 +235,10 @@ comparisons find no detectable difference. The main points:
   both arms' propensities to [0.01, 0.99], which raised the propensity of the
   roughly 90% of CPS controls whose estimate is below 0.01 and gave weight to
   people unlike any trainee. Clipping only the control arm's propensity fixes
-  it, and that change will follow in its own pull request. We have not checked
-  why DoWhy's weighting fails.
+  it (after this run; see the CHANGELOG): on the full data IPW is then $420
+  below with CPS controls, but $1,150 above with PSID controls, where it had
+  been $164 below because the old clipping happened to offset the poor
+  overlap. We have not checked why DoWhy's weighting fails.
 - **LaLonde with PSID controls (poor overlap): causal-finder's AIPW with its
   default outcome model is off.** It overestimates by $2,124 on the full data
   and by $3,355 on the placebo, while the same AIPW with the shared gradient
