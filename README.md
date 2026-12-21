@@ -89,14 +89,26 @@ import causal_finder as cf
 from causal_finder.discovery import PC, GES, DirectLiNGAM, BootstrapEnsemble
 from causal_finder.simulate import linear_gaussian_scm, random_dag, simulate
 
-ds = simulate(
-    linear_gaussian_scm(random_dag(8, random_state=0), noise="uniform", random_state=0), 5_000, random_state=0
-)
-res = PC(alpha=0.01).fit(ds.data).estimate()  # Markov equivalence class (CPDAG)
-print(cf.evaluate.score(res, ds.truth))  # SHD, adjacency and arrowhead precision/recall
-print(DirectLiNGAM().fit(ds.data).estimate().estimate)  # a full DAG: non-Gaussian noise identifies directions
-print(BootstrapEnsemble(GES(), n_bootstrap=50, random_state=0).fit(ds.data).estimate().edge_confidence)
+# 8 variables, linear effects, uniform (non-Gaussian) noise; the true graph is stored
+scm = linear_gaussian_scm(random_dag(8, random_state=0), noise="uniform", random_state=0)
+ds = simulate(scm, 5_000, random_state=0)
+print(ds.truth.graph)  # the answer: 8 edges, and x4 is unconnected
+
+res = PC(alpha=0.01, collider_rule="majority").fit(ds.data).estimate()
+print(res.estimate)  # the equivalence class: x0 -- x3 and x0 -- x7 can point either way
+print(cf.evaluate.score(res, ds.truth))  # shd 0.0: every edge right, scored against the true class
+
+print(DirectLiNGAM().fit(ds.data).estimate().estimate)  # non-Gaussian noise orients every edge: all 8 right
+
+ens = BootstrapEnsemble(GES(), n_bootstrap=50, random_state=0).fit(ds.data)
+print(ens.estimate().estimate)  # consensus over 50 resamples: the true class again
+print(ens.edge_frequencies_.head(10))  # how often each edge appeared; x4 -> x2 (0.30) is noise
 ```
+
+`collider_rule="majority"` reads each collider from all separating sets.
+With the default `"standard"` rule, one test fooled by a near-cancellation
+(`x2` and `x5` look independent given `x6`) orients `x1 -> x2` backwards
+here, and the score shows `shd 1.0`.
 
 PC, GES, a GES/PC hybrid, DirectLiNGAM, ICA-LiNGAM, NOTEARS, VAR-LiNGAM and
 Granger, with mixed-type tests and scores, background knowledge and bootstrap
