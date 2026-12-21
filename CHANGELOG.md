@@ -2,12 +2,23 @@
 
 ## Unreleased
 
+### Changed
+- `PC`'s default `collider_rule` is now `"majority"` (was `"standard"`). PC
+  results change: on the discovery grid (1,200 data sets,
+  `benchmarks/results/pc_collider_rules.md`) mean SHD to the true CPDAG fell
+  by 0.80 (95% interval 0.63 to 0.97), and PC now beats causal-learn's
+  default PC and matches its maxP rule. Runtime rises about 1.35 times. Pass
+  `collider_rule="standard"` for the old behaviour.
+
+### Added
+- `benchmarks/pc_collider_rules.py`: PC's three collider rules and
+  causal-learn's PC on the discovery grid, paired by data set.
+
 ### Fixed
-- README discovery example: the default PC collider rule oriented one edge
-  backwards on the example's graph (`shd 1.0`), and the output had no true
-  graph to compare with. It now prints the true graph, uses
-  `collider_rule="majority"` (and says why), and shows the bootstrap edge
-  table instead of a 37-entry dict.
+- README discovery example: PC oriented one edge backwards on the example's
+  graph (`shd 1.0`), and the output had no true graph to compare with. It
+  now prints the true graph, explains the collider rule, and shows the
+  bootstrap edge table instead of a 37-entry dict.
 - Benchmark suite: CausalML's DR learner drew its cross-fitting folds without a
   seed, so its numbers changed on every rerun. The adapter now passes the task
   seed. The committed v1 results were rerun with causal-finder 0.2.0

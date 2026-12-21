@@ -62,15 +62,17 @@ print(cf.evaluate.score(res, gauss.truth))  # SHD, adjacency and arrowhead preci
 
 - **Options:** `alpha` (test level), `ci_test` (`"auto"`, `"fisherz"` for
   numeric, `"gsq"` for categorical, `"mixed"` for both; `"auto"` picks by
-  column types), `max_cond_size`, `collider_rule` (`"standard"`,
-  `"conservative"`, `"majority"`), `variables`, and background knowledge
+  column types), `max_cond_size`, `collider_rule` (`"majority"`, the
+  default, `"conservative"` or `"standard"`; see
+  [the benchmark](../../benchmarks/results/pc_collider_rules.md)), `variables`, and background knowledge
   (`tiers`, `required`, `forbidden`, see [below](#background-knowledge)).
 - **Assumes:** no hidden common causes, faithfulness, acyclicity, and a test
   that suits the data (Fisher-z means linear Gaussian relations).
 - **Fails when:** there are hidden confounders, paths nearly cancel, the
   dependence is non-linear (Fisher-z misses `y = x**2`), or samples are small
-  (it then misses edges rather than inventing them). One wrong test can flip a
-  collider; conflicting colliders are left undirected and counted.
+  (it then misses edges rather than inventing them). The default rule reads a
+  collider from every separating set, so one wrong test rarely flips it;
+  conflicting colliders are left undirected and counted.
 
 ## GES
 

@@ -23,10 +23,11 @@
    neighbour sets are frozen for each subset size (Colombo and Maathuis,
    2014), so the skeleton does not depend on the column order.
 2. For each unshielded triple ``x - y - z``, decide whether ``y`` is a
-   collider. ``collider_rule="standard"`` uses the set that separated ``x``
-   and ``z``; ``"conservative"`` (Ramsey, Zhang and Spirtes, 2006) and
-   ``"majority"`` (Colombo and Maathuis, 2014) look at every separating set
-   among the neighbours, and leave ambiguous triples unoriented.
+   collider. ``"majority"`` (Colombo and Maathuis, 2014, the default) and
+   ``"conservative"`` (Ramsey, Zhang and Spirtes, 2006) look at every
+   separating set among the neighbours, and leave ambiguous triples
+   unoriented; ``collider_rule="standard"`` uses the one set that separated
+   ``x`` and ``z``.
 3. Orient what follows (Meek's rules 1 to 4).
 
 Two colliders that disagree about an edge are both dropped: conflicting
@@ -196,7 +197,13 @@ class PC(Discoverer):
         data and the mixed regression test otherwise.
     max_cond_size : int, optional
         Largest conditioning set tried. ``None`` means no limit.
-    collider_rule : {"standard", "conservative", "majority"}
+    collider_rule : {"majority", "conservative", "standard"}
+        How an unshielded triple ``x - y - z`` becomes a collider. The default
+        ``"majority"`` reads it from every separating set of ``x`` and ``z``
+        among their neighbours; ``"standard"`` trusts the one set that removed
+        the edge, so a single misleading test can flip an orientation.
+        ``benchmarks/results/pc_collider_rules.md`` compares them. The default
+        was ``"standard"`` up to 0.2.0.
     variables : list, optional
         Columns to use; default all except ``unit`` and ``time``.
     tiers, required, forbidden : background knowledge, see :class:`Knowledge`.
@@ -215,7 +222,7 @@ class PC(Discoverer):
         alpha: float = 0.05,
         ci_test: str = "auto",
         max_cond_size: int | None = None,
-        collider_rule: Literal["standard", "conservative", "majority"] = "standard",
+        collider_rule: Literal["standard", "conservative", "majority"] = "majority",
         variables: Iterable[Hashable] | None = None,
         tiers: dict | None = None,
         required: Iterable | None = None,

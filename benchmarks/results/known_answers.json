@@ -1,5 +1,5 @@
 {
- "version": "0.0.1.dev0",
+ "version": "0.2.0",
  "python": "3.13.18",
  "discovery": {
   "pc": {
@@ -15,7 +15,7 @@
       "a -- b",
       "b -- c"
      ],
-     "seconds": 0.013
+     "seconds": 0.009
     },
     "fork b<-a->c": {
      "exact": true,
@@ -28,7 +28,7 @@
       "a -- b",
       "a -- c"
      ],
-     "seconds": 0.004
+     "seconds": 0.006
     },
     "collider a->c<-b": {
      "exact": true,
@@ -41,7 +41,7 @@
       "a -> c",
       "b -> c"
      ],
-     "seconds": 0.003
+     "seconds": 0.006
     },
     "diamond": {
      "exact": true,
@@ -56,14 +56,14 @@
       "b -> d",
       "c -> d"
      ],
-     "seconds": 0.005
+     "seconds": 0.007
     }
    },
    "random_5_node": {
     "cases": 12,
     "exact": 10,
-    "wrong_arrows": 3,
-    "unsupported_arrows": 0,
+    "wrong_arrows": 2,
+    "unsupported_arrows": 1,
     "missing_edges": 1,
     "extra_edges": 1
    }
@@ -94,7 +94,7 @@
       "a -- b",
       "a -- c"
      ],
-     "seconds": 0.003
+     "seconds": 0.006
     },
     "collider a->c<-b": {
      "exact": true,
@@ -107,7 +107,7 @@
       "a -> c",
       "b -> c"
      ],
-     "seconds": 0.003
+     "seconds": 0.005
     },
     "diamond": {
      "exact": true,
@@ -122,7 +122,7 @@
       "b -> d",
       "c -> d"
      ],
-     "seconds": 0.004
+     "seconds": 0.006
     }
    },
    "random_5_node": {
@@ -173,7 +173,7 @@
       "a -> c",
       "b -> c"
      ],
-     "seconds": 0.003
+     "seconds": 0.006
     },
     "diamond": {
      "exact": true,
@@ -188,7 +188,7 @@
       "b -> d",
       "c -> d"
      ],
-     "seconds": 0.005
+     "seconds": 0.008
     }
    },
    "random_5_node": {
