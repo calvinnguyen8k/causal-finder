@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 (2026-12-22)
+
+A bug fix for the effect on the treated, and a real-data benchmark track.
+
+**Behaviour change:** `IPW` and `AIPW` give different (corrected) numbers for
+the ATT and the ATC than 0.3.0 when many propensities are below `clip`. The
+ATE and the overlap-weighted effect are unchanged. See *Fixed* below.
 
 ### Added
 - A real-data track for the benchmark suite, `r1` (design: docs/design.md,
