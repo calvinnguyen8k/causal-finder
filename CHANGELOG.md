@@ -40,6 +40,7 @@ ATE and the overlap-weighted effect are unchanged. See *Fixed* below.
   With PSID controls (poor overlap) it moves from $164 below to $1,150
   above: there the old clipping happened to offset the overlap bias. AIPW's
   ATT changes by at most $43 on the four LaLonde tasks.
+  The `propensity_clipping` check now says which arm was clipped.
 
 ## 0.3.0 (2026-12-21)
 

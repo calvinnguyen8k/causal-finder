@@ -152,6 +152,9 @@ def overlap_checks(
     ]
     n = len(e_a)
     clipped_share = n_clipped / max(n, 1)
+    # the ATT and ATC clip one arm only, from below (see _CrossFitted._clipped)
+    one_sided = {"treated": lb, "control": la}.get(population)
+    bounds = f"[{clip}, {1 - clip}]" if one_sided is None else f"at least {clip} (arm {one_sided!r} only)"
     if bounded:
         checks.append(
             Check(
@@ -169,10 +172,10 @@ def overlap_checks(
                 {"clip": clip, "share_clipped": clipped_share},
                 threshold=CLIPPED_SHARE,
                 message=(
-                    f"{clipped_share:.1%} of the propensities were clipped to [{clip}, {1 - clip}]; the estimate then "
+                    f"{clipped_share:.1%} of the propensities were clipped to {bounds}; the estimate then "
                     "targets a slightly different population and its bias grows with the clipped share"
                     if clipped_share > CLIPPED_SHARE
-                    else f"{clipped_share:.2%} of the propensities were clipped to [{clip}, {1 - clip}]"
+                    else f"{clipped_share:.2%} of the propensities were clipped to {bounds}"
                 ),
             )
         )
