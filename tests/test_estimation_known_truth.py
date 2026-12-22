@@ -256,3 +256,14 @@ def test_att_with_a_small_programme_and_a_large_comparison_pool(seed):
     w = ec[t == 0] / (1 - ec[t == 0])
     old = y[t == 1].mean() - np.sum(w * y[t == 0]) / w.sum()
     assert abs(old - truth) > 4 * res.uncertainty.se
+
+
+def test_the_clipping_check_says_which_propensities_were_clipped():
+    ds = _small_programme(5_000, 0)
+    est = IPW(random_state=0).fit(ds.data)
+    att, atc, ate = (
+        est.estimate(q("t", "y")).diagnostics["propensity_clipping"].message for q in (cf.ATT, cf.ATC, cf.ATE)
+    )
+    assert "at least 0.01 (arm '0' only)" in att
+    assert "at least 0.01 (arm '1' only)" in atc
+    assert "[0.01, 0.99]" in ate

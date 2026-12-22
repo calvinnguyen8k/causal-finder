@@ -46,8 +46,8 @@ example `0.1.0rc1`) for another dry run.
    CHANGELOG.md heading from "unreleased" to the date.
 2. Merge that to `main` with CI green.
 3. Create the tag: on GitHub, Releases > Draft a new release, a new tag such
-   as `v0.3.0` on `main`, then Publish release. (Or from a clone:
-   `git tag v0.3.0 && git push origin v0.3.0`.) The workflow refuses a tag
+   as `v0.3.1` on `main`, then Publish release. (Or from a clone:
+   `git tag v0.3.1 && git push origin v0.3.1`.) The workflow refuses a tag
    that does not match `__version__`.
 
 A version published on PyPI cannot be replaced, only yanked; publish a new

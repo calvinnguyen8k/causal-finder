@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 (2026-12-22)
+
+A bug fix for the effect on the treated, and a real-data benchmark track.
+
+**Behaviour change:** `IPW` and `AIPW` give different (corrected) numbers for
+the ATT and the ATC than 0.3.0 when many propensities are below `clip`. The
+ATE and the overlap-weighted effect are unchanged. See *Fixed* below.
 
 ### Added
 - A real-data track for the benchmark suite, `r1` (design: docs/design.md,
@@ -34,6 +40,7 @@
   With PSID controls (poor overlap) it moves from $164 below to $1,150
   above: there the old clipping happened to offset the overlap bias. AIPW's
   ATT changes by at most $43 on the four LaLonde tasks.
+  The `propensity_clipping` check now says which arm was clipped.
 
 ## 0.3.0 (2026-12-21)
 
