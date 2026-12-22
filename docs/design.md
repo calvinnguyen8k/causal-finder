@@ -1345,7 +1345,8 @@ As above, with these details.
   failed) are in `benchmarks/results/suite/r1/` and summarised in
   `benchmarks/suite/README.md`. The run found that causal-finder's IPW and
   AIPW clipped both arms' propensities for the ATT, which biases IPW by
-  about $5,000 on LaLonde with CPS controls; the fix is a separate change.
+  about $5,000 on LaLonde with CPS controls. 0.3.1 fixes it, and the
+  leaderboard has been updated with a rerun on that version.
 - **Not built.** Criteo stays opt-in and is not built yet: it needs
   `huggingface.co`, about 300 MB, and a run of several hours. Tübingen
   waits for a non-linear two-variable method (Open question 10).

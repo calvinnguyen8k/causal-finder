@@ -275,6 +275,15 @@ REAL_INTRO = (
 )
 
 
+def _carried_over_line(carried: dict) -> str:
+    """Says which tasks were not rerun: ``{"results": file, "causal-finder": version, "tasks": [...]}``."""
+    tasks = ", ".join(f"`{t}`" for t in carried["tasks"])
+    return (
+        f"Not rerun: the results of {tasks} are carried over from the run on causal-finder "
+        f"{carried['causal-finder']} (`{carried['results']}`)."
+    )
+
+
 def to_markdown(doc: dict) -> str:
     df = frame(doc)
     v, hw = doc["versions"], doc["hardware"]
@@ -304,6 +313,7 @@ def to_markdown(doc: dict) -> str:
         "Versions: " + ", ".join(f"{k} {val}" for k, val in v.items()) + ".",
         f"Hardware: {hw['cpu']}, {hw['cpus']} CPUs, {hw['os']}, Python {hw['python']}; "
         f"one thread per method (OMP_NUM_THREADS={hw['threads_per_method']}). Run on {doc['created']}.",
+        *([_carried_over_line(doc["carried_over"])] if doc.get("carried_over") else []),
         "",
         'Read the paired comparisons, not the ranks: a verdict other than "no detectable difference" '
         "needs a 95% interval that excludes zero. "
