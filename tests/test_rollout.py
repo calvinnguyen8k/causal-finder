@@ -192,11 +192,11 @@ def test_stated_record_errors_correct_the_contact_rate():
         right = full.row(q)["estimate"]
         assert wrong.row(q)["estimate"] < right
         assert fixed.row(q)["estimate"] == pytest.approx(right, rel=0.02)
-        assert ranged.row(q)["ci_low"] <= wrong.row(q)["ci_low"] and ranged.row(q)["ci_high"] > full.row(q)["ci_high"]
-        assert (
-            fixed.row(f"campaign effect ({arm}), ITT")["estimate"]
-            == full.row(f"campaign effect ({arm}), ITT")["estimate"]
-        )
+        # tolerances: the platforms' numerical libraries differ in the last digit
+        assert ranged.row(q)["ci_low"] <= wrong.row(q)["ci_low"] + 1e-12
+        assert ranged.row(q)["ci_high"] > full.row(q)["ci_high"]
+        itt = f"campaign effect ({arm}), ITT"
+        assert fixed.row(itt)["estimate"] == pytest.approx(full.row(itt)["estimate"], rel=1e-12)
 
 
 def test_unrecorded_holdout_contacts_need_a_stated_rate():
