@@ -268,6 +268,12 @@ Known truth (tests/test_campaign.py, tests/test_iv.py):
 | IV, compliers | `Wald` and `TwoStageLS` recover the compliers' effect, far from the average effect |
 | Anderson-Rubin set | equal, point by point on a grid, to a direct robust test of each value, for strong, weak and absent instruments and for two instruments |
 
+What the shortcuts cost: on 2,000 simulated tests per world, comparing only
+the campaign groups (B4 − B2) hides a model that adds 3.3 points and shows
++7.5 points for one that adds nothing; dropping the contacted holdouts
+overstates the first by 0.8 points
+([campaign_shortcuts.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/campaign_shortcuts.md)).
+
 Power (tests/test_power.py):
 
 | Check | Result |

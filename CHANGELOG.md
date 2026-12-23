@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+- README: *Why causal-finder*, with a rule-versus-model campaign example, a
+  comparison with DoWhy, EconML, CausalML and DoubleML, the evidence for each
+  claim, and when to use something else.
+- `benchmarks/campaign_shortcuts.py`: what common shortcuts for reading a
+  campaign test get wrong, on 4,000 simulated tests with known answers.
+  Results in `benchmarks/results/campaign_shortcuts.md`.
+
 ### Changed
 - The real-data leaderboard (`benchmarks/results/suite/r1/`) uses the
   corrected IPW and AIPW of 0.3.1. LaLonde, IHDP and `hillstrom-uplift` were
