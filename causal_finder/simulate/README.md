@@ -329,7 +329,11 @@ holdout groups.
 - **True effects:** the campaign effect within each arm, as ITT (effect of
   being assigned) and CACE (effect of contact on customers whose contact
   followed their assignment), and the **model effect**: how much more the
-  campaign gains on the model's picks than on the rule's.
+  campaign gains on the model's picks than on the rule's. Also the **rollout
+  effect**: the campaign as delivered against contacting nobody.
+- **Bad records:** `unrecorded=` (contacts to holdouts missing from the data),
+  `moved_holdouts=` (contacted holdouts shown as campaign customers) and
+  `late_contact=` (holdouts contacted part-way through the window).
 
 Returns a `CampaignDataset` with `data`,
 `design` (a `FactorialCampaign`), `full` (latent per-customer quantities) and

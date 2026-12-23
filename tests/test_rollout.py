@@ -139,6 +139,26 @@ def test_world_truth_of_the_rollout_effect():
     assert clean.truth["rule", "rollout"] == pytest.approx(clean.truth["rule", "itt"], rel=1e-12)
 
 
+def test_world_record_errors_moved_holdouts_and_late_contact():
+    ds = world(unrecorded={"model": 0.5}, moved_holdouts={"rule": 1.0})
+    plain = world()
+    f, full = ds.data.frame, ds.full
+    same = [c for c in full.columns if not c.startswith("recorded_")]
+    pd.testing.assert_frame_equal(full[same], plain.full[same])  # the customers and what happened do not change
+    rule, model = full.selection_arm == "rule", full.selection_arm == "model"
+    leaked = (full.group == "holdout") & (full.contacted == 1)
+    assert (f.loc[rule & leaked, "group"] == "campaign").all() and (f.loc[rule & leaked, "contacted"] == 1).all()
+    assert f.loc[model & leaked, "contacted"].mean() == pytest.approx(0.5, abs=0.1)
+    assert (f.loc[~leaked, "group"] == full.loc[~leaked, "group"]).all()
+    # contact at the very end of the window has no effect: the holdouts might as well not have been contacted
+    late = world(late_contact=1.0)
+    for arm in ("rule", "model"):
+        assert late.truth[arm, "itt"] == pytest.approx(late.truth[arm, "rollout"], rel=1e-12)
+        assert late.truth[arm, "rollout"] == pytest.approx(plain.truth[arm, "rollout"], rel=1e-12)
+    with pytest.raises(ValueError, match="late_contact"):
+        world(late_contact=2.0)
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("response", [0.0, 1.0, 2.0])
 def test_rollout_interval_covers_when_the_response_is_in_the_range(response):

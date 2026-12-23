@@ -1,0 +1,397 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The causal-finder authors
+"""Can a campaign test be trusted when some holdouts were contacted? (docs/design.md, Section 10.12)
+
+    python benchmarks/leaky_holdouts/run.py simulation [--jobs 4]
+    python benchmarks/leaky_holdouts/run.py simulation-recheck   # worlds that missed a mark, 40,000 new tests each
+    python benchmarks/leaky_holdouts/run.py simulation --dev   # 200 tests per world on development seeds; prints only
+
+A reported run uses 2,000 tests per world and seeds from 10,000, and writes
+``benchmarks/results/leaky_holdouts/<step>.json`` and ``.md``. The pass marks
+were fixed in Section 10.12.8 before the first reported run; a missed mark
+stays in the results. The recheck only asks whether a miss was chance or a
+fault; it never changes the mark.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from multiprocessing import Pool
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import causal_finder as cf  # noqa: E402
+from leaky_holdouts import simulation  # noqa: E402
+
+OUT = Path(__file__).resolve().parents[1] / "results" / "leaky_holdouts"
+REPS, DEV_REPS = 2_000, 200
+SEED, DEV_SEED = 10_000, 0
+RECHECK_REPS, RECHECK_BATCHES, RECHECK_SEED = 5_000, 8, 20_000
+USELESS = 0.0002  # a true rollout model effect of at most 0.02 points
+LABELS = {
+    "rollout": "rollout effect, response 0 to 2",
+    "rollout_at_1": "rollout effect, response 1 assumed",
+    "itt": "ITT: (B4 − B3) − (B2 − B1)",
+    "cace": "CACE difference",
+    "per_protocol": "drop contacted holdouts",
+    "as_treated": "compare by actual contact",
+    "campaign_groups": "campaign groups only: B4 − B2",
+}
+
+
+def pct(x: float) -> str:
+    return f"{100 * x:.1f}%"
+
+
+def pts(x: float) -> str:
+    return f"{100 * x:+.2f}"
+
+
+def table(head: list[str], rows: list[list]) -> list[str]:
+    return ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)] + [
+        "| " + " | ".join(str(c) for c in r) + " |" for r in rows
+    ]
+
+
+def flat(rows: list[dict]) -> pd.DataFrame:
+    """One row per world and size, with ``<reading>.<score>`` columns."""
+    out = []
+    for r in rows:
+        keep = {k: v for k, v in r.items() if k != "readings"}
+        out.append(keep | {f"{k}.{s}": v for k, d in r["readings"].items() for s, v in d.items()})
+    return pd.DataFrame(out)
+
+
+def comparison(df: pd.DataFrame) -> list[str]:
+    """Every reading over a set of worlds: its worst coverage and how often it names a winner."""
+    rows = []
+    for k, label in LABELS.items():
+        rows.append(
+            [
+                label,
+                pct(df[f"{k}.covers"].min()),
+                pct(df[f"{k}.covers"].median()),
+                pct(df[f"{k}.adds"].max()),
+                pct(df[f"{k}.adds"].median()),
+            ]
+        )
+    return table(
+        ["reading", "coverage, worst world", "coverage, median", 'says "adds", most', 'says "adds", median'], rows
+    )
+
+
+def mark(number: int, question: str, value: str, passed: bool, detail: str) -> dict:
+    return {"mark": number, "question": question, "result": value, "passed": bool(passed), "detail": detail}
+
+
+def describe(r: pd.Series) -> str:
+    return (
+        f"{r['model']}, leak {r['leak']} by {r['who']}, response {r['response']:g}, "
+        f"undelivered {r['undelivered']}, {r['n']:,} per arm"
+    )
+
+
+# ---------------------------------------------------------------------- simulation
+def run_simulation(jobs: int, reps: int, seed: int) -> dict:
+    worlds = simulation.worlds()
+    done = []
+    with Pool(jobs) as pool:
+        tasks = [(i, w, reps, seed) for i, w in enumerate(worlds)]
+        for k, rows in enumerate(pool.imap(simulation.run_world, tasks), 1):
+            done += rows
+            if k % 50 == 0:
+                print(f"{k} of {len(worlds)} worlds", file=sys.stderr, flush=True)
+        tasks = [(name, seed + s) for name in simulation.CAMPAIGNS for s in range(reps)]
+        campaigns = pool.map(simulation.run_campaign, tasks, chunksize=10)
+    return {"worlds": done, "campaigns": campaigns}
+
+
+def report_simulation(raw: dict, reps: int) -> tuple[str, dict]:
+    df = flat(raw["worlds"])
+    whole = pd.DataFrame(raw["campaigns"])
+    refused = whole["verdict"].eq("do not use").groupby(whole["campaign"], sort=False).mean()
+    adds = whole["verdict"].eq("adds").groupby(whole["campaign"], sort=False).mean()
+    holds = df[df["assumptions_hold"]]
+    useless = holds[holds["truth"] <= USELESS]
+    worst, winner = (
+        holds.loc[holds["rollout.covers"].idxmin()],
+        useless.loc[useless["rollout.adds"].idxmax()],
+    )
+    good = "good model, 5% / 15% leak, 20,000 per arm"
+    moved, clean = "5% of holdouts moved, 100,000 per arm", [c for c in simulation.CAMPAIGNS if c.startswith("clean")]
+    marks = [
+        mark(
+            1,
+            "Is the interval right?",
+            f"covers in {pct(worst['rollout.covers'])} or more of tests, over {len(holds)} worlds and sizes "
+            "(mark: at least 93.5%)",
+            worst["rollout.covers"] >= 0.935,
+            f"lowest: {describe(worst)}",
+        ),
+        mark(
+            2,
+            "Is a useless model declared a winner?",
+            f"in at most {pct(winner['rollout.adds'])} of tests, over {len(useless)} worlds and sizes "
+            "(mark: at most 3.5%)",
+            winner["rollout.adds"] <= 0.035,
+            f"highest: {describe(winner)}",
+        ),
+        mark(
+            3,
+            "Does it still find a good model?",
+            f"in {pct(adds[good])} of tests (mark: at least 80%)",
+            adds[good] >= 0.8,
+            f"whole campaigns: {good}",
+        ),
+        mark(
+            5,
+            "Is bad data refused?",
+            f"in {pct(refused[moved])} of tests with 5% of holdouts moved and 100,000 per arm (mark: at least 95%); "
+            f"in {pct(refused[clean].max())} of clean tests (mark: at most 1%)",
+            refused[moved] >= 0.95 and refused[clean].max() <= 0.01,
+            f"with 20,000 per arm it is refused in {pct(refused['5% of holdouts moved, 20,000 per arm'])}",
+        ),
+    ]
+    lines = [
+        "# Campaign tests with contacted holdouts: simulation",
+        "",
+        f"causal-finder {cf.__version__}, {reps:,} tests per world and size, 20% holdouts, yes/no outcome. Produced by "
+        "`python benchmarks/leaky_holdouts/run.py simulation`. Design and pass marks: docs/design.md, Section 10.12, "
+        "fixed before this run.",
+        "",
+        "The truth is the **rollout model effect**: how much more the campaign adds on the model's picks than on the "
+        "rule's, against contacting nobody. All worlds are causal-finder's own simulations.",
+        "",
+        "## Pass marks",
+        "",
+        *table(
+            ["#", "question", "result", "", "where"],
+            [
+                [m["mark"], m["question"], m["result"], "pass" if m["passed"] else "**miss**", m["detail"]]
+                for m in marks
+            ],
+        ),
+        "",
+        "Marks 4, 6 and 7 are checked elsewhere (planner, `tests/test_reference_iv.py`, Criteo).",
+        "",
+        "## Useless models",
+        "",
+        f"Worlds where the assumptions hold and the model's true advantage is at most 0.02 points ({len(useless)} "
+        'worlds and sizes). A 95% interval should say "adds" in at most 2.5% of tests.',
+        "",
+        *comparison(useless),
+        "",
+        "## All worlds whose assumptions hold",
+        "",
+        f"{len(holds)} worlds and sizes, any model.",
+        "",
+        *comparison(holds),
+        "",
+        "## By leak, 100,000 customers per arm",
+        "",
+        "Median over worlds whose assumptions hold; widths in points. A wider rollout interval is the price of a leak.",
+        "",
+    ]
+    big = holds[(holds["n"] == max(simulation.SIZES)) & (holds["part"] == "main")]
+    rows = []
+    for (model, leak), g in big.groupby(["model", "leak"], sort=False):
+        rows.append(
+            [
+                model,
+                leak,
+                pts(g["truth"].median()),
+                pct(g["itt.covers"].median()),
+                pct(g["rollout.covers"].median()),
+                pct(g["itt.adds"].median()),
+                pct(g["rollout.adds"].median()),
+                f"{100 * g['itt.width'].median():.1f}",
+                f"{100 * g['rollout.width'].median():.1f}",
+            ]
+        )
+    lines += table(
+        [
+            "model",
+            "leak (rule / model)",
+            "truth, points",
+            "ITT covers",
+            "rollout covers",
+            'ITT "adds"',
+            'rollout "adds"',
+            "ITT width",
+            "rollout width",
+        ],
+        rows,
+    )
+    outside = df[(df["part"] == "main") & ~df["assumptions_hold"]]
+    lines += [
+        "",
+        "## Contacted holdouts responded outside the stated range",
+        "",
+        f"{len(outside)} worlds and sizes, most with a true response of 3 against the stated 0 to 2. No pass mark.",
+        "",
+        *comparison(outside),
+        "",
+        "## Broken assumptions and wrong records",
+        "",
+        "Holdouts leak 15% (rule) and 5% (model), 100,000 customers per arm. No pass mark, except where the stated "
+        "record range is right. Nothing in the data shows most of these problems.",
+        "",
+    ]
+    rest = df[(df["part"] != "main") & (df["n"] == max(simulation.SIZES))]
+    lines += table(
+        ["model", "what is wrong", "truth", "rollout estimate", "rollout covers", 'says "adds"', "ITT covers"],
+        [
+            [
+                r["model"],
+                r["case"],
+                pts(r["truth"]),
+                pts(r["rollout.mean"]),
+                pct(r["rollout.covers"]),
+                pct(r["rollout.adds"]),
+                pct(r["itt.covers"]),
+            ]
+            for _, r in rest.iterrows()
+        ],
+    )
+    lines += [
+        "",
+        "## Whole campaigns through `CampaignEstimator`",
+        "",
+        "Simulated customer by customer, with covariates, verdicts from `res.verdict()`.",
+        "",
+        *table(
+            ["campaign", "adds", "cannot say", "do not use", "rollout covers", "ITT covers the rollout effect"],
+            [
+                [
+                    name,
+                    pct(adds[name]),
+                    pct(g["verdict"].str.startswith("cannot").mean()),
+                    pct(refused[name]),
+                    pct(g["covers"].mean()),
+                    pct(g["itt_covers"].mean()),
+                ]
+                for name, g in whole.groupby("campaign", sort=False)
+            ],
+        ),
+        "",
+    ]
+    summary = {
+        "marks": marks,
+        "worlds": raw["worlds"],
+        "campaigns": {
+            name: {
+                "tests": len(g),
+                "covers": g["covers"].mean(),
+                "itt_covers": g["itt_covers"].mean(),
+                "verdicts": g["verdict"].value_counts(normalize=True).to_dict(),
+            }
+            for name, g in whole.groupby("campaign", sort=False)
+        },
+    }
+    return "\n".join(lines), summary
+
+
+STEPS = {"simulation": (run_simulation, report_simulation)}
+
+
+def missed(rows: list[dict]) -> list[dict]:
+    """The worlds and sizes of a reported run that miss mark 1 or mark 2 on their own."""
+    out = []
+    for r in rows:
+        got = r["readings"]["rollout"]
+        if r["assumptions_hold"] and (got["covers"] < 0.935 or (r["truth"] <= USELESS and got["adds"] > 0.035)):
+            out.append(r)
+    return out
+
+
+def recheck_simulation(jobs: int) -> None:
+    """New tests from the same populations as every world that missed a mark, and what they show."""
+    reported = json.loads((OUT / "simulation.json").read_text(encoding="utf-8"))
+    worlds, rows = simulation.worlds(), []
+    with Pool(jobs) as pool:
+        for r in missed(reported["worlds"]):
+            index = next(i for i, w in enumerate(worlds) if all(r.get(k) == v for k, v in w.items() if k in r))
+            tasks = [
+                (index, worlds[index], r["n"], RECHECK_REPS, reported["seed"], RECHECK_SEED + b)
+                for b in range(RECHECK_BATCHES)
+            ]
+            again = pd.DataFrame(pool.map(simulation.more_tests, tasks)).mean()
+            rows.append({k: v for k, v in r.items() if k != "readings"} | {"first": r["readings"]["rollout"]})
+            rows[-1]["again"] = again.to_dict()
+    n = RECHECK_REPS * RECHECK_BATCHES
+    holds = [r["readings"]["rollout"]["covers"] for r in reported["worlds"] if r["leak"] == "none"]
+    lines = [
+        "# Worlds that missed a mark, tested again",
+        "",
+        f"causal-finder {cf.__version__}. Produced by `python benchmarks/leaky_holdouts/run.py simulation-recheck`, "
+        "added after seeing [simulation.md](simulation.md). **The mark stays missed.** This only asks whether the miss "
+        f"was chance or a fault: {n:,} new tests from the same population of customers, by the same code.",
+        "",
+        *table(
+            ["world", "reported coverage", "new coverage", 'reported "adds"', 'new "adds"'],
+            [
+                [
+                    describe(pd.Series(r)),
+                    pct(r["first"]["covers"]),
+                    f"{100 * r['again']['covers']:.2f}% ± {196 * np.sqrt(0.05 * 0.95 / n):.2f}",
+                    pct(r["first"]["adds"]),
+                    f"{100 * r['again']['adds']:.2f}%",
+                ]
+                for r in rows
+            ],
+        ),
+        "",
+        f"Without a leak the interval is an ordinary 95% interval. Over all {len(holds)} worlds and sizes without a "
+        f"leak, the reported run covered in {pct(float(np.mean(holds)))} of tests on average.",
+        "",
+    ]
+    record = {"version": cf.__version__, "reps": n, "seed": RECHECK_SEED, "worlds": rows}
+    write("simulation-recheck", "\n".join(lines), record)
+
+
+def write(name: str, text: str, record: dict) -> None:
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / f"{name}.json").write_text(json.dumps(_plain(record), separators=(",", ":")) + "\n", encoding="utf-8")
+    (OUT / f"{name}.md").write_text(text, encoding="utf-8")
+    print(text)
+
+
+def _plain(x):
+    if isinstance(x, np.generic):
+        x = x.item()
+    if isinstance(x, float):
+        return round(x, 5)
+    if isinstance(x, dict):
+        return {str(k): _plain(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_plain(v) for v in x]
+    return x
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("step", choices=[*STEPS, "simulation-recheck"])
+    ap.add_argument("--jobs", type=int, default=4)
+    ap.add_argument("--dev", action="store_true", help="few tests on development seeds; prints and writes nothing")
+    a = ap.parse_args(argv)
+    if a.step == "simulation-recheck":
+        recheck_simulation(a.jobs)
+        return 0
+    run, report = STEPS[a.step]
+    reps, seed = (DEV_REPS, DEV_SEED) if a.dev else (REPS, SEED)
+    text, summary = report(run(a.jobs, reps, seed), reps)
+    if a.dev:
+        print(text)
+    else:
+        write(a.step, text, {"version": cf.__version__, "reps": reps, "seed": seed, **summary})
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
