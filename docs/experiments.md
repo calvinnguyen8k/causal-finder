@@ -125,6 +125,26 @@ that error more certain, not less.
 [experiments README](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/experiments/README.md#when-holdouts-were-contacted-the-rollout-effect-and-the-verdict);
 the reasoning is in [design.md](design.md), Section 10.12.
 
+**A real leak: Job Corps.** The US Job Corps trial offered training to
+randomly chosen young people. In the first year 51% of those **not** offered it
+trained anyway, somewhere, and 15% of those offered it did not. Reading
+"trained in year one" as contact and weekly earnings in year four as the outcome
+(9,240 people):
+
+| Question | Answer, dollars a week |
+|---|---|
+| what did being offered training add, in this trial? (ITT) | +16 (8 to 24) |
+| what did training add for people whose training followed the offer? (CACE) | +47 (24 to 71) |
+| what does training as delivered add, against **no** training? (rollout) | +40 (8 to 96) |
+
+With half the holdouts trained, the ITT is far too small for the third question,
+and the third interval is wide because nobody knows how much the trained
+holdouts gained. This shows the method on a real leak. It is not evidence that
+the answer is right: the truth is unknown, and training found elsewhere may
+differ from Job Corps training. Data: `JC` in the R package
+[causalweight](https://github.com/cran/causalweight) (MIT licence), from
+Schochet, Burghardt and Glazerman (2001).
+
 ## Checks
 
 | Check | Warns when |
@@ -219,6 +239,14 @@ arm, `v = mu (1 - mu)` for rates. MDE and size are solved exactly (for rates
 the variance depends on the effect). `method="simulate"` instead runs the
 estimator on simulated tests.
 
+**With contacted holdouts**, `power(plan, estimand="rollout")` plans for the
+rollout effect. Its interval spans a range of responses, so its power is that
+of the least favourable end of the range, and `mde_floor` gives the smallest
+effect that a test of any size could confirm. In a test of 50,000 customers per
+arm that finds a 1-point model effect 79% of the time without a leak, contacting
+10% of the holdouts cuts that to 24%. Example in the
+[experiments README](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/experiments/README.md#when-you-expect-some-holdouts-to-be-contacted).
+
 Not offered: "observed power" after a test, which is a function of the
 p-value. `CampaignResult.mde()` gives the achieved sensitivity instead.
 
@@ -265,7 +293,8 @@ assumptions, descriptive rows and model ranking. Its sentences follow the
 intervals only: a direction is stated when the 95% interval excludes zero,
 and otherwise the report says the test cannot tell the effect from zero.
 `better="lower"` (churn) flips which direction is good, and which arm's
-targeting a model effect favours. With the `plan` the test was designed
+targeting a model effect favours. The answer starts with `res.verdict()`, and
+with the rollout effect if holdouts were contacted. With the `plan` the test was designed
 with, it compares the planned and achieved standard errors, which shows
 whether the test was as precise as intended. It adds no estimate or test of
 its own, repeats every warning first, and keeps the descriptive rows in
@@ -296,6 +325,26 @@ the campaign groups (B4 − B2) hides a model that adds 3.3 points and shows
 +7.5 points for one that adds nothing; dropping the contacted holdouts
 overstates the first by 0.8 points
 ([campaign_shortcuts.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/campaign_shortcuts.md)).
+
+With contacted holdouts (`benchmarks/leaky_holdouts`), against pass marks fixed
+before the runs, 2,000 tests per world:
+
+| Question | Simulated, 461 worlds | Hillstrom's customers, 120 worlds | Criteo's users, 30 worlds, run once with the code frozen |
+|---|---|---|---|
+| Rollout interval covers the truth, worst world | 93.2% (mark 93.5%: **missed**, by chance as far as 40,000 more tests can tell) | 94.0% (passed) | 94.8% (passed) |
+| Useless model declared a winner, worst world | 2.8% (mark 3.5%: passed); ITT 13% | 2.9% (passed); ITT 81% | 3.1% (passed); ITT 86% |
+| Good model found, 5% and 15% leaks, 20,000 per arm | 95.6% (mark 80%: passed) | | |
+| Refused when 5% of holdouts were moved to the campaign group, 100,000 per arm | 100% (mark 95%: passed); clean tests 0.2% | | |
+| Share of "adds" against `power(plan, estimand="rollout")`, 24 plans | within 2.3 standard errors (mark 3: passed) | the same 24 plans | |
+
+For Hillstrom and Criteo, the customers, outcomes and random assignment are
+real; the rule and model arms, the holdouts and the leaks were built by us.
+Worlds count only if the contacted holdouts' true response was in the stated
+range of 0 to 2. When it was not, coverage fell to 64% in the worst world.
+Full results: [simulation](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/leaky_holdouts/simulation.md),
+[recheck of the miss](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/leaky_holdouts/simulation-recheck.md),
+[Hillstrom](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/leaky_holdouts/hillstrom.md), [Criteo](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/leaky_holdouts/criteo.md),
+[planner](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/leaky_holdouts/planner.md).
 
 Power (tests/test_power.py):
 

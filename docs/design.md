@@ -2143,6 +2143,56 @@ One pull request each. Done when all seven marks are reported, passed or not.
   every one of 18 such worlds with 2,000 tests each fails about 1 time in 40
   for a perfect interval.
 
+**Part 3: Hillstrom** (`run.py hillstrom`).
+
+- Men's and women's e-mail, each against no e-mail. A third of the customers
+  train a two-model logistic uplift learner; the rule (past spend) and the
+  models (visits expected without an e-mail, or uplift) each pick half of the
+  rest. The arms of a test may share customers, as in `campaign_2x2`.
+- Instead of drawing rows one by one, each arm is reduced to its cell
+  probabilities, which gives the same tests.
+- How strongly the leaked customers really responded is not set by us. It came
+  out between -0.2 and 2.9 times the others' response; 20 of 240 worlds and
+  sizes fell outside 0 to 2 and carry no mark.
+- **Result: marks 1 and 2 passed.** The interval covered in at least 94.0% of
+  tests and named a useless model a winner in at most 2.9%. In the same worlds
+  the ITT covered the rollout effect in as few as 14% of tests, and named a
+  useless model a winner in up to 81%.
+
+**Part 4: planner, report and docs.**
+
+- The interval excludes zero over the whole range only if it does at its least
+  favourable end, so the power is the power at that end. A leaked customer is
+  assumed to have the others' base rate; this only enters through a small
+  covariance term.
+- `mde_floor` is the "smallest model effect the test could ever confirm" of
+  10.12.2, with the reference arm's effect as planned.
+- There is no pooled row, and no planning for `contact_errors`.
+- **Result: mark 4 passed.** Over 24 plans (simulated campaigns and the women's
+  e-mail, sized for 50%, 80% and 95% power) the share of "adds" was at most 2.3
+  Monte Carlo standard errors from the prediction.
+- Job Corps is a worked example in docs/experiments.md, not evidence.
+
+**Part 5: Criteo** (`fetch.py --sources criteo`, then `run.py criteo`).
+
+- The code was committed before the file was downloaded, after a rehearsal on
+  made-up data of the same size. `--dev` is refused for this step. One run was
+  made. Its criteria and code were not changed afterwards.
+- Contact is the real `exposure`. A holdout who leaks is treated like an
+  assigned user, so is shown an ad only as often as assigned users were. The
+  rule picks a random half, because the features are anonymous. A size of
+  1,000,000 per arm was added, since so few users were shown an ad.
+- **Result: mark 7 passed.** The interval covered in at least 94.8% of tests
+  over 90 worlds and sizes, and named a useless model a winner in at most 3.1%.
+  In the same worlds the ITT named a useless model a winner in up to 86%.
+- The price is also visible: at 100,000 per arm with leaks of 5% (rule) and 15%
+  (model), a model that truly adds 0.9 points is confirmed in about 24% of
+  tests, against 95% without a leak.
+
+**All seven marks:** 1 missed in the simulation (by chance, as far as the
+recheck can tell) and passed on Hillstrom and Criteo; 2, 3, 4, 5, 6 and 7
+passed. Mark 6 is `tests/test_reference_iv.py`.
+
 ---
 
 ## 11. Roadmap

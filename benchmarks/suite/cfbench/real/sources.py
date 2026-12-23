@@ -139,6 +139,24 @@ SOURCES: dict[str, Source] = {
             "Sachs, K., Perez, O., Pe'er, D., Lauffenburger, D. and Nolan, G. (2005), Science.",
             "https://doi.org/10.5281/zenodo.7681811",
         ),
+        Source(
+            "criteo",
+            "Criteo uplift v2.1 (14 million users of randomised advertising tests, 12 anonymised features)",
+            (
+                File(
+                    "criteo-research-uplift-v2.1.csv.gz",
+                    "https://huggingface.co/datasets/criteo/criteo-uplift/resolve/"
+                    "2424920019e49d52d72c13ac1143ec5d53af276b/criteo-research-uplift-v2.1.csv.gz",
+                    "2716e1bf0fd157a93b5bf86924d9088419dfbac2022c6cd90030220634f616dc",
+                    311_422_618,
+                ),
+            ),
+            "CC BY-NC-SA 4.0: NON-COMMERCIAL use only. Used by benchmarks/leaky_holdouts, not by a track r1 task.",
+            "Diemert, E., Betlei, A., Renaudin, C. and Amini, M.-R. (2018), A large scale benchmark for uplift "
+            "modeling, AdKDD.",
+            "https://huggingface.co/datasets/criteo/criteo-uplift",
+            optional=True,
+        ),
     )
 }
 

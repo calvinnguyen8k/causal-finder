@@ -191,7 +191,9 @@ def report(
 
     Sentences follow the 95% interval only: a direction is stated when the
     interval excludes zero; otherwise the report says the test cannot tell
-    the effect from zero.
+    the effect from zero. The verdicts are those of
+    :meth:`CampaignResult.verdict`. If holdouts were contacted and the rollout
+    effect was estimated, the answer starts with it.
     """
     if not isinstance(result, CampaignResult):
         raise TypeError("report() takes a CampaignResult (CampaignEstimator(...).fit(data).estimate())")
@@ -252,8 +254,10 @@ def _row(table: pd.DataFrame, name: str) -> pd.Series | None:
 
 def _answer(result, table, fmt: _Fmt, outcome: str, words: str, better: str) -> ReportSection:
     arms = list(result.arms.index) if result.arms is not None else []
+    verdicts = result.verdict(better) if arms else None
+    leaked = bool(arms) and result.rollout is not None and (result.arms["contamination"] > 0).any()
 
-    blocks: list = []
+    blocks: list = _rollout_answer(verdicts, words, fmt) if leaked else []
     for arm in arms:
         itt = _row(table, f"campaign effect ({arm}), ITT")
         if itt is None:
@@ -316,6 +320,15 @@ def _answer(result, table, fmt: _Fmt, outcome: str, words: str, better: str) -> 
         f"Effects on {words} with 95% intervals; {'lower' if better == 'lower' else 'higher'} is better. "
         "ITT is the effect of assignment (the campaign as executed); CACE is the effect of contact on compliers."
     )
+    if leaked:
+        intro += (
+            " Some holdouts were contacted, so the ITT understates what the campaign adds. To decide on a rollout, "
+            "read the rollout effect: the campaign as delivered, against contacting nobody."
+        )
+    head = []
+    if verdicts is not None:
+        rows = [[q, _verdict_words(v), v["basis"], v["reason"]] for q, v in verdicts.iterrows()]
+        head = [("table", ["question", "verdict", "read from", "why"], rows)]
     full = table.loc[table["causal"].astype(bool)]
     rows = [
         [q, r["estimand"], _val(fmt, q, r["estimate"]), _val(fmt, q, r["ci_low"]), _val(fmt, q, r["ci_high"])]
@@ -324,8 +337,33 @@ def _answer(result, table, fmt: _Fmt, outcome: str, words: str, better: str) -> 
     return ReportSection(
         "answer",
         SECTION_TITLES["answer"],
-        (("p", intro), ("list", blocks), ("table", ["quantity", "estimand", "estimate", "95% low", "95% high"], rows)),
+        (
+            ("p", intro),
+            *head,
+            ("list", blocks),
+            ("table", ["quantity", "estimand", "estimate", "95% low", "95% high"], rows),
+        ),
     )
+
+
+def _verdict_words(v: pd.Series) -> str:
+    if v["favourable"] is None:
+        return v["verdict"]
+    return f"{v['verdict']} ({'good' if v['favourable'] else 'bad'} for this outcome)"
+
+
+def _rollout_answer(verdicts: pd.DataFrame, words: str, fmt: _Fmt) -> list[str]:
+    """What rolling the campaign out adds, and the model against the rule; the interval spans the stated ranges."""
+    out = []
+    for q, v in verdicts.iterrows():
+        s = f"Rollout, {q}: estimate {fmt.effect(v['estimate'])} on {words}"
+        if np.isfinite([v["ci_low"], v["ci_high"]]).all():
+            s += (
+                f", between {fmt.span(v['ci_low'], v['ci_high'])} over the stated range of how strongly the contacted "
+                "holdouts responded"
+            )
+        out.append(s + ".")
+    return out
 
 
 def _val(fmt: _Fmt, quantity: str, x: float, signed: bool = True) -> str:

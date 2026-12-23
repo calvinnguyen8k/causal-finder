@@ -343,8 +343,10 @@ task and seed, the rows of the source files that were used, the split, the
 truth, and for Sachs both reference graphs, plus `sources.json` and a dataset
 card. No third-party data are in it.
 
-Criteo (opt-in, CC BY-NC-SA) is designed but not built yet, and Tübingen
-cause-effect pairs wait for a non-linear two-variable method.
+Criteo is opt-in (`fetch.py --sources criteo`, 311 MB, CC BY-NC-SA 4.0:
+non-commercial use only). [`benchmarks/leaky_holdouts`](../leaky_holdouts) uses
+it; the uplift task on it is designed but not built yet. Tübingen cause-effect
+pairs wait for a non-linear two-variable method.
 
 ## Adding a method or a library
 

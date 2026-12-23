@@ -203,3 +203,26 @@ def test_errors():
         report(res, better="up")
     with pytest.raises(TypeError, match="uplift_report"):
         report(res, uplift={"qini": 1})
+
+
+def test_answer_leads_with_the_rollout_when_holdouts_were_contacted():
+    _, res = fit(contamination={"rule": 0.05, "model": 0.15}, holdout_share=0.2, volume=20_000)
+    rep = report(res)
+    answer, verdicts = rep.sections["answer"], res.verdict()
+    lead = bullets(rep)
+    assert [b.startswith("Rollout, ") for b in lead[:4]] == [True, True, True, False]
+    assert "against contacting nobody" in answer.blocks[0][1]
+    table = answer.blocks[1]
+    assert [r[0] for r in table[2]] == list(verdicts.index)
+    for row, (_, v) in zip(table[2], verdicts.iterrows(), strict=True):
+        assert row[1].startswith(v["verdict"]) and row[2] == "rollout" and row[3] == v["reason"]
+    # a clean test, or one without the rollout effect, reads the same as before apart from the verdicts
+    for contamination, estimator in ((0.0, {}), (0.1, {"estimands": ("itt", "cace")})):
+        _, res = fit(contamination=contamination, n_base=60_000, volume=6_000, estimator=estimator)
+        assert not any(b.startswith("Rollout, ") for b in bullets(report(res)))
+
+
+def test_verdict_words_follow_the_direction_that_is_good():
+    _, res = fit(contamination=0.0, volume=20_000)
+    cell = {better: report(res, better=better).sections["answer"].blocks[1][2][1][1] for better in ("higher", "lower")}
+    assert cell == {"higher": "adds (good for this outcome)", "lower": "adds (bad for this outcome)"}

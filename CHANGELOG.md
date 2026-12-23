@@ -20,7 +20,16 @@
   (`moved_holdouts`) and contact holdouts late (`late_contact`).
 - `benchmarks/leaky_holdouts/`: 461 simulated worlds of campaign tests with
   contacted holdouts, scored against pass marks fixed in advance.
-  Results in `benchmarks/results/leaky_holdouts/simulation.md`.
+  Results in `benchmarks/results/leaky_holdouts/simulation.md`. The same test
+  on Hillstrom's real e-mail customers, with holdouts and leaks built by us:
+  `benchmarks/results/leaky_holdouts/hillstrom.md`; and once, with the code
+  frozen, on Criteo's 14 million users (opt-in, non-commercial licence):
+  `benchmarks/results/leaky_holdouts/criteo.md`.
+- `power(plan, estimand="rollout")` plans a test whose holdouts may be
+  contacted: power, MDE and size for the rollout effect, and `mde_floor`, the
+  smallest effect that a test of any size could confirm at those leak rates.
+- `report()` shows the verdicts, and starts with the rollout effect when
+  holdouts were contacted.
 - README: *Why causal-finder*, with a rule-versus-model campaign example, a
   comparison with DoWhy, EconML, CausalML and DoubleML, the evidence for each
   claim, and when to use something else.
