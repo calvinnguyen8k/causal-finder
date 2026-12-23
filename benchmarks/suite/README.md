@@ -215,38 +215,52 @@ once the main leaderboard is written, to check that its conclusions hold on
 outcomes no one looked at; that run is in
 [`LEADERBOARD-held-back.md`](../results/suite/r1/LEADERBOARD-held-back.md).
 
-### Results (r1, 50 seeds, causal-finder 0.3.0, commit e55036c)
+### Results (r1, 50 seeds, causal-finder 0.3.1, commit 91a71e6)
 
 All 6,813 runs finished without a failure, and the 1,200 runs on the
 held-back IHDP realisations as well. The leaderboard is
-[`LEADERBOARD.md`](../results/suite/r1/LEADERBOARD.md). With one dataset per
+[`LEADERBOARD.md`](../results/suite/r1/LEADERBOARD.md). LaLonde, IHDP and
+`hillstrom-uplift` were rerun on 0.3.1. The rerun was stopped before it
+finished `hillstrom-nbo`, `hillstrom-confounded`, `hillstrom-hidden` and
+`sachs-graph`, so those four are carried over from the 0.3.0 run (commit
+e55036c). They do not estimate an effect on the treated, the only thing 0.3.1
+changed, and on the seeds that were rerun (32 for `hillstrom-nbo`, 3 for the
+others) every causal-finder result was identical. With one dataset per
 task and seeds that share rows, the corrected intervals are wide, so most
 comparisons find no detectable difference. The main points:
 
-- **LaLonde with CPS controls: the doubly robust and regression methods land
-  near the experiment, and inverse weighting does not.** On the full data,
-  causal-finder's AIPW is $173 below the experimental effect of $1,794 (a
-  quarter of its standard error), and on the placebo task, where the truth is
-  exactly 0, it is $95 off. EconML's `LinearDML` and CausalML's X-learner are
-  within about $1,200, and DoWhy's regression and matching within about $730.
-  Two methods fail badly: causal-finder's IPW is $5,015 too low, and DoWhy's
-  propensity-score weighting is $8,544 too low. For causal-finder's IPW, the
-  cause is its propensity clipping: for the effect on the treated it clipped
-  both arms' propensities to [0.01, 0.99], which raised the propensity of the
-  roughly 90% of CPS controls whose estimate is below 0.01 and gave weight to
-  people unlike any trainee. Clipping only the control arm's propensity fixes
-  it (after this run; see the CHANGELOG): on the full data IPW is then $420
-  below with CPS controls, but $1,150 above with PSID controls, where it had
-  been $164 below because the old clipping happened to offset the poor
-  overlap. We have not checked why DoWhy's weighting fails.
-- **LaLonde with PSID controls (poor overlap): causal-finder's AIPW with its
-  default outcome model is off.** It overestimates by $2,124 on the full data
-  and by $3,355 on the placebo, while the same AIPW with the shared gradient
-  boosting is $848 and $147 off and IPW is $164 and $601 off. The intervals
-  are wide enough that the corrected comparison cannot call it, but the
-  error is positive in every one of the 50 subsamples on both tasks. This matches the weak-overlap
-  finding of the simulated suite: under poor overlap the outcome model
-  extrapolates.
+- **LaLonde with CPS controls: causal-finder lands near the experiment.** On
+  the full data its AIPW is $139 below the experimental effect of $1,794 (a
+  fifth of the experiment's standard error) and its IPW $420 below; on the
+  placebo task, where the truth is exactly 0, they are $108 and $343 off.
+  EconML's `LinearDML` and CausalML's X-learner are within about $1,200, and
+  DoWhy's regression and matching within about $1,000.
+- **Clipping both arms' propensities breaks weighting for the ATT.** An
+  earlier run of this track, on causal-finder 0.3.0 (kept as
+  `0.3.0+e55036c.json`), found our IPW $5,015 too low with CPS controls. It
+  clipped both arms' propensities to [0.01, 0.99], which raised the
+  propensity of the roughly 90% of CPS controls below 0.01 and gave weight to
+  people unlike any trainee. 0.3.1 clips only the comparison arm's
+  propensity. DoWhy's propensity-score weighting is $8,405 too low for the
+  same reason: it clips to [0.05, 0.95] by default, and with a clip of 1e-9
+  instead the same call is about $300 too low.
+- **LaLonde with PSID controls (poor overlap): causal-finder's defaults are
+  off.** AIPW with its default outcome model overestimates by $2,150 on the
+  full data and by $3,366 on the placebo, and IPW by $1,150 and $1,448; the
+  same AIPW with the shared gradient boosting is $867 and $137 off. The
+  corrected comparison cannot separate them, but default AIPW's error is
+  positive in every one of the 50 subsamples on both tasks, and on the
+  placebo IPW's interval contains 0 in only 64% of them. IPW was closer in
+  0.3.0 ($164 and $601 off) only because the old clipping happened to offset
+  the poor overlap. This matches the weak-overlap finding of the simulated
+  suite: under poor overlap the outcome model extrapolates. The `overlap`
+  check warns on both tasks.
+- **DoWhy's propensity methods are not reproducible across machines.** Their
+  default logistic regression, on unscaled covariates, stops at its iteration
+  limit before converging, so its LaLonde numbers depend on the processor's
+  linear algebra. Between our two runs, with the same package versions, its
+  matching estimate with CPS controls moved from $533 to $1,000 below the
+  experiment.
 - **Library defaults can explode on real data.** EconML's `LinearDRLearner`
   with its defaults is off by millions of dollars on LaLonde (its default
   propensity floor is 1e-6, so a few near-zero propensities dominate) and by

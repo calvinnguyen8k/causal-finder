@@ -313,6 +313,11 @@ def test_run_and_leaderboard_on_synthetic_files(synthetic):
     md = to_markdown(doc)
     assert "real-data track r1" in md and "full data: abs_error" in md and "Nadeau and Bengio" in md
     assert "adjacency F1 (2nd reference)" in md
+    assert "Not rerun" not in md
+    doc["carried_over"] = {"results": "0.3.0+abc.json", "causal-finder": "0.3.0", "tasks": ["sachs-graph"]}
+    assert "Not rerun: the results of `sachs-graph` are carried over from the run on causal-finder 0.3.0" in (
+        to_markdown(doc)
+    )
 
 
 # ---------------------------------------------------------------------- fetch

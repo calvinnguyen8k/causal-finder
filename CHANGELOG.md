@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- The real-data leaderboard (`benchmarks/results/suite/r1/`) uses the
+  corrected IPW and AIPW of 0.3.1. LaLonde, IHDP and `hillstrom-uplift` were
+  rerun; the other tasks are carried over from 0.3.0 and labelled. The suite's README now explains
+  why DoWhy's propensity weighting fails on LaLonde (it clips both arms'
+  propensities, as causal-finder did before 0.3.1).
+
 ## 0.3.1 (2026-12-22)
 
 A bug fix for the effect on the treated, and a real-data benchmark track.
