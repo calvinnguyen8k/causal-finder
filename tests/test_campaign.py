@@ -255,6 +255,14 @@ def test_timing_check():
     assert chk.status == "warn" and chk.value["before_assignment"] == 5
 
 
+def test_contaminated_test_without_covariates_or_score():
+    ds = campaign_2x2(n_base=20_000, volume=3_000, contamination=0.2, random_state=0)
+    design = FactorialCampaign("selection_arm", "group", "contacted", reference_arm="rule")
+    data = cf.CausalData(ds.data.frame, treatment="contacted", outcome="converted")
+    res = CampaignEstimator(design).fit(data).estimate()
+    assert res.diagnostics["who_contaminated[rule]"].status == "not_run"
+
+
 def test_errors():
     ds = campaign_2x2(holdout_share=0.5, random_state=24)
     with pytest.raises(ValueError, match="estimands"):

@@ -93,3 +93,26 @@ def test_wald_equals_dowhy_iv():
     estimand = model.identify_effect(proceed_when_unidentifiable=True)
     ref = model.estimate_effect(estimand, method_name="iv.instrumental_variable")
     assert ours.estimate == pytest.approx(float(ref.value), rel=1e-8)
+
+
+@pytest.mark.parametrize("cov_type,lm_kwargs", [("HC0", {"debiased": False}), ("HC1", {"debiased": True})])
+def test_rollout_effect_equals_linearmodels_iv_times_the_delivery_rate(cov_type, lm_kwargs):
+    """Pass mark 6 of docs/design.md, Section 10.12.8: agreement to 1e-8."""
+    lm = pytest.importorskip("linearmodels")
+    from causal_finder.experiments import CampaignEstimator
+
+    ds = cf.simulate.worlds.campaign_2x2(
+        n_base=60_000, volume=10_000, holdout_share=0.3, random_state=0, non_delivery=0.1,
+        contamination={"rule": 0.05, "model": 0.15}, contamination_by="baseline",
+    )  # fmt: skip
+    res = CampaignEstimator(ds.design, cov_type=cov_type).fit(ds.data).estimate()
+    f = ds.data.frame
+    for arm in ("rule", "model"):
+        g = f[f["selection_arm"] == arm].astype({"converted": float, "contacted": float})
+        z = (g["group"] == "campaign").astype(float)
+        iv = lm.IV2SLS(g["converted"], np.ones(len(g)), g["contacted"], z).fit(cov_type="robust", **lm_kwargs)
+        delivery = g.loc[z == 1, "contacted"].mean()
+        row = res.row(f"campaign effect ({arm}), rollout")
+        assert row["estimate"] == pytest.approx(iv.params["contacted"] * delivery, rel=1e-8)
+        # the delivery rate is itself estimated, which moves the error a little
+        assert row["se"] == pytest.approx(iv.std_errors["contacted"] * delivery, rel=0.02)

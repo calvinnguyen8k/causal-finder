@@ -27,6 +27,7 @@ It answers:
 | [`FactorialCampaign`](#factorialcampaign) | describes which columns hold selection, assignment and contact |
 | [`CampaignEstimator`](#campaignestimator) | estimates the effects and runs the design checks |
 | [`CampaignResult`](#campaignresult) | the table of effects, with diagnostics |
+| [rollout effect, `verdict()`](#when-holdouts-were-contacted-the-rollout-effect-and-the-verdict) | what rolling out would add when some holdouts were contacted, and a plain answer |
 | [`CampaignPlan`, `power`](#campaignplan-and-power-before-the-test) | power, minimum detectable effect (MDE) and sample size before the test runs |
 | [`cuped`, `adjust="cupac"`](#variance-reduction-cuped-and-cupac) | narrower intervals from pre-period data |
 | [`report`](#report-one-readout-per-test) | the whole result as one readout, in Markdown or HTML |
@@ -83,7 +84,8 @@ data = cf.CausalData(df, treatment="contacted", outcome="converted", covariates=
 res = CampaignEstimator(design, adjust="lin").fit(data).estimate()
 ```
 
-- **Options:** `estimands` (`("itt",)` or `("itt", "cace")`), `adjust`
+- **Options:** `estimands` (`"itt"`, and optionally `"cace"` and
+  `"rollout"`), `leaked_response` and `contact_errors` (see below), `adjust`
   (`"lin"`: regression adjustment on pre-period covariates, usually narrower
   intervals; `"cupac"`: on a cross-fitted prediction from them, see below),
   `missing="indicator"` (pre-period gaps), `naive` (also report per-protocol and as-treated comparisons,
@@ -135,6 +137,64 @@ their `note`.
 from the test's own standard errors (see below). `res.arms` has one row per
 arm: customers in holdout and campaign, achieved and planned holdout share,
 holdout mean, contamination, non-delivery and first-stage F.
+
+## When holdouts were contacted: the rollout effect and the verdict
+
+If some holdouts were contacted anyway, three questions have three answers:
+
+| Row | Question |
+|---|---|
+| `..., ITT` | what did the campaign group gain over this test's holdouts, leaks included? |
+| `..., CACE` | what did contact do for customers whose contact followed their assignment? |
+| `..., rollout` | what does the campaign add, as delivered, **against contacting nobody**? |
+
+Use the rollout row to decide whether to roll out, and whether the model's
+picks gain more than the rule's. The ITT is too small for that, by more in the
+arm that leaked more, so a model that adds nothing can look like a winner.
+
+```python
+import causal_finder as cf
+from causal_finder.experiments import CampaignEstimator
+
+# the model picks the same kind of customer as the rule, so it adds nothing;
+# 30% of the rule's holdouts and 5% of the model's were contacted anyway
+ds = cf.simulate.worlds.campaign_2x2(
+    model="rule_like", n_base=300_000, volume=100_000, holdout_share=0.5,
+    contamination={"rule": 0.30, "model": 0.05}, random_state=2,
+)
+res = CampaignEstimator(ds.design).fit(ds.data).estimate()
+rows = [f"model effect (model - rule), {e}" for e in ("ITT", "rollout")]
+print(res.table().loc[rows, ["estimate", "ci_low", "ci_high"]])
+print(ds.truth.interaction["rollout"])                # the truth: about 0
+print(res.verdict()[["verdict", "reason"]])           # better="lower" for churn
+print(res.rollout.T)                                  # details, see below
+```
+
+- **`leaked_response=(0.0, 2.0)`**: nobody saw the contacted holdouts without
+  contact, so the data cannot say how strongly they responded. The interval
+  covers every response in this range, relative to the other customers (0: not
+  at all, 1: the same), separately in each arm; the estimate is at 1. If you
+  know more, narrow it, also per arm: `{"rule": (0, 2), "model": (0.5, 1.5)}`.
+- **`contact_errors`**: contact records may be missing (leave them empty: the
+  interval covers "all contacted" and "none contacted") or known to be wrong:
+  `{"holdout": {"missed": (0.0, 0.3)}}` says up to 30% of real contacts to
+  holdouts were not written down. `"false"` is the share of recorded contacts
+  that did not happen, and `"rate"` states the contact rate itself when it was
+  never recorded. The CACE's interval covers these too.
+- **`res.verdict()`** answers "adds", "reduces", "cannot say: too few
+  customers", "cannot say: depends on the contacted holdouts" or "do not use"
+  (the holdout share is off plan, the groups differed before the campaign, ...).
+- **`res.rollout`** has the interval at response 1, the `break_even` response at
+  which a model effect changes sign, and, for a yes/no outcome, bounds that
+  assume nothing about the response (usually too wide to help).
+- **Assumes** what the CACE assumes, that contacted holdouts got the same
+  contact as the campaign group, and that their response is in the range.
+- **Fails when** the holdout flag did more than block this contact, holdouts
+  were contacted later or differently, or contacted holdouts were moved into
+  the campaign group in the file. The last one breaks the ITT too; the sample
+  ratio check sees it only if enough were moved. Keep the original assignment
+  list.
+- **More customers do not shrink the range**, only fewer contacted holdouts do.
 
 ## CampaignPlan and power: before the test
 
