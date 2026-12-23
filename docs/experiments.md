@@ -329,19 +329,22 @@ overstates the first by 0.8 points
 With contacted holdouts (`benchmarks/leaky_holdouts`), against pass marks fixed
 before the runs, 2,000 tests per world:
 
-| Question | Simulated, 461 worlds | Hillstrom's real customers, 120 worlds, leaks built by us |
-|---|---|---|
-| Rollout interval covers the truth, worst world | 93.2% (mark 93.5%: **missed**, by chance as far as 40,000 more tests can tell) | 94.0% (passed) |
-| Useless model declared a winner, worst world | 2.8% (mark 3.5%: passed); ITT 13% | 2.9% (passed); ITT 81% |
-| Good model found, 5% and 15% leaks, 20,000 per arm | 95.6% (mark 80%: passed) | |
-| Refused when 5% of holdouts were moved to the campaign group, 100,000 per arm | 100% (mark 95%: passed); clean tests 0.2% | |
-| Share of "adds" against `power(plan, estimand="rollout")`, 24 plans | within 2.3 standard errors (mark 3: passed) | the same 24 plans |
+| Question | Simulated, 461 worlds | Hillstrom's customers, 120 worlds | Criteo's users, 30 worlds, run once with the code frozen |
+|---|---|---|---|
+| Rollout interval covers the truth, worst world | 93.2% (mark 93.5%: **missed**, by chance as far as 40,000 more tests can tell) | 94.0% (passed) | 94.8% (passed) |
+| Useless model declared a winner, worst world | 2.8% (mark 3.5%: passed); ITT 13% | 2.9% (passed); ITT 81% | 3.1% (passed); ITT 86% |
+| Good model found, 5% and 15% leaks, 20,000 per arm | 95.6% (mark 80%: passed) | | |
+| Refused when 5% of holdouts were moved to the campaign group, 100,000 per arm | 100% (mark 95%: passed); clean tests 0.2% | | |
+| Share of "adds" against `power(plan, estimand="rollout")`, 24 plans | within 2.3 standard errors (mark 3: passed) | the same 24 plans | |
 
+For Hillstrom and Criteo, the customers, outcomes and random assignment are
+real; the rule and model arms, the holdouts and the leaks were built by us.
 Worlds count only if the contacted holdouts' true response was in the stated
 range of 0 to 2. When it was not, coverage fell to 64% in the worst world.
 Full results: [simulation](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/leaky_holdouts/simulation.md),
 [recheck of the miss](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/leaky_holdouts/simulation-recheck.md),
-[Hillstrom](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/leaky_holdouts/hillstrom.md), [planner](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/leaky_holdouts/planner.md).
+[Hillstrom](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/leaky_holdouts/hillstrom.md), [Criteo](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/leaky_holdouts/criteo.md),
+[planner](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/leaky_holdouts/planner.md).
 
 Power (tests/test_power.py):
 

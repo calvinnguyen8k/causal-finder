@@ -2173,6 +2173,26 @@ One pull request each. Done when all seven marks are reported, passed or not.
   Monte Carlo standard errors from the prediction.
 - Job Corps is a worked example in docs/experiments.md, not evidence.
 
+**Part 5: Criteo** (`fetch.py --sources criteo`, then `run.py criteo`).
+
+- The code was committed before the file was downloaded, after a rehearsal on
+  made-up data of the same size. `--dev` is refused for this step. One run was
+  made. Its criteria and code were not changed afterwards.
+- Contact is the real `exposure`. A holdout who leaks is treated like an
+  assigned user, so is shown an ad only as often as assigned users were. The
+  rule picks a random half, because the features are anonymous. A size of
+  1,000,000 per arm was added, since so few users were shown an ad.
+- **Result: mark 7 passed.** The interval covered in at least 94.8% of tests
+  over 90 worlds and sizes, and named a useless model a winner in at most 3.1%.
+  In the same worlds the ITT named a useless model a winner in up to 86%.
+- The price is also visible: at 100,000 per arm with leaks of 5% (rule) and 15%
+  (model), a model that truly adds 0.9 points is confirmed in about 24% of
+  tests, against 95% without a leak.
+
+**All seven marks:** 1 missed in the simulation (by chance, as far as the
+recheck can tell) and passed on Hillstrom and Criteo; 2, 3, 4, 5, 6 and 7
+passed. Mark 6 is `tests/test_reference_iv.py`.
+
 ---
 
 ## 11. Roadmap

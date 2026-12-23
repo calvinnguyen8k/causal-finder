@@ -22,7 +22,9 @@
   contacted holdouts, scored against pass marks fixed in advance.
   Results in `benchmarks/results/leaky_holdouts/simulation.md`. The same test
   on Hillstrom's real e-mail customers, with holdouts and leaks built by us:
-  `benchmarks/results/leaky_holdouts/hillstrom.md`.
+  `benchmarks/results/leaky_holdouts/hillstrom.md`; and once, with the code
+  frozen, on Criteo's 14 million users (opt-in, non-commercial licence):
+  `benchmarks/results/leaky_holdouts/criteo.md`.
 - `power(plan, estimand="rollout")` plans a test whose holdouts may be
   contacted: power, MDE and size for the rollout effect, and `mde_floor`, the
   smallest effect that a test of any size could confirm at those leak rates.
