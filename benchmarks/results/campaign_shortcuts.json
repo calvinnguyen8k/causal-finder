@@ -1,0 +1,110 @@
+{
+ "version": "0.3.1",
+ "settings": {
+  "volume": 20000,
+  "holdout_share": 0.2,
+  "contamination": {
+   "rule": 0.05,
+   "model": 0.15
+  },
+  "contamination_by": "baseline"
+ },
+ "results": [
+  {
+   "world": "responders",
+   "reading": "itt",
+   "tests": 2000,
+   "mean_estimate": 0.03360214497649569,
+   "mean_truth": 0.03327279285410519,
+   "bias": 0.0003293521223904911,
+   "bias_mc_se": 0.0001768791024932975,
+   "coverage": 0.953,
+   "says_better": 0.9895,
+   "says_worse": 0.0
+  },
+  {
+   "world": "responders",
+   "reading": "groups",
+   "tests": 2000,
+   "mean_estimate": -0.0015104831656461318,
+   "mean_truth": 0.03327279285410519,
+   "bias": -0.03478327601975133,
+   "bias_mc_se": 8.746095835549482e-05,
+   "coverage": 0.0,
+   "says_better": 0.01,
+   "says_worse": 0.046
+  },
+  {
+   "world": "responders",
+   "reading": "per_protocol",
+   "tests": 2000,
+   "mean_estimate": 0.05074520025404129,
+   "mean_truth": 0.04240304289671313,
+   "bias": 0.008342157357328163,
+   "bias_mc_se": 0.00017400852605106007,
+   "coverage": 0.8195,
+   "says_better": 1.0,
+   "says_worse": 0.0
+  },
+  {
+   "world": "responders",
+   "reading": "as_treated",
+   "tests": 2000,
+   "mean_estimate": 0.052255506511427255,
+   "mean_truth": 0.04240304289671313,
+   "bias": 0.009852463614714126,
+   "bias_mc_se": 0.00017363991823490574,
+   "coverage": 0.773,
+   "says_better": 1.0,
+   "says_worse": 0.0
+  },
+  {
+   "world": "sure_things",
+   "reading": "itt",
+   "tests": 2000,
+   "mean_estimate": -0.00260485672200258,
+   "mean_truth": -0.0021758110351207385,
+   "bias": -0.00042904568688184206,
+   "bias_mc_se": 0.0002111789047710593,
+   "coverage": 0.9435,
+   "says_better": 0.018,
+   "says_worse": 0.046
+  },
+  {
+   "world": "sure_things",
+   "reading": "groups",
+   "tests": 2000,
+   "mean_estimate": 0.07549775720121848,
+   "mean_truth": -0.0021758110351207385,
+   "bias": 0.07767356823633922,
+   "bias_mc_se": 9.849564397250761e-05,
+   "coverage": 0.0,
+   "says_better": 1.0,
+   "says_worse": 0.0
+  },
+  {
+   "world": "sure_things",
+   "reading": "per_protocol",
+   "tests": 2000,
+   "mean_estimate": 0.00273655209527607,
+   "mean_truth": 0.0007004454925912842,
+   "bias": 0.002036106602684787,
+   "bias_mc_se": 0.00021745253206700352,
+   "coverage": 0.937,
+   "says_better": 0.0515,
+   "says_worse": 0.013
+  },
+  {
+   "world": "sure_things",
+   "reading": "as_treated",
+   "tests": 2000,
+   "mean_estimate": 0.0031294773001486584,
+   "mean_truth": 0.0007004454925912842,
+   "bias": 0.002429031807557374,
+   "bias_mc_se": 0.00021672585605627727,
+   "coverage": 0.9345,
+   "says_better": 0.056,
+   "says_worse": 0.013
+  }
+ ]
+}

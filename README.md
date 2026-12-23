@@ -19,6 +19,114 @@ evaluation are all in place, and every method is tested against known truth.
 The API may still change between minor versions. See the
 [changelog](https://github.com/calvinnguyen8k/causal-finder/blob/main/CHANGELOG.md).
 
+## Why causal-finder
+
+**Measure what your campaign and your targeting model really added, and check
+the method against a known answer first.**
+
+Say a rule picks some customers for a campaign and a model picks others, and
+each group keeps a random holdout that should not be contacted. The test asks
+two questions: did the campaign work, and does the model pick better customers
+than the rule?
+
+|  | Holdout | Campaign |
+|---|---|---|
+| **Picked by the rule** | B1 | B2 |
+| **Picked by the model** | B3 | B4 |
+
+The tempting comparison is B4 against B2: whose campaign group converted more?
+It can be wrong in both directions. We simulated 2,000 tests of each kind
+below, where the true answer is known:
+
+| If the model picks... | True model effect | B4 − B2 says | causal-finder says |
+|---|---|---|---|
+| customers the campaign persuades | **+3.3 points** | −0.2 points: a good model looks useless | +3.4 points; the 95% interval contains the truth in 95% of tests |
+| customers who would have bought anyway | **−0.2 points** | +7.5 points: a model that adds nothing looks like a winner in every test | −0.3 points; the 95% interval contains the truth in 94% of tests, and 2% of tests call this model a winner |
+
+Points are percentage points of conversion. Some holdouts were contacted by
+mistake, as happens in practice. Dropping those customers, another common
+shortcut, overstated the good model's effect of contact by 0.8 points. Setup
+and full results:
+[campaign_shortcuts.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/campaign_shortcuts.md).
+
+Here is one such test, from data to answer:
+
+```python
+import causal_finder as cf
+from causal_finder.experiments import CampaignEstimator
+
+# 40,000 simulated customers; 5% of the rule's holdouts and 15% of the model's were contacted anyway
+ds = cf.simulate.worlds.campaign_2x2(
+    holdout_share=0.2, contamination={"rule": 0.05, "model": 0.15}, contamination_by="baseline", random_state=0
+)
+res = CampaignEstimator(ds.design, adjust="lin").fit(ds.data).estimate()
+
+rows = [
+    "campaign effect (rule), ITT",  # B2 - B1: +2.2 points
+    "campaign effect (model), ITT",  # B4 - B3: +6.4 points
+    "model effect (model - rule), ITT",  # the difference: +4.2 points (2.7 to 5.7)
+    "campaign groups (model - rule)",  # B4 - B2: -0.1 points, and marked causal=False
+]
+print(res.table().loc[rows, ["estimate", "ci_low", "ci_high", "causal"]])
+print(ds.truth.interaction["itt"])  # the true model effect: +3.4 points
+for check in res.diagnostics.warnings():  # who was contacted by mistake, and what that affects
+    print("-", check.message)
+```
+
+ITT is the effect of being assigned to the campaign. It stays valid when some
+holdouts are contacted. The full table also has the effect of actual contact
+(CACE). To use your own data, see the
+[campaign README](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/experiments/README.md).
+
+### What sets it apart
+
+Other libraries cover parts of this, often in more depth. This is what each
+one offers out of the box:
+
+| | causal-finder | DoWhy | EconML | CausalML | DoubleML |
+|---|---|---|---|---|---|
+| Rule-versus-model campaign test with contacted holdouts | **one estimator** | build from parts | build from parts | build from parts | build from parts |
+| Power and sample size for that test | **yes** | – | – | – | – |
+| Time to churn, with customers still active (censoring) | **yes** | – | – | – | – |
+| Who gets which offer | **within a budget and per-offer limits** | – | policy trees and forests | offer costs, no budget | policy trees |
+| Direct and spillover effects on a network | **yes** | – | – | – | – |
+| What one customer would have done (structural counterfactuals) | yes | yes | – | probability bounds | – |
+| Finding the causal graph | built in | through other packages | – | – | – |
+| Sensitivity to hidden confounding | yes | yes | yes | yes | yes |
+| Causal forests | – | through EconML | yes | yes | – |
+| Required dependencies | **4** | 13 | 11 | 18 | 10 |
+
+Checked on 23 December 2026 in the source code of DoWhy 0.14, EconML 0.17.1,
+CausalML 0.18.0 and DoubleML 0.11.5. "–" means we found no built-in
+support. "Build from parts" means the library has the instrumental-variable or
+regression pieces, and you combine the four groups yourself. If something here
+is wrong or out of date, please
+[open an issue](https://github.com/calvinnguyen8k/causal-finder/issues).
+
+### The evidence
+
+| Claim | Result | Source |
+|---|---|---|
+| Campaign effects are right | On 50 contaminated tests, the 95% interval for the model effect covers the truth in 96%. DoWhy gives the same estimates once you assemble the four groups by hand, so the gain is less work and built-in checks, not a different number. | [suite v2](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/suite/v2/LEADERBOARD.md) |
+| Intervals mean what they say | Coverage of 95% intervals is within the expected range in all 19 setups tested | [coverage](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/estimation_coverage.md) |
+| Uplift ranking is strong on simulated offers | The DR learner's ranking score (Qini against the truth, 1 is perfect) is 0.99, against 0.80 to 0.94 for EconML and CausalML. On the real Hillstrom e-mail test there is no detectable difference. | [suite v2](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/suite/v2/LEADERBOARD.md), [real data](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/suite/r1/LEADERBOARD.md) |
+| It can come close to a real experiment's answer, but not always | On LaLonde's job-training data with CPS controls, AIPW lands $139 from the experiment's $1,794. With PSID controls, where the groups barely overlap, it is $2,150 too high. The overlap check warns in both cases. | [real data](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/suite/r1/LEADERBOARD.md) |
+| Average effects match the leaders | On the confounded churn task, no detectable difference from EconML or DoWhy | [suite v2](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/suite/v2/LEADERBOARD.md) |
+
+The campaign, churn and offer results come from causal-finder's own simulated
+worlds, not from live campaigns.
+
+### When to use something else
+
+- **You need one mature, widely used estimator.** EconML, DoWhy, CausalML and
+  DoubleML have been around longer. causal-finder is alpha.
+- **You need a method we don't have:** causal forests (EconML, CausalML),
+  neural models (CausalML), difference in differences or regression
+  discontinuity (DoubleML), or root-cause analysis (DoWhy).
+- **Treated and untreated customers barely overlap and you need the average
+  effect.** On that task our default AIPW has a larger error (0.085) than
+  CausalML's X-learner (0.046).
+
 ## Install
 
 ```bash
