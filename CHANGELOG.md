@@ -20,7 +20,9 @@
   (`moved_holdouts`) and contact holdouts late (`late_contact`).
 - `benchmarks/leaky_holdouts/`: 461 simulated worlds of campaign tests with
   contacted holdouts, scored against pass marks fixed in advance.
-  Results in `benchmarks/results/leaky_holdouts/simulation.md`.
+  Results in `benchmarks/results/leaky_holdouts/simulation.md`. The same test
+  on Hillstrom's real e-mail customers, with holdouts and leaks built by us:
+  `benchmarks/results/leaky_holdouts/hillstrom.md`.
 - README: *Why causal-finder*, with a rule-versus-model campaign example, a
   comparison with DoWhy, EconML, CausalML and DoubleML, the evidence for each
   claim, and when to use something else.

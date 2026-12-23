@@ -4,7 +4,8 @@
 
     python benchmarks/leaky_holdouts/run.py simulation [--jobs 4]
     python benchmarks/leaky_holdouts/run.py simulation-recheck   # worlds that missed a mark, 40,000 new tests each
-    python benchmarks/leaky_holdouts/run.py simulation --dev   # 200 tests per world on development seeds; prints only
+    python benchmarks/leaky_holdouts/run.py hillstrom [--jobs 4]  # after benchmarks/suite/fetch.py
+    ... --dev   # 200 tests per world on development seeds; prints only
 
 A reported run uses 2,000 tests per world and seeds from 10,000, and writes
 ``benchmarks/results/leaky_holdouts/<step>.json`` and ``.md``. The pass marks
@@ -27,7 +28,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import causal_finder as cf  # noqa: E402
-from leaky_holdouts import simulation  # noqa: E402
+from leaky_holdouts import public, simulation  # noqa: E402
 
 OUT = Path(__file__).resolve().parents[1] / "results" / "leaky_holdouts"
 REPS, DEV_REPS = 2_000, 200
@@ -97,6 +98,65 @@ def describe(r: pd.Series) -> str:
     )
 
 
+def marks_1_and_2(holds: pd.DataFrame, useless: pd.DataFrame, describe) -> list[dict]:
+    """Coverage in every world whose assumptions hold, and false winners among useless models."""
+    worst, winner = holds.loc[holds["rollout.covers"].idxmin()], useless.loc[useless["rollout.adds"].idxmax()]
+    return [
+        mark(
+            1,
+            "Is the interval right?",
+            f"covers in {pct(worst['rollout.covers'])} or more of tests, over {len(holds)} worlds and sizes "
+            "(mark: at least 93.5%)",
+            worst["rollout.covers"] >= 0.935,
+            f"lowest: {describe(worst)}",
+        ),
+        mark(
+            2,
+            "Is a useless model declared a winner?",
+            f"in at most {pct(winner['rollout.adds'])} of tests, over {len(useless)} worlds and sizes "
+            "(mark: at most 3.5%)",
+            winner["rollout.adds"] <= 0.035,
+            f"highest: {describe(winner)}",
+        ),
+    ]
+
+
+def marks_table(marks: list[dict]) -> list[str]:
+    rows = [[m["mark"], m["question"], m["result"], "pass" if m["passed"] else "**miss**", m["detail"]] for m in marks]
+    return table(["#", "question", "result", "", "where"], rows)
+
+
+def by_leak(df: pd.DataFrame, keys: dict[str, str]) -> list[str]:
+    """Medians per group of worlds, the ITT against the rollout interval. ``keys``: column to its heading."""
+    rows = []
+    for names, g in df.groupby(list(keys), sort=False):
+        rows.append(
+            [
+                *names,
+                pts(g["truth"].median()),
+                pct(g["itt.covers"].median()),
+                pct(g["rollout.covers"].median()),
+                pct(g["itt.adds"].median()),
+                pct(g["rollout.adds"].median()),
+                f"{100 * g['itt.width'].median():.1f}",
+                f"{100 * g['rollout.width'].median():.1f}",
+            ]
+        )
+    return table(
+        [
+            *keys.values(),
+            "truth, points",
+            "ITT covers",
+            "rollout covers",
+            'ITT "adds"',
+            'rollout "adds"',
+            "ITT width",
+            "rollout width",
+        ],
+        rows,
+    )
+
+
 # ---------------------------------------------------------------------- simulation
 def run_simulation(jobs: int, reps: int, seed: int) -> dict:
     worlds = simulation.worlds()
@@ -119,29 +179,10 @@ def report_simulation(raw: dict, reps: int) -> tuple[str, dict]:
     adds = whole["verdict"].eq("adds").groupby(whole["campaign"], sort=False).mean()
     holds = df[df["assumptions_hold"]]
     useless = holds[holds["truth"] <= USELESS]
-    worst, winner = (
-        holds.loc[holds["rollout.covers"].idxmin()],
-        useless.loc[useless["rollout.adds"].idxmax()],
-    )
     good = "good model, 5% / 15% leak, 20,000 per arm"
     moved, clean = "5% of holdouts moved, 100,000 per arm", [c for c in simulation.CAMPAIGNS if c.startswith("clean")]
     marks = [
-        mark(
-            1,
-            "Is the interval right?",
-            f"covers in {pct(worst['rollout.covers'])} or more of tests, over {len(holds)} worlds and sizes "
-            "(mark: at least 93.5%)",
-            worst["rollout.covers"] >= 0.935,
-            f"lowest: {describe(worst)}",
-        ),
-        mark(
-            2,
-            "Is a useless model declared a winner?",
-            f"in at most {pct(winner['rollout.adds'])} of tests, over {len(useless)} worlds and sizes "
-            "(mark: at most 3.5%)",
-            winner["rollout.adds"] <= 0.035,
-            f"highest: {describe(winner)}",
-        ),
+        *marks_1_and_2(holds, useless, describe),
         mark(
             3,
             "Does it still find a good model?",
@@ -170,13 +211,7 @@ def report_simulation(raw: dict, reps: int) -> tuple[str, dict]:
         "",
         "## Pass marks",
         "",
-        *table(
-            ["#", "question", "result", "", "where"],
-            [
-                [m["mark"], m["question"], m["result"], "pass" if m["passed"] else "**miss**", m["detail"]]
-                for m in marks
-            ],
-        ),
+        *marks_table(marks),
         "",
         "Marks 4, 6 and 7 are checked elsewhere (planner, `tests/test_reference_iv.py`, Criteo).",
         "",
@@ -199,35 +234,7 @@ def report_simulation(raw: dict, reps: int) -> tuple[str, dict]:
         "",
     ]
     big = holds[(holds["n"] == max(simulation.SIZES)) & (holds["part"] == "main")]
-    rows = []
-    for (model, leak), g in big.groupby(["model", "leak"], sort=False):
-        rows.append(
-            [
-                model,
-                leak,
-                pts(g["truth"].median()),
-                pct(g["itt.covers"].median()),
-                pct(g["rollout.covers"].median()),
-                pct(g["itt.adds"].median()),
-                pct(g["rollout.adds"].median()),
-                f"{100 * g['itt.width'].median():.1f}",
-                f"{100 * g['rollout.width'].median():.1f}",
-            ]
-        )
-    lines += table(
-        [
-            "model",
-            "leak (rule / model)",
-            "truth, points",
-            "ITT covers",
-            "rollout covers",
-            'ITT "adds"',
-            'rollout "adds"',
-            "ITT width",
-            "rollout width",
-        ],
-        rows,
-    )
+    lines += by_leak(big, {"model": "model", "leak": "leak (rule / model)"})
     outside = df[(df["part"] == "main") & ~df["assumptions_hold"]]
     lines += [
         "",
@@ -297,7 +304,94 @@ def report_simulation(raw: dict, reps: int) -> tuple[str, dict]:
     return "\n".join(lines), summary
 
 
-STEPS = {"simulation": (run_simulation, report_simulation)}
+# ---------------------------------------------------------------------- public data
+def describe_public(r: pd.Series) -> str:
+    return (
+        f"{r['campaign']}, model picks {r['model']}, leak {r['leak']} by {r['who']}, "
+        f"{pct(r['undelivered'])} not reached, {r['n']:,} per arm"
+    )
+
+
+def run_public(load, sizes):
+    def run(jobs: int, reps: int, seed: int) -> dict:
+        campaigns = load(seed)
+        worlds = public.worlds([c.name for c in campaigns])
+        with Pool(jobs, initializer=public.use, initargs=(campaigns,)) as pool:
+            tasks = [(i, w, sizes, reps, seed) for i, w in enumerate(worlds)]
+            return {"worlds": [r for rows in pool.imap(public.run_world, tasks) for r in rows]}
+
+    return run
+
+
+def report_public(title: str, command: str, about: str):
+    def report(raw: dict, reps: int) -> tuple[str, dict]:
+        df = flat(raw["worlds"])
+        holds = df[df["assumptions_hold"]]
+        useless, outside = holds[holds["truth"] <= USELESS], df[~df["assumptions_hold"]]
+        marks = marks_1_and_2(holds, useless, describe_public)
+        lines = [
+            f"# Campaign tests with contacted holdouts: {title}",
+            "",
+            f"causal-finder {cf.__version__}, {reps:,} tests per world and size, 20% holdouts. Produced by "
+            f"`python benchmarks/leaky_holdouts/run.py {command}`. Design: docs/design.md, Section 10.12.",
+            "",
+            about,
+            "",
+            "**What is real and what is not.** The customers, their outcomes and their random assignment are real. The "
+            "rule and model arms, the holdouts and the leak were built by us, so this is not a real leaked campaign. "
+            "Contacted holdouts have the outcomes of real customers who were contacted. The true effect is known "
+            "because the rows are the whole population that tests are drawn from.",
+            "",
+            "## Pass marks",
+            "",
+            *marks_table(marks),
+            "",
+            "## Useless models",
+            "",
+            f"Worlds where the assumptions hold and the model's true advantage is at most 0.02 points ({len(useless)} "
+            "worlds and sizes).",
+            "",
+            *comparison(useless),
+            "",
+            "## All worlds whose assumptions hold",
+            "",
+            f"{len(holds)} of {len(df)} worlds and sizes. The response the contacted holdouts really had, against the "
+            f"others, ran from {min(min(r.values()) for r in df['response_needed']):.1f} to "
+            f"{max(max(r.values()) for r in df['response_needed']):.1f}; the stated range is 0 to 2.",
+            "",
+            *comparison(holds),
+            "",
+        ]
+        if len(outside):
+            lines += [
+                "## Contacted holdouts responded outside the stated range",
+                "",
+                f"{len(outside)} worlds and sizes. No pass mark.",
+                "",
+                *comparison(outside),
+                "",
+            ]
+        for n, g in df.groupby("n"):
+            lines += [f"## By leak, {n:,} customers per arm", "", "Medians over all worlds; widths in points.", ""]
+            lines += by_leak(g, {"campaign": "campaign", "model": "model picks", "leak": "leak (rule / model)"}) + [""]
+        return "\n".join(lines), {"marks": marks, "worlds": raw["worlds"]}
+
+    return report
+
+
+HILLSTROM = (
+    "Hillstrom's e-mail campaign (64,000 customers of a clothing shop, 2008; outcome: a visit within two weeks). A "
+    "third of the customers train the models. The rule picks the half with the highest past spend; the models pick the "
+    "half most likely to visit without an e-mail, or the half with the highest predicted uplift."
+)
+
+STEPS = {
+    "simulation": (run_simulation, report_simulation),
+    "hillstrom": (
+        run_public(public.hillstrom, public.HILLSTROM_SIZES),
+        report_public("Hillstrom", "hillstrom", HILLSTROM),
+    ),
+}
 
 
 def missed(rows: list[dict]) -> list[dict]:

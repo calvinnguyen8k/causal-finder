@@ -2143,6 +2143,22 @@ One pull request each. Done when all seven marks are reported, passed or not.
   every one of 18 such worlds with 2,000 tests each fails about 1 time in 40
   for a perfect interval.
 
+**Part 3: Hillstrom** (`run.py hillstrom`).
+
+- Men's and women's e-mail, each against no e-mail. A third of the customers
+  train a two-model logistic uplift learner; the rule (past spend) and the
+  models (visits expected without an e-mail, or uplift) each pick half of the
+  rest. The arms of a test may share customers, as in `campaign_2x2`.
+- Instead of drawing rows one by one, each arm is reduced to its cell
+  probabilities, which gives the same tests.
+- How strongly the leaked customers really responded is not set by us. It came
+  out between -0.2 and 2.9 times the others' response; 20 of 240 worlds and
+  sizes fell outside 0 to 2 and carry no mark.
+- **Result: marks 1 and 2 passed.** The interval covered in at least 94.0% of
+  tests and named a useless model a winner in at most 2.9%. In the same worlds
+  the ITT covered the rollout effect in as few as 14% of tests, and named a
+  useless model a winner in up to 81%.
+
 ---
 
 ## 11. Roadmap
