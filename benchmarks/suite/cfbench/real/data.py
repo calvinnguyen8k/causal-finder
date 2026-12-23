@@ -131,6 +131,30 @@ def hillstrom() -> pd.DataFrame:
     return f
 
 
+# ---------------------------------------------------------------------- Criteo (opt-in, non-commercial licence)
+CRITEO_ROWS = 13_979_592
+CRITEO_VISIT, CRITEO_TREATED = 0.046992, 0.85  # published with the data
+CRITEO_FEATURES = [f"f{i}" for i in range(12)]
+
+
+def criteo() -> pd.DataFrame:
+    """The users: ``f0`` to ``f11``, ``treatment`` (randomly assigned to advertising), ``exposure`` (an ad was
+    really shown), ``visit`` and ``conversion``. About 1 GB in memory, so it is not cached."""
+    flags = ["treatment", "exposure", "visit", "conversion"]
+    df = pd.read_csv(
+        sources.path("criteo", "criteo-research-uplift-v2.1.csv.gz"),
+        dtype=dict.fromkeys(CRITEO_FEATURES, "float32") | dict.fromkeys(flags, "int8"),
+    )
+    if len(df) != CRITEO_ROWS:
+        raise ValueError(f"Criteo has {len(df)} rows, expected {CRITEO_ROWS}")
+    for col, published, digits in (("visit", CRITEO_VISIT, 6), ("treatment", CRITEO_TREATED, 2)):
+        if round(float(df[col].mean()), digits) != published:
+            raise ValueError(f"Criteo's mean {col} is {df[col].mean():.6f}, published {published}")
+    if df.loc[df["treatment"] == 0, "exposure"].any():
+        raise ValueError("Criteo has exposed users in the control group")
+    return df
+
+
 # ---------------------------------------------------------------------- Sachs
 SACHS_VARIABLES = ["Raf", "Mek", "Plcg", "PIP2", "PIP3", "Erk", "Akt", "PKA", "PKC", "P38", "Jnk"]
 # The 17-arc consensus graph of Sachs et al. (2005), as distributed by bnlearn (dag.sachs):

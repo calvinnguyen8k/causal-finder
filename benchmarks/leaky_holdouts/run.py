@@ -6,6 +6,7 @@
     python benchmarks/leaky_holdouts/run.py simulation-recheck   # worlds that missed a mark, 40,000 new tests each
     python benchmarks/leaky_holdouts/run.py hillstrom [--jobs 4]  # after benchmarks/suite/fetch.py
     python benchmarks/leaky_holdouts/run.py planner [--jobs 4]     # the same; does power() keep its promise?
+    python benchmarks/leaky_holdouts/run.py criteo [--jobs 4]      # after fetch.py --sources criteo (non-commercial)
     ... --dev   # 200 tests per world on development seeds; prints only
 
 A reported run uses 2,000 tests per world and seeds from 10,000, and writes
@@ -313,10 +314,10 @@ def describe_public(r: pd.Series) -> str:
     )
 
 
-def run_public(load, sizes):
+def run_public(load, sizes, undelivered):
     def run(jobs: int, reps: int, seed: int) -> dict:
         campaigns = load(seed)
-        worlds = public.worlds([c.name for c in campaigns])
+        worlds = public.worlds([c.name for c in campaigns], undelivered)
         with Pool(jobs, initializer=public.use, initargs=(campaigns,)) as pool:
             tasks = [(i, w, sizes, reps, seed) for i, w in enumerate(worlds)]
             return {"worlds": [r for rows in pool.imap(public.run_world, tasks) for r in rows]}
@@ -324,12 +325,16 @@ def run_public(load, sizes):
     return run
 
 
-def report_public(title: str, command: str, about: str):
+def report_public(title: str, command: str, about: str, confirmation: bool = False):
     def report(raw: dict, reps: int) -> tuple[str, dict]:
         df = flat(raw["worlds"])
         holds = df[df["assumptions_hold"]]
         useless, outside = holds[holds["truth"] <= USELESS], df[~df["assumptions_hold"]]
         marks = marks_1_and_2(holds, useless, describe_public)
+        if confirmation:
+            both = [m["passed"] for m in marks]
+            result = f"marks 1 and 2: {' and '.join('pass' if p else 'miss' for p in both)}, in the only run made"
+            marks.append(mark(7, "Does it hold on data nobody tuned on?", result, all(both), "both marks above"))
         lines = [
             f"# Campaign tests with contacted holdouts: {title}",
             "",
@@ -452,11 +457,25 @@ HILLSTROM = (
     "half most likely to visit without an e-mail, or the half with the highest predicted uplift."
 )
 
+CRITEO = (
+    "Criteo's randomised advertising tests (14 million users; outcome: a visit; licence CC BY-NC-SA 4.0, "
+    "non-commercial). Users were assigned to advertising or to none at random, but few of those assigned were really "
+    "shown an ad. That non-delivery is real, and contact here means an ad was shown. A holdout who leaks is treated "
+    "like an assigned user, so the leak rates below are shares of holdouts treated that way, and far fewer were shown "
+    "an ad. A third of the users train the models. The rule picks a random half; the models pick the half most likely "
+    "to visit without advertising, or the half with the highest predicted uplift. No choice was made after looking at "
+    "these data."
+)
+
 STEPS = {
     "simulation": (run_simulation, report_simulation),
     "hillstrom": (
-        run_public(public.hillstrom, public.HILLSTROM_SIZES),
+        run_public(public.hillstrom, public.HILLSTROM_SIZES, (0.0, 0.1)),
         report_public("Hillstrom", "hillstrom", HILLSTROM),
+    ),
+    "criteo": (
+        run_public(public.criteo, public.CRITEO_SIZES, (0.0,)),
+        report_public("Criteo", "criteo", CRITEO, confirmation=True),
     ),
     "planner": (run_planner, report_planner),
 }
@@ -542,6 +561,8 @@ def main(argv=None) -> int:
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--dev", action="store_true", help="few tests on development seeds; prints and writes nothing")
     a = ap.parse_args(argv)
+    if a.step == "criteo" and a.dev:
+        ap.error("Criteo is the confirmation data: run once, with the code frozen. Develop on hillstrom")
     if a.step == "simulation-recheck":
         recheck_simulation(a.jobs)
         return 0

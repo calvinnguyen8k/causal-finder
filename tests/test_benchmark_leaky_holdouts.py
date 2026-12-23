@@ -5,12 +5,13 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 
 BENCHMARKS = Path(__file__).resolve().parents[1] / "benchmarks"
 sys.path.insert(0, str(BENCHMARKS))
 
-from leaky_holdouts import engine, public, simulation  # noqa: E402
+from leaky_holdouts import engine, public, run, simulation  # noqa: E402
 
 
 def known_arm(response: float, leak: float = 0.1, delivered: float = 0.8) -> engine.Arm:
@@ -115,6 +116,43 @@ def test_public_campaign_scores_customers_it_did_not_train_on():
     assert row["effects"]["model"] == pytest.approx(0.9 * 0.4, abs=0.03)
     assert row["effects"]["rule"] == pytest.approx(0.9 * 0.2, abs=0.03)
     assert row["readings"]["rollout"]["covers"] >= 0.93 and row["readings"]["rollout"]["adds"] > 0.95
+
+
+def made_up_criteo(tmp_path, monkeypatch, exposed_controls=False) -> None:
+    """A small file with Criteo's columns; the real one is opt-in and never used in tests."""
+    from cfbench.real import data, sources
+
+    rng = np.random.default_rng(0)
+    n = 40_000
+    df = pd.DataFrame(rng.normal(size=(n, 12)).round(3), columns=data.CRITEO_FEATURES)
+    df["treatment"] = (np.arange(n) % 20 < 17).astype(int)
+    df["conversion"] = 0
+    df["exposure"] = ((rng.random(n) < 0.3) & (exposed_controls | (df["treatment"] == 1))).astype(int)
+    df["visit"] = (rng.random(n) < 0.05 + 0.3 * df["exposure"]).astype(int)
+    (tmp_path / "criteo").mkdir()
+    df.to_csv(tmp_path / "criteo" / "criteo-research-uplift-v2.1.csv.gz", index=False)
+    monkeypatch.setattr(sources, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(data, "CRITEO_ROWS", n)
+    monkeypatch.setattr(data, "CRITEO_VISIT", round(df["visit"].mean(), 6))
+
+
+def test_criteo_campaign_has_real_non_delivery(tmp_path, monkeypatch):
+    made_up_criteo(tmp_path, monkeypatch)
+    (campaign,) = public.criteo(0)
+    world = {"model": "uplift", "leak": "5% / 15%", "who": "random", "undelivered": 0.0}
+    arm = public.build_arms(campaign, world, np.random.default_rng(0))["model"]
+    assert arm.campaign[1].sum() == pytest.approx(0.3, abs=0.02)  # few of those assigned were shown an ad
+    assert arm.holdout[1].sum() == pytest.approx(0.15 * 0.3, abs=0.01)
+    assert arm.rollout == pytest.approx(0.3 * 0.3, abs=0.02)
+
+
+def test_criteo_loader_and_runner_refuse_misuse(tmp_path, monkeypatch, capsys):
+    made_up_criteo(tmp_path, monkeypatch, exposed_controls=True)
+    with pytest.raises(ValueError, match="exposed users in the control group"):
+        public.criteo(0)
+    with pytest.raises(SystemExit):  # no trial runs on the confirmation data
+        run.main(["criteo", "--dev"])
+    assert "run once" in capsys.readouterr().err
 
 
 def test_committed_results_are_a_full_run_on_reported_seeds():

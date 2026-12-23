@@ -108,7 +108,7 @@ class PublicCampaign:
         return arm_from_rows(self.y[rows], self.treated[rows], self.contacted[rows], types)
 
 
-def worlds(campaigns: list[str], undelivered=(0.0, 0.1)) -> list[dict]:
+def worlds(campaigns: list[str], undelivered: tuple[float, ...]) -> list[dict]:
     out = []
     for name, picks, leak, missed in product(campaigns, PICKS, LEAK_RATES, undelivered):
         for who in ("random",) if leak == "none" else WHO:
@@ -174,3 +174,24 @@ def hillstrom(seed: int) -> list[PublicCampaign]:
         X, history = d[covs].to_numpy(dtype=float), d["history"].to_numpy(dtype=float)
         out.append(PublicCampaign(name, X, d["visit"].to_numpy(dtype=int), treated, treated, history, seed))
     return out
+
+
+# ---------------------------------------------------------------------- Criteo
+CRITEO_SIZES = (20_000, 100_000, 1_000_000)
+
+
+def criteo(seed: int) -> list[PublicCampaign]:
+    """Advertising against none; outcome: visit; contact: an ad was really shown.
+
+    A holdout who leaks is treated like an assigned user, so is shown an ad
+    only as often as assigned users were. The rule picks at random: the
+    features are anonymous, so there is no business rule to imitate.
+    """
+    from cfbench.real.data import CRITEO_FEATURES
+    from cfbench.real.data import criteo as load
+
+    df = load()
+    X, y = df[CRITEO_FEATURES].to_numpy(), df["visit"].to_numpy()
+    treated, exposed = df["treatment"].to_numpy(), df["exposure"].to_numpy()
+    random_picks = np.random.default_rng([seed, 6]).random(len(df))
+    return [PublicCampaign("advertising", X, y, treated, exposed, random_picks, seed)]
