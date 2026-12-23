@@ -1467,7 +1467,7 @@ arms; if the arms have different contamination or non-delivery rates, their
 complier populations differ, and the result warns that the CACE interaction
 mixes the model's targeting with that difference.
 
-*Proposed change (2026-12-23): Section 10.12 adds the rollout effect, because
+*Change (2026-12-23): Section 10.12 adds the rollout effect, because
 the ITT interaction answers for the test as run, not for a rollout, when the
 arms leak at different rates.*
 
@@ -1843,8 +1843,8 @@ resources.
 
 ### 10.12 Impact when holdouts leak (Phase 10, flagship)
 
-*Status: proposed 2026-12-23, not built. Open question 11 lists the choices to
-make.*
+*Status: accepted 2026-12-23 (PR 46, with Open question 11's defaults); being
+built in the order of 10.12.9. "As built" notes are at the end.*
 
 **The problem.** Calvin's choice for the next phase: "reliable measurement of
 incremental model-driven campaign impact under imperfect holdout compliance".
@@ -2100,6 +2100,25 @@ opened.
 
 One pull request each. Done when all seven marks are reported, passed or not.
 
+#### 10.12.10 As built
+
+**Part 1: estimator and verdict.** As above, with these details.
+
+- `"rollout"` is in the default `estimands`. The estimate is always at
+  `λ = 1`, so `leaked_response` must contain 1.
+- `contact_errors` also takes `"rate"`, the holdouts' (or campaign group's)
+  contact rate itself, for contacts that were never recorded. With missing or
+  doubtful records the CACE row is the ITT over the corrected difference in
+  contact rates, with an interval over the ranges, instead of two-stage least
+  squares.
+- "Do not use" for balance needs the existing check to warn (a standardised
+  difference above 0.1) **and** a Bonferroni p-value below 0.001. On the
+  first condition alone, small sound tests would be refused by chance.
+- "Do not use" is also the verdict when the records allow that holdouts were
+  contacted as often as the campaign group.
+- `res.mde()` leaves rollout rows out: their interval is not a multiple of a
+  standard error.
+
 ---
 
 ## 11. Roadmap
@@ -2309,8 +2328,8 @@ after the section is accepted. Done when the conditions in 9.2.8 hold.
 
 Calvin's flagship problem, chosen 2026-12-23 ahead of further algorithms:
 credible campaign and model effects when some holdouts were contacted
-(Section 10.12). Simulation and public data only. Proposed; built in the order
-of Section 10.12.9 once the section is accepted.
+(Section 10.12). Simulation and public data only. Accepted 2026-12-23; built in
+the order of Section 10.12.9.
 
 ---
 
@@ -2374,8 +2393,8 @@ of Section 10.12.9 once the section is accepted.
     - **Zenodo**: publish `cfbench-r1` with our indices, checksums and
       results only (no third-party data)? Default: yes, from Calvin's
       account as before.
-11. **Campaign impact when holdouts leak (proposed 2026-12-23, Section
-    10.12).** Accepting the section accepts these defaults:
+11. **Campaign impact when holdouts leak (decided 2026-12-23, Section
+    10.12).** Calvin accepted these defaults with PR 46:
     - **Lead number**: the rollout effect leads the report when holdouts
       leaked; ITT and CACE stay in the table. Default: yes.
     - **Range for leaked customers' response**: 0 to 2 times the compliers'

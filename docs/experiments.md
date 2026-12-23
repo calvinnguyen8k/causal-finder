@@ -82,6 +82,8 @@ model effect compare different populations.
 | `relative lift (arm), ITT` | ITT / holdout rate (binary outcomes; delta-method error) | yes | A1 |
 | `incremental total (arm), ITT` | ITT × customers in the campaign group | yes | A1 |
 | `campaign effect (arm), CACE` | effect of contact on compliers | yes | A1, exclusion, monotonicity |
+| `campaign effect (arm), rollout` | the campaign as delivered against contacting nobody; interval over `leaked_response` | yes | A1, exclusion, monotonicity, response of contacted holdouts in the stated range |
+| `model effect (arm − ref), rollout` | difference in rollout effects: what rolling out the model's picks adds over the rule's | yes | the same, and A2 |
 | `model effect (arm − ref), ITT` | difference in campaign effects: the targeting policies as executed | yes | A1, A2 |
 | `model effect (arm − ref), CACE` | difference in complier effects | yes, but compares different complier groups when compliance differs | A1, A2, exclusion, monotonicity |
 | `selection difference (arm − ref), holdouts` | B3 − B1: who each method picked | **no** | — |
@@ -103,6 +105,26 @@ arms share one robust covariance, the model effect's error is right also when
 clusters (`cluster=`, for example a customer in several waves) span arms; with
 independent arms it equals the two arms' errors combined.
 
+## When holdouts were contacted: which number decides
+
+A contacted holdout is an accident of the test. A rollout has no holdouts, so
+its effect is the campaign against contacting nobody. With contact rates `p1`
+(campaign) and `p0` (holdouts) in an arm,
+
+`rollout = ITT × (1 + r × p0 / (p1 − p0))`,
+
+where `r` is how strongly contacted holdouts responded relative to compliers.
+At `r = 0` this is the ITT, at `r = 1` the CACE times the delivery rate. `r` is
+not identified, so the interval covers `leaked_response` (0 to 2 by default),
+each arm on its own. If the arms leaked at different rates, the ITT model
+effect can be positive for a model that adds nothing, and more customers make
+that error more certain, not less.
+
+`res.verdict()` turns the rows into fixed answers, including "cannot say" and
+"do not use". Usage, incomplete contact records and failure modes are in the
+[experiments README](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/experiments/README.md#when-holdouts-were-contacted-the-rollout-effect-and-the-verdict);
+the reasoning is in [design.md](design.md), Section 10.12.
+
 ## Checks
 
 | Check | Warns when |
@@ -116,6 +138,7 @@ independent arms it equals the two arms' errors combined.
 | `contamination_gap[arm − ref]` | contamination differs between arms (p below 0.05 and more than 0.5 points) |
 | `cace_interaction[arm − ref]` | complier shares differ by more than 2 points |
 | `arm_overlap` | some customers were picked by more than one method (`selected_by_both`) |
+| `contact_records[arm]` | some customers have no contact record; the CACE and rollout intervals then cover both extremes |
 | `timing` | contacts dated before assignment or after the outcome window |
 
 ## Failure modes

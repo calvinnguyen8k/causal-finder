@@ -15,8 +15,9 @@ docs/design.md, Section 10.7. Every customer has a baseline probability of
 the outcome without contact, an uplift from contact, a compliance type
 (complier, always-taker, never-taker, defier) and potential outcomes under
 each assignment and contact, so every estimand is known exactly: per-arm ITT
-and CACE, the contact effect over everyone (not identified from the data),
-the model effect on each scale, and what per-protocol and as-treated
+and CACE, the rollout effect (the campaign as delivered against contacting
+nobody), the contact effect over everyone (not identified from the data), the
+model effect on each scale, and what per-protocol and as-treated
 comparisons converge to.
 """
 
@@ -343,6 +344,7 @@ def campaign_2x2(
                 "itt_contact": itt_d,
                 "cace": float(g.loc[comp, "contact_effect"].mean()) if comp.any() else np.nan,
                 "wald_limit": itt / itt_d if itt_d != 0 else np.nan,
+                "rollout": float((p11 - p10)[d1a].sum() / len(g)),  # as delivered, against contacting nobody
                 "contact_effect_all": float(g["contact_effect"].mean()),
                 "holdout_mean": float(g["p_if_holdout"].mean()),
                 "campaign_mean": float(g["p_if_campaign"].mean()),
@@ -358,6 +360,7 @@ def campaign_2x2(
     inter = {
         "itt": float(per_arm.loc["model", "itt"] - per_arm.loc["rule", "itt"]),
         "cace": float(per_arm.loc["model", "cace"] - per_arm.loc["rule", "cace"]),
+        "rollout": float(per_arm.loc["model", "rollout"] - per_arm.loc["rule", "rollout"]),
         "selection_difference": float(per_arm.loc["model", "holdout_mean"] - per_arm.loc["rule", "holdout_mean"]),
         "campaign_group_difference": float(
             per_arm.loc["model", "campaign_mean"] - per_arm.loc["rule", "campaign_mean"]

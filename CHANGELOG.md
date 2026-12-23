@@ -3,6 +3,19 @@
 ## Unreleased
 
 ### Added
+- `CampaignEstimator` estimates the **rollout effect** when contact is
+  recorded: what the campaign adds, as delivered, against contacting nobody.
+  When holdouts were contacted anyway, the ITT is too small for that question,
+  and by more in the arm that leaked more, so a useless model can look like a
+  winner. How strongly contacted holdouts responded is not identified, so the
+  interval covers a stated range (`leaked_response`, 0 to 2 times the others'
+  response by default). `CampaignResult.rollout` holds the details.
+  Design: docs/design.md, Section 10.12.
+- `CampaignResult.verdict()`: "adds", "reduces", "cannot say" or "do not use",
+  for each arm and for the model, by fixed rules.
+- `CampaignEstimator` accepts missing contact records, and `contact_errors=`
+  for records known to be incomplete or wrong.
+- `campaign_2x2` truth includes the rollout effect.
 - README: *Why causal-finder*, with a rule-versus-model campaign example, a
   comparison with DoWhy, EconML, CausalML and DoubleML, the evidence for each
   claim, and when to use something else.
@@ -10,7 +23,13 @@
   campaign test get wrong, on 4,000 simulated tests with known answers.
   Results in `benchmarks/results/campaign_shortcuts.md`.
 
+### Fixed
+- `CampaignEstimator` raised `ZeroDivisionError` on a contaminated test with
+  neither covariates nor a model score.
+
 ### Changed
+- `CampaignEstimator`'s default table has extra rows (the rollout effect); the
+  existing rows and their values are unchanged.
 - The real-data leaderboard (`benchmarks/results/suite/r1/`) uses the
   corrected IPW and AIPW of 0.3.1. LaLonde, IHDP and `hillstrom-uplift` were
   rerun; the other tasks are carried over from 0.3.0 and labelled. The suite's README now explains
