@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-23)
+
+Campaign tests whose holdouts were contacted anyway: what a rollout would
+really add, how sure the test is, and how to plan for it.
+
+Existing estimates are unchanged. `CampaignEstimator`'s default table has new
+rows, and `report()` has a new verdict table at the top of its answer.
 
 ### Added
 - `CampaignEstimator` estimates the **rollout effect** when contact is
