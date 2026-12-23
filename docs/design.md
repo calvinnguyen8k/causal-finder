@@ -1467,6 +1467,10 @@ arms; if the arms have different contamination or non-delivery rates, their
 complier populations differ, and the result warns that the CACE interaction
 mixes the model's targeting with that difference.
 
+*Proposed change (2026-12-23): Section 10.12 adds the rollout effect, because
+the ITT interaction answers for the test as run, not for a rollout, when the
+arms leak at different rates.*
+
 ### 10.4 Diagnostics
 
 Each is a `Check` on the result (Section 3.7):
@@ -1837,6 +1841,265 @@ planned holdout share, holdout mean, contamination, non-delivery and
 first-stage F). The HTML page is standalone, with no scripts and no external
 resources.
 
+### 10.12 Impact when holdouts leak (Phase 10, flagship)
+
+*Status: proposed 2026-12-23, not built. Open question 11 lists the choices to
+make.*
+
+**The problem.** Calvin's choice for the next phase: "reliable measurement of
+incremental model-driven campaign impact under imperfect holdout compliance".
+In plain words: some holdout customers were contacted anyway; what did the
+campaign add, and did the model add anything on top of the rule? This section
+proposes one new quantity, one verdict, and a test plan whose pass marks are
+set before anything is run. It adds no new family of algorithms.
+
+**Scope.** Two sources of evidence: simulation and public data. Real campaign
+data is out of scope (Calvin, 2026-12-23). So whatever the results, the library
+may not claim to be proven on a live campaign.
+
+#### 10.12.1 What is missing today
+
+Section 10.3 calls the ITT model effect "the policy-relevant number". That
+holds for the test as it was run, not for the decision that follows it. A
+leaked holdout is an accident of the test. When the campaign is rolled out
+there is no holdout to leak, so the decision needs the effect of running the
+campaign against contacting nobody. When holdouts leak, neither current
+number is that:
+
+| Number | What it measures | Problem for a rollout decision |
+|---|---|---|
+| ITT | campaign group against a partly contacted holdout group | too small, by more in the arm that leaks more, so **a leak gap alone can create or hide a model effect** |
+| CACE | effect of contact on compliers only | leaves out the customers who leaked and ignores delivery; the two arms' compliers can be different kinds of customer |
+
+A probe with today's code shows the size of it. The model here picks almost
+the same customers as the rule, so it adds nothing (true difference 0.01
+points). Holdouts leak at random, 15% in the rule arm and 5% in the model arm:
+
+| Customers per arm (20% holdout) | ITT model effect, true value | Useless model declared a winner by the ITT interval |
+|---|---|---|
+| 20,000 | +0.29 points | 5.8% of 400 tests |
+| 100,000 | +0.28 points | 13% of 200 tests |
+| 500,000 | +0.28 points | about 39% (normal approximation, not simulated) |
+
+The nominal rate is 2.5%, and a bigger test makes it worse, because the ITT
+gap is real and only its reading is wrong. The error also goes the other way:
+with a good model whose arm leaks 15% against 5%, the ITT is +3.3 points and
+the effect of rolling out is +4.2, and at 100,000 customers per arm the ITT
+interval contains the rollout value in 28% of tests.
+
+#### 10.12.2 The proposed quantity: the rollout effect
+
+For one arm, `rollout = E[Y(contact as delivered to the campaign group)] −
+E[Y(no contact)]`, per targeted customer. The model effect on this scale is
+the model arm's rollout effect minus the rule arm's. Each arm keeps all its
+customers and its own delivery rate, so the comparison no longer depends on
+who the compliers are.
+
+With `p1` and `p0` the contact rates in the campaign and holdout groups, and
+under the CACE's assumptions (10.3), compliers are a share `p1 − p0` and
+leaked customers (always-takers) a share `p0`. The data identify the
+compliers' effect. They do **not** identify the effect on leaked customers,
+because nobody saw them without contact. Write that effect as `λ` times the
+compliers' effect. Then
+
+`rollout(λ) = ITT × (1 + λ × p0 / (p1 − p0))`
+
+- `λ = 0`: leaked customers gained nothing. The rollout effect is the ITT.
+- `λ = 1`: they gained as much as compliers. The rollout effect is
+  `CACE × p1`.
+- No leak (`p0 = 0`): the rollout effect is the ITT whatever `λ` is, so
+  clean tests are unchanged.
+
+Reported for every arm and for the model effect:
+
+1. the estimate at `λ = 1`, labelled as an assumption;
+2. an interval over a stated range of `λ`, proposed default 0 to 2, each arm
+   with its own `λ`. It runs from the lowest 95% limit to the highest over the
+   range, so it covers at 95% or more whenever the true values are in the range;
+3. the break-even `λ` (the same in both arms) at which the model effect
+   changes sign, if there is one;
+4. on request, for a yes/no outcome, bounds that assume nothing about `λ`.
+   Their width is the leak rate, so 5% and 15% leaks give a 20-point-wide
+   answer. They are honest and usually useless.
+
+Errors come from the joint covariance of the ITT and both contact rates
+(delta method). The idea is not new: Chen, Flores and Flores-Lagunes
+(2018) go from compliers to everyone with bounds, in the Job Corps trial, and
+Aronow and Carnegie (2013) do it by reweighting compliers on covariates.
+
+**A leak costs precision that more customers cannot buy back.** With an
+8-point campaign effect in both arms, full delivery, and leaks of 5% and 15%,
+the range 0 to 2 alone moves the model effect by about ±1.6 points. No sample
+size shrinks that. The planner (10.9) should say so before a campaign runs:
+`power(plan, estimand="rollout")` returns the smallest model effect the test
+could ever confirm at the planned leak rates.
+
+#### 10.12.3 Wrong or missing contact records
+
+The ITT does not use contact records, so it is unaffected. The CACE and the
+rollout effect are. If the holdout list misses contacts, `p0` looks too small
+and the rollout effect is understated: with a true leak of 15% recorded as 5%
+and full delivery, the correction at `λ = 1` is ×1.05 instead of ×1.18.
+
+- `contacted` may hold missing values. They are counted as all contacted and
+  as none contacted, and the interval covers both.
+- `contact_errors=` states a range for the share of contacts missed and
+  falsely recorded, per group; the interval runs over it as it does over `λ`.
+- If holdout contacts were never recorded, the user must give a leak range.
+  Without one, only the ITT is reported.
+
+#### 10.12.4 Verdict, including "cannot say"
+
+`res.verdict()` gives one line per arm and one for the model, by fixed rules:
+
+| Verdict | Rule |
+|---|---|
+| adds / reduces | the whole interval over the `λ` range is above / below zero |
+| cannot say: too few customers | the interval at `λ = 1` already includes zero |
+| cannot say: depends on the leaked holdouts | the interval at `λ = 1` excludes zero, the one over the range does not; the break-even `λ` is shown |
+| do not use | the sample ratio, holdout balance or timing check fails (all numbers), or the first stage is weak (CACE and rollout only) |
+
+Numbers are still shown under "do not use", next to the reason. `better=`
+says which direction is good, as in `report()`.
+
+**What no verdict can catch.** These go on the result as assumptions:
+
+- The business team **moved** contacted holdouts into the campaign group and
+  the file shows only the final group. Randomisation is then broken and the
+  ITT is wrong too. The sample ratio check sees it only when enough moved: if
+  5% of holdouts moved, it fires in 58% of tests with 20,000 customers per
+  arm and in all with 100,000 (400 draws each). Ask for the original
+  assignment list.
+- Being a holdout changed something besides this contact (exclusion fails),
+  or leaked customers got a different contact, or got it late.
+- Considered and left out: a formal test of the instrument's assumptions
+  (Kitagawa, 2015). In a simplified version, 60 tests each with 1 and 3-point
+  exclusion violations and with 5% and 20% defiers gave no rejection at all.
+  A check that never fires would only reassure.
+
+#### 10.12.5 Interface
+
+```python
+# template: proposed interface, not built yet
+res = cf.experiments.CampaignEstimator(
+    design,
+    estimands=("itt", "cace", "rollout"),   # "rollout" is new
+    leaked_response=(0.0, 2.0),             # range for λ; or {arm: (low, high)}
+    contact_errors=None,                    # or {"holdout": {"missed": (0.0, 0.05)}}
+).fit(data).estimate()
+res.row("model effect (model - rule), rollout")   # estimate at λ = 1, interval over the range
+res.verdict(better="higher")
+cf.experiments.power(plan, estimand="rollout", leaked_response=(0.0, 2.0))
+```
+
+Existing rows, names and values do not change. `report()` leads with the
+rollout effect when it was estimated and holdouts leaked. No new dependency.
+
+#### 10.12.6 Evidence step 1: simulation
+
+`campaign_2x2` gains the true rollout effect and three knobs: contact-record
+errors, holdouts moved to the campaign group, and late contact. The grid:
+
+| Worlds | Purpose |
+|---|---|
+| useless model (`rule_like`), sure-things model, responders model | false winners, and real ones |
+| leaks of 0, 5% and 15%, equal and unequal between arms; who leaks: random, by model score, by baseline | the main problem |
+| leaked customers respond 0, 1, 2 and 3 times as strongly | 3 is outside the default range on purpose |
+| non-delivery, equal and unequal | complier mix |
+| record errors inside and outside the stated range | 10.12.3 |
+| moved holdouts, exclusion violation, defiers, late contact | cases where the method should fail or refuse |
+
+2,000 tests per world, at 20,000 and 100,000 customers per arm. Every world is
+scored for the rollout effect and, side by side, for the ITT, CACE,
+per-protocol, as-treated and B4 − B2 readings.
+
+#### 10.12.7 Evidence step 2: public data
+
+**What exists.** The search for this section found no public dataset with the
+B1 to B4 design, and no public marketing test with leaked holdouts. So real customers and outcomes are
+available, but the groups and the leak have to be built by us:
+
+| Dataset | Real | Built by us | Role |
+|---|---|---|---|
+| Hillstrom (64,000 customers, already in track r1) | customers, randomised e-mail, visits | rule and model arms, holdouts, leak | development; one near-zero and one clearly positive model effect |
+| Criteo v2.1 (about 14 million users) | users, randomised ad assignment, visits, and **real non-delivery**: about 3.65% of assigned users saw an ad, no control user did (Rahier et al., 2020) | the same, including the holdout leak, since Criteo has none | confirmation, run once |
+| Job Corps (9,240 people; R package `causalweight`, MIT) | a **real leak**: 51% of controls got training in year one, 85% of those assigned | nothing | worked example only; the right answer is unknown |
+
+**How a leak is built without inventing outcomes.** Every customer in the
+source has a real outcome under the arm they were randomised to.
+
+1. Split the rows. Train the model on one part; use only the other part below.
+   The rule and the model each pick from it.
+2. Give each customer a fixed type (complier, leaked, not reached), by a rule
+   that may depend on their covariates.
+3. Draw a test: pick a type, pick holdout or campaign at random, then draw a
+   real row of that type **whose real arm matches the contact that customer
+   would get**. A leaked holdout is thus a real customer who really was
+   e-mailed.
+
+The rows act as the population, so the true rollout effect is known exactly
+(a difference of row means), and tests of any size can be drawn. This differs
+from `hillstrom-confounded` (9.2.2), whose benchmark is itself an estimate.
+
+**What a probe on Hillstrom showed** (men's e-mail, rule = highest past spend,
+1,000 tests each):
+
+- The two targeting models tried hardly beat the rule: 8.0 and 8.6 points
+  against 8.1, with standard errors of about 0.6. So the men's e-mail can test
+  false winners, not power. The women's e-mail can test power: +7.3 points for
+  past buyers of women's goods, +1.1 for the others.
+- Rule against rule with 15% and 5% leaks at 100,000 per arm: the ITT declares
+  a winner in 23% of tests (true difference −0.15 points). The range interval
+  declared none.
+- With leaks aimed at likely visitors, leaked customers responded 0.8 to 1.7
+  times as strongly as compliers. The estimate at `λ = 1` then covered in only
+  71% to 95% of tests, and the range in over 99%. That is why the verdict uses
+  the range.
+- The price: with leaks of 5% and 15%, the range interval named a winner or
+  loser in at most 0.5% of tests. The true differences there were all under one
+  point, so that is the honest answer.
+
+**Independence, stated plainly.** The customers, outcomes and effects are not
+ours. The arms and leaks are. This shows the method works on real customer
+behaviour under leaks we designed. It does not show that real leaks look like
+ours. No Hillstrom or Criteo result will be described as a real leaked campaign.
+
+#### 10.12.8 Pass marks, fixed before the runs
+
+Accepting this section fixes them. With 2,000 tests per world, 3 Monte Carlo
+standard errors are 1.5 points at 95% and 1.0 point at 2.5%.
+
+| # | Question | Pass mark |
+|---|---|---|
+| 1 | Is the interval right? | rollout interval (over the range) covers the truth in at least 93.5% of tests, in **every** world whose assumptions hold |
+| 2 | Is a useless model declared a winner? | in at most 3.5% of tests, in every such world where the true rollout model effect is at most 0.02 points, at both sizes |
+| 3 | Does it still find a good model? | "adds" in at least 80% of tests in the `responders` world with 5% and 15% leaks and 20,000 per arm (probe: 95%, against 99% for the ITT) |
+| 4 | Is the planner right? | simulated rate of "adds" within 3 Monte Carlo standard errors of the predicted power, including the women's e-mail case |
+| 5 | Is bad data refused? | "do not use" in at least 95% of tests with 5% of holdouts moved at 100,000 per arm; in at most 1% of clean tests |
+| 6 | Does the arithmetic agree? | `rollout` at `λ = 1` equals `linearmodels` two-stage least squares times the delivery rate, to 1e-8 |
+| 7 | Does it hold on data nobody tuned on? | marks 1 and 2 on Criteo, run once with the code frozen |
+
+Worlds built to break the assumptions have no pass mark. Their bias and
+coverage are published in the same table as the passes.
+
+**If a mark is missed**, the miss stays in the results file. A fix is developed
+on other seeds and rerun on fresh ones. Pass marks do not move after a run.
+Development uses seeds 0 to 999 and reported runs start at 10,000. The probes
+above used Hillstrom, so it counts as development data. Criteo has not been
+opened.
+
+#### 10.12.9 Build plan, after acceptance
+
+1. Rollout effect, contact-record ranges and verdict in `CampaignEstimator`,
+   with reference tests.
+2. Simulator knobs, the step 1 grid and its results.
+3. Hillstrom resampling and its results.
+4. Planner support, `report()`, docs, and the README evidence. The README's
+   campaign example then says which number is for the rollout decision.
+5. Criteo, once, last.
+
+One pull request each. Done when all seven marks are reported, passed or not.
+
 ---
 
 ## 11. Roadmap
@@ -2042,6 +2305,13 @@ whose answer is known from an experiment, a simulated outcome on real
 covariates, or a reference graph. Built in the order of Section 9.2.8,
 after the section is accepted. Done when the conditions in 9.2.8 hold.
 
+### Phase 10: campaign impact when holdouts leak
+
+Calvin's flagship problem, chosen 2026-12-23 ahead of further algorithms:
+credible campaign and model effects when some holdouts were contacted
+(Section 10.12). Simulation and public data only. Proposed; built in the order
+of Section 10.12.9 once the section is accepted.
+
 ---
 
 ## 12. Open questions
@@ -2104,6 +2374,20 @@ after the section is accepted. Done when the conditions in 9.2.8 hold.
     - **Zenodo**: publish `cfbench-r1` with our indices, checksums and
       results only (no third-party data)? Default: yes, from Calvin's
       account as before.
+11. **Campaign impact when holdouts leak (proposed 2026-12-23, Section
+    10.12).** Accepting the section accepts these defaults:
+    - **Lead number**: the rollout effect leads the report when holdouts
+      leaked; ITT and CACE stay in the table. Default: yes.
+    - **Range for leaked customers' response**: 0 to 2 times the compliers'
+      effect, each arm on its own. A narrower range decides more often and
+      is wrong more often. Default: 0 to 2.
+    - **Criteo**: opt-in, never in CI, as already decided in question 10. Its
+      licence is non-commercial (CC BY-NC-SA 4.0), and running it needs
+      `huggingface.co` allowed in the build environment. Default: use it as
+      the one-time confirmation. Without it, pass mark 7 is dropped and the
+      results say that nothing was confirmed on unseen data.
+    - **Job Corps**: one worked example with a real leak, not counted as
+      evidence. Default: include it.
 
 ---
 
@@ -2134,9 +2418,11 @@ after the section is accepted. Done when the conditions in 9.2.8 hold.
 - Anderson, T. W. and Rubin, H. (1949). Estimation of the parameters of a single equation in a complete system of stochastic equations. *Annals of Mathematical Statistics*.
 - Angrist, J., Imbens, G. and Rubin, D. (1996). Identification of causal effects using instrumental variables. *JASA*.
 - Aronow, P. M. and Samii, C. (2017). Estimating average causal effects under general interference. *Annals of Applied Statistics*.
+- Aronow, P. M. and Carnegie, A. (2013). Beyond LATE: estimation of the average treatment effect with an instrumental variable. *Political Analysis*.
 - Athey, S. and Wager, S. (2021). Policy learning with observational data. *Econometrica*.
 - Balke, A. and Pearl, J. (1997). Bounds on treatment effects from studies with imperfect compliance. *JASA*.
 - Calónico, S. and Smith, J. (2017). The women of the National Supported Work demonstration. *Journal of Labor Economics*.
+- Chen, X., Flores, C. A. and Flores-Lagunes, A. (2018). Going beyond LATE: bounding average treatment effects of Job Corps training. *Journal of Human Resources*.
 - Chernozhukov, V. et al. (2018). Double/debiased machine learning for treatment and structural parameters. *Econometrics Journal*.
 - Chernozhukov, V., Demirer, M., Duflo, E. and Fernández-Val, I. Generic machine learning inference on heterogeneous treatment effects (BLP and GATES).
 - Chickering, D. M. (2002). Optimal structure identification with greedy search. *JMLR*.
@@ -2159,6 +2445,7 @@ after the section is accepted. Done when the conditions in 9.2.8 hold.
 - Hyvärinen, A. et al. (2010). Estimation of a structural vector autoregression model using non-Gaussianity. *JMLR*.
 - Imbens, G. and Xu, Y. (2025). Comparing experimental and nonexperimental methods: what lessons have we learned four decades after LaLonde (1986)? *Journal of Economic Perspectives*.
 - Kennedy, E. H. (2023). Towards optimal doubly robust estimation of heterogeneous causal effects. *Electronic Journal of Statistics*.
+- Kitagawa, T. (2015). A test for instrument validity. *Econometrica*.
 - Künzel, S. et al. (2019). Metalearners for estimating heterogeneous treatment effects using machine learning. *PNAS*.
 - LaLonde, R. (1986). Evaluating the econometric evaluations of training programs with experimental data. *American Economic Review*.
 - Lei, L. and Candès, E. (2021). Conformal inference of counterfactuals and individual treatment effects. *JRSS B*.
@@ -2172,6 +2459,7 @@ after the section is accepted. Done when the conditions in 9.2.8 hold.
 - Nie, X. and Wager, S. (2021). Quasi-oracle estimation of heterogeneous treatment effects. *Biometrika*.
 - Pearl, J. (2009). *Causality*, 2nd edition.
 - Radcliffe, N. (2007). Using control groups to target on predicted lift (Qini).
+- Rahier, T., Héliou, A., Martin, M., Renaudin, C. and Diemert, E. (2020). Individual treatment prescription effect estimation in a low compliance setting. arXiv:2008.03235.
 - Robins, J. and Finkelstein, D. (2000). Correcting for noncompliance and dependent censoring in an AIDS clinical trial with inverse probability of censoring weighted (IPCW) log-rank tests. *Biometrics*.
 - Royston, P. and Parmar, M. (2013). Restricted mean survival time: an alternative to the hazard ratio for the design and analysis of randomized trials with a time-to-event outcome. *BMC Medical Research Methodology*.
 - Sachs, K., Perez, O., Pe'er, D., Lauffenburger, D. and Nolan, G. (2005). Causal protein-signaling networks derived from multiparameter single-cell data. *Science*.
