@@ -2159,6 +2159,20 @@ One pull request each. Done when all seven marks are reported, passed or not.
   the ITT covered the rollout effect in as few as 14% of tests, and named a
   useless model a winner in up to 81%.
 
+**Part 4: planner, report and docs.**
+
+- The interval excludes zero over the whole range only if it does at its least
+  favourable end, so the power is the power at that end. A leaked customer is
+  assumed to have the others' base rate; this only enters through a small
+  covariance term.
+- `mde_floor` is the "smallest model effect the test could ever confirm" of
+  10.12.2, with the reference arm's effect as planned.
+- There is no pooled row, and no planning for `contact_errors`.
+- **Result: mark 4 passed.** Over 24 plans (simulated campaigns and the women's
+  e-mail, sized for 50%, 80% and 95% power) the share of "adds" was at most 2.3
+  Monte Carlo standard errors from the prediction.
+- Job Corps is a worked example in docs/experiments.md, not evidence.
+
 ---
 
 ## 11. Roadmap

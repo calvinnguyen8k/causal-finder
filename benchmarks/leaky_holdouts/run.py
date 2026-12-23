@@ -5,6 +5,7 @@
     python benchmarks/leaky_holdouts/run.py simulation [--jobs 4]
     python benchmarks/leaky_holdouts/run.py simulation-recheck   # worlds that missed a mark, 40,000 new tests each
     python benchmarks/leaky_holdouts/run.py hillstrom [--jobs 4]  # after benchmarks/suite/fetch.py
+    python benchmarks/leaky_holdouts/run.py planner [--jobs 4]     # the same; does power() keep its promise?
     ... --dev   # 200 tests per world on development seeds; prints only
 
 A reported run uses 2,000 tests per world and seeds from 10,000, and writes
@@ -28,7 +29,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import causal_finder as cf  # noqa: E402
-from leaky_holdouts import public, simulation  # noqa: E402
+from leaky_holdouts import planner, public, simulation  # noqa: E402
 
 OUT = Path(__file__).resolve().parents[1] / "results" / "leaky_holdouts"
 REPS, DEV_REPS = 2_000, 200
@@ -379,6 +380,72 @@ def report_public(title: str, command: str, about: str):
     return report
 
 
+# ---------------------------------------------------------------------- the planner
+def run_planner(jobs: int, reps: int, seed: int) -> dict:
+    campaigns = [c for c in public.hillstrom(seed) if c.name == "women's e-mail"]  # the one with a better model
+    with Pool(jobs) as pool:
+        tasks = [(i, c, reps, seed) for i, c in enumerate(planner.cases(campaigns, seed))]
+        return {"rows": [r for rows in pool.map(planner.run_case, tasks, chunksize=1) for r in rows]}
+
+
+def report_planner(raw: dict, reps: int) -> tuple[str, dict]:
+    df = pd.DataFrame(raw["rows"])
+    off = (df["adds"] - df["predicted"]) / df["mc_se"]
+    worst = df.loc[off.abs().idxmax()]
+    marks = [
+        mark(
+            4,
+            "Is the planner right?",
+            f'simulated share of "adds" at most {off.abs().max():.1f} Monte Carlo standard errors from the predicted '
+            f"power, over {len(df)} plans (mark: at most 3)",
+            off.abs().max() <= 3,
+            f"furthest: {worst['case']}, {worst['n']:,} per arm",
+        )
+    ]
+    rows = [
+        [
+            r["case"],
+            pts(r["truth"]),
+            pts(r["smallest"]) if r["smallest"] else "0",
+            f"{r['n']:,}",
+            pct(r["predicted"]),
+            pct(r["adds"]),
+            f"{z:+.1f}",
+        ]
+        for (_, r), z in zip(df.iterrows(), off, strict=True)
+    ]
+    head = [
+        "campaign",
+        "model effect, points",
+        "smallest any size can confirm",
+        "customers per arm",
+        "predicted",
+        'says "adds"',
+        "off by, SE",
+    ]
+    lines = [
+        "# Does the planner keep its promise?",
+        "",
+        f"causal-finder {cf.__version__}, {reps:,} tests per plan, 20% holdouts. Produced by "
+        "`python benchmarks/leaky_holdouts/run.py planner`. Design: docs/design.md, Section 10.12.",
+        "",
+        '`power(plan, estimand="rollout")` was asked how many customers give a 50%, 80% and 95% chance of confirming a '
+        "model that is truly better. The plan states base rates, effects and contact rates, not who leaked or how "
+        "strongly they responded. That many customers were then drawn, many times. Hillstrom's customers are real; "
+        "the arms, holdouts and leak are ours.",
+        "",
+        "## Pass mark",
+        "",
+        *marks_table(marks),
+        "",
+        "## Every plan",
+        "",
+        *table(head, rows),
+        "",
+    ]
+    return "\n".join(lines), {"marks": marks, **raw}
+
+
 HILLSTROM = (
     "Hillstrom's e-mail campaign (64,000 customers of a clothing shop, 2008; outcome: a visit within two weeks). A "
     "third of the customers train the models. The rule picks the half with the highest past spend; the models pick the "
@@ -391,6 +458,7 @@ STEPS = {
         run_public(public.hillstrom, public.HILLSTROM_SIZES),
         report_public("Hillstrom", "hillstrom", HILLSTROM),
     ),
+    "planner": (run_planner, report_planner),
 }
 
 

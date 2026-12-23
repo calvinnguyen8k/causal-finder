@@ -61,21 +61,25 @@ ds = cf.simulate.worlds.campaign_2x2(
 )
 res = CampaignEstimator(ds.design, adjust="lin").fit(ds.data).estimate()
 
+print(res.verdict()["verdict"])  # "adds" for the rule's campaign, for the model's, and for the model over the rule
 rows = [
-    "campaign effect (rule), ITT",  # B2 - B1: +2.2 points
-    "campaign effect (model), ITT",  # B4 - B3: +6.4 points
-    "model effect (model - rule), ITT",  # the difference: +4.2 points (2.7 to 5.7)
+    "model effect (model - rule), rollout",  # decide on this one: +5.2 points (2.4 to 8.1)
+    "model effect (model - rule), ITT",  # (B4 - B3) - (B2 - B1), contacted holdouts included: +4.2 points (2.7 to 5.7)
     "campaign groups (model - rule)",  # B4 - B2: -0.1 points, and marked causal=False
 ]
 print(res.table().loc[rows, ["estimate", "ci_low", "ci_high", "causal"]])
-print(ds.truth.interaction["itt"])  # the true model effect: +3.4 points
+print(ds.truth.interaction["rollout"], ds.truth.interaction["itt"])  # the truth: +4.2 and +3.4 points
 for check in res.diagnostics.warnings():  # who was contacted by mistake, and what that affects
     print("-", check.message)
 ```
 
-ITT is the effect of being assigned to the campaign. It stays valid when some
-holdouts are contacted. The full table also has the effect of actual contact
-(CACE). To use your own data, see the
+**Which number decides?** To choose who gets the campaign from now on, read the
+**rollout** row: the campaign against contacting nobody. Nobody can know how
+strongly the contacted holdouts responded, so its interval covers a range of
+answers (from not at all to twice as strongly as the others). The ITT is the
+effect of being assigned to the campaign in this test. It is a valid number,
+but contacted holdouts make it too small, by more in the group that leaked
+more. To use your own data, see the
 [campaign README](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/experiments/README.md).
 
 ### What sets it apart
@@ -108,6 +112,7 @@ is wrong or out of date, please
 | Claim | Result | Source |
 |---|---|---|
 | Campaign effects are right | On 50 contaminated tests, the 95% interval for the model effect covers the truth in 96%. DoWhy gives the same estimates once you assemble the four groups by hand, so the gain is less work and built-in checks, not a different number. | [suite v2](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/suite/v2/LEADERBOARD.md) |
+| Contacted holdouts don't create false winners | With 2,000 tests in each of 581 settings (461 simulated, 120 built from the real customers of the Hillstrom e-mail test), a model that adds nothing was declared a winner in at most 3% of tests, as long as contacted holdouts responded at most twice as strongly as other customers. Reading the ITT instead, it was in up to 81%. Of the six pass marks fixed beforehand and tested so far, five passed and one was missed narrowly: 93.2% coverage in one setting, against 93.5%. The leaks were built by us. | [simulated](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/leaky_holdouts/simulation.md), [Hillstrom](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/leaky_holdouts/hillstrom.md), [planner](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/leaky_holdouts/planner.md) |
 | Intervals mean what they say | Coverage of 95% intervals is within the expected range in all 19 setups tested | [coverage](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/estimation_coverage.md) |
 | Uplift ranking is strong on simulated offers | The DR learner's ranking score (Qini against the truth, 1 is perfect) is 0.99, against 0.80 to 0.94 for EconML and CausalML. On the real Hillstrom e-mail test there is no detectable difference. | [suite v2](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/suite/v2/LEADERBOARD.md), [real data](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/suite/r1/LEADERBOARD.md) |
 | It can come close to a real experiment's answer, but not always | On LaLonde's job-training data with CPS controls, AIPW lands $139 from the experiment's $1,794. With PSID controls, where the groups barely overlap, it is $2,150 too high. The overlap check warns in both cases. | [real data](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/suite/r1/LEADERBOARD.md) |

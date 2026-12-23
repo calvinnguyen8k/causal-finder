@@ -195,6 +195,7 @@ print(res.rollout.T)                                  # details, see below
   ratio check sees it only if enough were moved. Keep the original assignment
   list.
 - **More customers do not shrink the range**, only fewer contacted holdouts do.
+  Plan for it: [when you expect some holdouts to be contacted](#when-you-expect-some-holdouts-to-be-contacted).
 
 ## CampaignPlan and power: before the test
 
@@ -268,7 +269,36 @@ plan = CampaignPlan.from_history(history, arms={"rule": 20_000, "model": 20_000}
   `method="simulate"`); the data are looked at repeatedly before the end
   (peeking); contamination ends up higher than planned.
 
-After the test:
+### When you expect some holdouts to be contacted
+
+`estimand="rollout"` plans for the [rollout effect](#when-holdouts-were-contacted-the-rollout-effect-and-the-verdict)
+instead of the ITT, at the leak rates in `contamination`.
+
+```python
+from causal_finder.experiments import CampaignPlan, power, power_curve
+
+plan = CampaignPlan(
+    arms={"rule": 50_000, "model": 50_000}, holdout_share=0.2, baseline=0.05,
+    effect={"rule": 0.02, "model": 0.03}, effect_scale="contact",   # what contact does to conversion
+)
+curve = power_curve(plan, "contamination", [0.0, 0.02, 0.05, 0.10], estimand="rollout")
+model = curve[curve["quantity"].str.startswith("model")]
+print(model[["contamination", "power", "mde", "mde_floor", "n_required"]])
+```
+
+With no leak this test finds the model's 1-point advantage 79% of the time.
+If 10% of holdouts in both arms are contacted, that falls to 24%, and five
+times the customers are needed.
+
+- **`mde_floor`** is the smallest effect a test of **any** size could confirm
+  at these leak rates. Below it `n_required` is infinite: prevent the leak, or
+  narrow `leaked_response` with evidence.
+- **`effect`, `mde`** are on the rollout scale. `leaked_response` must be the
+  range you will use in `CampaignEstimator`.
+- **Assumes** contact is recorded correctly; there is no planning for
+  `contact_errors`.
+
+### After the test
 
 ```python
 import causal_finder as cf
@@ -342,7 +372,8 @@ rule = rule.assign(spend_cuped=c.adjusted)
 ## report: one readout per test
 
 `report(result)` turns a finished test into one readout: design (arms,
-holdout shares, contamination), the answer in a sentence per effect,
+holdout shares, contamination), a verdict per question and the answer in a
+sentence per effect (starting with the rollout effect if holdouts were contacted),
 sensitivity (minimum detectable effects, and planned against achieved
 standard errors when you pass the plan), every check (warnings first), the
 assumptions, the descriptive rows (labelled as not causal) and, if you pass

@@ -20,6 +20,11 @@ with ``n_a`` customers, holdout share ``h_a``, holdout mean ``mu_a0`` and ITT
 with ``v = mu (1 - mu)`` for a binary outcome (``mu_a1 = mu_a0 + tau_a``) and
 ``v = sd^2`` for a continuous one. The model effect's variance is the sum of
 the two arms' variances (independent samples).
+
+With ``estimand="rollout"`` the planned test is the estimator's interval for
+the rollout effect (Section 10.12), which spans a range of responses of the
+contacted holdouts. The test finds an effect when the whole interval is on
+one side of zero, so its power is that of the least favourable end of the range.
 """
 
 from __future__ import annotations
@@ -42,6 +47,7 @@ from ..core.design import design_matrix
 from ..core.random import RandomState, check_random_state, spawn
 from ..core.result import Assumption, Check, Diagnostics, Status
 from ._power_math import check_alternative, z_for_power, z_power
+from ._rollout import check_response, rollout_value
 
 _PER_ARM = ("holdout_share", "baseline", "sd", "effect", "lift", "contamination", "non_delivery", "r2")
 
@@ -192,17 +198,21 @@ class CampaignPlan:
 
     def arm_variance(self, arm: Any, itt: float | None = None) -> float:
         """Sampling variance of the arm's ITT estimate (with ITT ``itt``; default the assumed one)."""
-        tau = self.itt(arm) if itt is None else itt
+        return sum(self._mean_variances(arm, self.itt(arm) if itt is None else itt))
+
+    def _mean_variances(self, arm: Any, tau: float) -> tuple[float, float]:
+        """Sampling variances of the holdout and the campaign mean."""
         n, h = float(self.arms[arm]), float(self.get("holdout_share", arm))
         mu0 = float(self.get("baseline", arm))
         if self.outcome == "binary":
             mu1 = mu0 + tau
             if not 0 <= mu1 <= 1:
-                return float("nan")
+                return float("nan"), float("nan")
             v0, v1 = mu0 * (1 - mu0), mu1 * (1 - mu1)
         else:
             v0 = v1 = float(self.get("sd", arm)) ** 2
-        return self.design_effect * (1 - float(self.get("r2", arm))) * (v0 / (n * h) + v1 / (n * (1 - h)))
+        scale = self.design_effect * (1 - float(self.get("r2", arm)))
+        return scale * v0 / (n * h), scale * v1 / (n * (1 - h))
 
     # ------------------------------------------------------------------ from data
     @classmethod
@@ -343,6 +353,12 @@ class PowerResult:
     planned total). With ``method="simulate"`` the ``power`` column is the share of
     simulated tests that rejected, ``power_se`` its Monte Carlo error and
     ``power_analytic`` the formula's value.
+
+    With ``estimand="rollout"`` the effects and MDEs are rollout effects, with
+    the contacted holdouts responding like the others, and ``mde_floor``
+    replaces ``mde_contact``: the smallest effect a test of **any** size could
+    confirm at the planned leak rates, because the response of the contacted
+    holdouts stays unknown. There is no pooled row.
     """
 
     plan: CampaignPlan
@@ -353,6 +369,8 @@ class PowerResult:
     method: str
     diagnostics: Diagnostics = field(default_factory=Diagnostics)
     assumptions: tuple[Assumption, ...] = ()
+    estimand: str = "itt"
+    leaked_response: dict | None = None
 
     def table(self) -> pd.DataFrame:
         return self.estimate
@@ -362,13 +380,12 @@ class PowerResult:
 
     def summary(self) -> str:
         lines = [
-            f"PowerResult ({self.method}, alpha = {self.alpha}, {self.alternative}, target {self.target_power:.0%})"
+            f"PowerResult ({self.estimand}, {self.method}, alpha = {self.alpha}, {self.alternative}, "
+            f"target {self.target_power:.0%})"
         ]
         for name, r in self.estimate.iterrows():
-            lines.append(
-                f"  {name}: effect {r['effect']:.4g}, power {r['power']:.1%}, MDE {r['mde']:.4g}, "
-                f"needs {r['n_required']:,.0f} customers"
-            )
+            needs = f"needs {r['n_required']:,.0f} customers" if np.isfinite(r["n_required"]) else "no size is enough"
+            lines.append(f"  {name}: effect {r['effect']:.4g}, power {r['power']:.1%}, MDE {r['mde']:.4g}, {needs}")
         for c in self.diagnostics:
             lines.append(f"  [{c.status.value}] {c.name}: {c.message}")
         return "\n".join(lines)
@@ -381,6 +398,8 @@ class PowerResult:
             "target_power": self.target_power,
             "alternative": self.alternative,
             "method": self.method,
+            "estimand": self.estimand,
+            "leaked_response": _jsonable(self.leaked_response),
             "table": _jsonable(self.estimate.reset_index().to_dict(orient="records")),
             "diagnostics": [c.to_dict() for c in self.diagnostics],
             "assumptions": [vars(a) for a in self.assumptions],
@@ -485,6 +504,138 @@ def _table(plan: CampaignPlan, alpha: float, target: float, alternative: str) ->
     return pd.DataFrame(rows).set_index("quantity")
 
 
+# ---------------------------------------------------------------------- the rollout effect
+class _RolloutPlan:
+    """What the estimator's rollout interval should look like on data from the plan.
+
+    Each arm is at one of the two ends of its response range; the interval
+    excludes zero only if it does so at every pair of ends.
+    """
+
+    def __init__(self, plan: CampaignPlan, response: Mapping, alpha: float, target: float, alternative: str) -> None:
+        self.plan, self.response, self.alternative = plan, response, alternative
+        self.tail = alpha / 2 if alternative == "two-sided" else alpha
+        self.x_needed = z_for_power(target, self.tail, "larger")
+        self.target = target
+
+    def factor(self, arm: Any, r: float) -> float:
+        """Rollout effect over ITT, if the contacted holdouts' response is ``r``."""
+        return 1 + r * float(self.plan.get("contamination", arm)) / self.plan.complier_share(arm)
+
+    def arm(self, arm: Any, itt: float, r: float) -> tuple[float, float]:
+        """Mean and variance of the arm's rollout estimate at response ``r``.
+
+        The covariance of outcome and contact is that of customers with the
+        same base rate and the same effect of contact.
+        """
+        plan = self.plan
+        n, h = float(plan.arms[arm]), float(plan.get("holdout_share", arm))
+        p0, p1 = float(plan.get("contamination", arm)), 1 - float(plan.get("non_delivery", arm))
+        deff, contact_effect = plan.design_effect, itt / (p1 - p0)
+        y0, y1 = plan._mean_variances(arm, itt)
+        d0, d1 = deff * p0 * (1 - p0) / (n * h), deff * p1 * (1 - p1) / (n * (1 - h))
+        # no covariance can exceed the two standard deviations' product, whatever effect is tried
+        c0, c1 = (np.clip(d * contact_effect, -math.sqrt(d * y), math.sqrt(d * y)) for d, y in ((d0, y0), (d1, y1)))
+        V = np.array([[y0 + y1, c1, -c0], [c1, d1, 0.0], [-c0, 0.0, d0]])
+        est, grad = rollout_value(*zip((itt, p1, p0), np.eye(3), strict=True), r)
+        return est, float(grad @ V @ grad)
+
+    def ends(self, arm: Any, ref: Any, taus: Mapping) -> list[tuple[float, float]]:
+        """Mean and standard error of the estimate at every pair of ends."""
+        out = []
+        for r in self.response[arm]:
+            e, v = self.arm(arm, taus[arm], r)
+            if ref is None:
+                out.append((e, math.sqrt(v)))
+                continue
+            for r0 in self.response[ref]:
+                e0, v0 = self.arm(ref, taus[ref], r0)
+                out.append((e - e0, math.sqrt(v + v0)))
+        return out
+
+    def one_side(self, arm: Any, ref: Any, taus: Mapping, sign: float) -> float:
+        """Probability that the whole interval is above (``sign=1``) or below (``-1``) zero."""
+        x = [sign * e / se if se > 0 else float("nan") for e, se in self.ends(arm, ref, taus)]
+        return min(z_power(v, self.tail, "larger") for v in x) if np.isfinite(x).all() else float("nan")
+
+    def power(self, arm: Any, ref: Any, taus: Mapping) -> float:
+        signs = {"larger": (1.0,), "smaller": (-1.0,), "two-sided": (1.0, -1.0)}[self.alternative]
+        return sum(self.one_side(arm, ref, taus, s) for s in signs)
+
+    def value(self, arm: Any, ref: Any, taus: Mapping) -> tuple[float, float]:
+        """The rollout effect if the contacted holdouts respond like the others, and its standard error."""
+        e, v = self.arm(arm, taus[arm], 1.0)
+        e0, v0 = self.arm(ref, taus[ref], 1.0) if ref is not None else (0.0, 0.0)
+        return e - e0, math.sqrt(v + v0)
+
+    def floor(self, arm: Any, ref: Any, taus: Mapping, sign: float) -> tuple[float, float]:
+        """The ITT of ``arm`` that a test of any size could just tell from the reference, and that rollout effect."""
+        if ref is None:
+            return 0.0, 0.0
+        least = max(sign * taus[ref] * self.factor(ref, r) for r in self.response[ref])
+        factors = [self.factor(arm, r) for r in self.response[arm]]
+        if min(factors) <= 0:
+            return float("nan"), float("nan")
+        itt = sign * least / (min(factors) if least > 0 else max(factors))
+        return itt, itt * self.factor(arm, 1.0) - taus[ref] * self.factor(ref, 1.0)
+
+    def mde(self, arm: Any, ref: Any, taus: Mapping, sign: float) -> float:
+        """The smallest rollout effect found with the target power, the reference arm as assumed."""
+        start, _ = self.floor(arm, ref, taus, sign)
+        mu0 = float(self.plan.get("baseline", arm))
+        if not np.isfinite(start):
+            return float("nan")
+
+        def gap(itt):
+            return self.one_side(arm, ref, dict(taus) | {arm: itt}, sign) - self.target
+
+        if self.plan.outcome == "binary":
+            end = (1 - mu0) * (1 - 1e-9) if sign > 0 else -mu0 * (1 - 1e-9)
+        else:
+            step = (abs(self.x_needed) + 1) * math.sqrt(self.plan.arm_variance(arm, 0.0))
+            end = start + sign * step
+            for _ in range(60):
+                if gap(end) > 0:
+                    break
+                step *= 2
+                end = start + sign * step
+        if sign * (end - start) <= 0 or not gap(end) > 0:
+            return float("nan")
+        # at the floor one end of the range has mean zero, so its power is below any target above alpha
+        itt = float(optimize.brentq(gap, start, end, xtol=1e-14, rtol=1e-12)) if gap(start) < 0 else start
+        return self.value(arm, ref, dict(taus) | {arm: itt})[0]
+
+    def scale_needed(self, arm: Any, ref: Any, taus: Mapping, sign: float) -> float:
+        """Factor on every arm's size that gives the target power; infinite if no size does."""
+        x = [sign * e / se for e, se in self.ends(arm, ref, taus)]
+        return float((self.x_needed / min(x)) ** 2) if min(x) > 0 else float("inf")
+
+    def table(self) -> pd.DataFrame:
+        plan, taus = self.plan, {a: self.plan.itt(a) for a in self.plan.arms}
+        names, rows = plan.arm_names, []
+        pairs = [(f"campaign effect ({a}), rollout", a, None) for a in names]
+        pairs += [(f"model effect ({a} - {names[0]}), rollout", a, names[0]) for a in names[1:]]
+        for name, arm, ref in pairs:
+            est, se = self.value(arm, ref, taus)
+            sign = _direction(est, self.alternative)
+            k = self.scale_needed(arm, ref, taus, sign)
+            rows.append(
+                {
+                    "quantity": name,
+                    "effect": est,
+                    "se": se,
+                    "power": self.power(arm, ref, taus),
+                    "mde": self.mde(arm, ref, taus, sign),
+                    "mde_floor": self.floor(arm, ref, taus, sign)[1],
+                    "n_required": float(sum(math.ceil(n * k) for n in plan.arms.values()))
+                    if np.isfinite(k)
+                    else np.inf,
+                    "size_factor": k,
+                }
+            )
+        return pd.DataFrame(rows).set_index("quantity")
+
+
 # ---------------------------------------------------------------------- public functions
 def power(
     plan: CampaignPlan,
@@ -494,6 +645,8 @@ def power(
     method: str = "analytic",
     n_sims: int = 500,
     random_state: RandomState = None,
+    estimand: str = "itt",
+    leaked_response: Any = (0.0, 2.0),
 ) -> PowerResult:
     """Power, MDE and required sample size for every quantity of a planned campaign test.
 
@@ -514,15 +667,30 @@ def power(
         on each and reports the share that rejected. Use it for rare
         outcomes or small cells, where the normal approximation is poor.
         MDE and required size stay analytic.
+    estimand : "itt" or "rollout"
+        ``"rollout"`` plans for the estimator's rollout interval: what the
+        campaign adds, as delivered, against contacting nobody, when some
+        holdouts are contacted anyway (the plan's ``contamination``). The
+        assumed ``effect`` keeps its meaning (``effect_scale``).
+    leaked_response : (low, high) or mapping per arm
+        For ``"rollout"``: the range that the analysis will allow for the
+        contacted holdouts' response, relative to the others', as in
+        :class:`~causal_finder.experiments.CampaignEstimator`.
     """
     check_alternative(alternative)
     if not 0 < alpha < 1:
         raise ValueError("alpha must be between 0 and 1")
     if method not in ("analytic", "simulate"):
         raise ValueError("method is 'analytic' or 'simulate'")
-    table = _table(plan, alpha, target_power, alternative)
+    if estimand not in ("itt", "rollout"):
+        raise ValueError("estimand is 'itt' or 'rollout'")
+    response = check_response(leaked_response, list(plan.arms)) if estimand == "rollout" else None
+    if response is None:
+        table = _table(plan, alpha, target_power, alternative)
+    else:
+        table = _RolloutPlan(plan, response, alpha, target_power, alternative).table()
     if method == "simulate":
-        sim = _simulate_power(plan, alpha, alternative, n_sims, random_state)
+        sim = _simulate_power(plan, alpha, alternative, n_sims, random_state, response)
         table.insert(table.columns.get_loc("power") + 1, "power_se", sim["power_se"])
         table.insert(table.columns.get_loc("power_se") + 1, "power_analytic", table["power"])
         table["power"] = sim["power"]
@@ -533,7 +701,12 @@ def power(
             continue
         low = r["power"] < target_power
         msg = f"power {r['power']:.0%} for an assumed effect of {r['effect']:.4g}"
-        if low:
+        if low and not np.isfinite(r["size_factor"]) and response is not None:
+            msg += (
+                f"; no number of customers is enough: with these leak rates the smallest effect any test could "
+                f"confirm is {r['mde_floor']:.4g}. Prevent holdout contacts, or narrow leaked_response with evidence"
+            )
+        elif low:
             msg += (
                 f"; below {target_power:.0%}: the test needs about {r['n_required']:,.0f} customers "
                 f"({r['size_factor']:.1f} times the plan), or can only detect {r['mde']:.4g}"
@@ -549,6 +722,13 @@ def power(
             "the assumed effects, base rates and r2 hold", testable=False, note="use from_history and power_curve"
         ),
     )
+    if response is not None:
+        assumptions += (
+            Assumption(
+                "the contacted holdouts' response lies in the stated range, and contact is recorded correctly",
+                testable=False,
+            ),
+        )
     if plan.effect_scale == "contact":
         assumptions += (
             Assumption(
@@ -557,7 +737,7 @@ def power(
                 note="needed to turn a contact effect into an ITT",
             ),
         )
-    return PowerResult(plan, table, alpha, target_power, alternative, method, diag, assumptions)
+    return PowerResult(plan, table, alpha, target_power, alternative, method, diag, assumptions, estimand, response)
 
 
 def _small_cells(plan: CampaignPlan) -> Check:
@@ -661,7 +841,7 @@ def simulate_plan(plan: CampaignPlan, random_state: RandomState = None) -> tuple
     return data, design
 
 
-def _simulate_power(plan, alpha, alternative, n_sims, random_state) -> pd.DataFrame:
+def _simulate_power(plan, alpha, alternative, n_sims, random_state, response=None) -> pd.DataFrame:
     import warnings
 
     from .campaign import CampaignEstimator  # here, to keep the module import order simple
@@ -672,6 +852,8 @@ def _simulate_power(plan, alpha, alternative, n_sims, random_state) -> pd.DataFr
         raise ValueError("n_sims must be at least 10")
     rngs = spawn(check_random_state(random_state), n_sims)
     adjust = "lin" if any(float(plan.get("r2", a)) > 0 for a in plan.arms) else None
+    if response is not None:
+        return _simulate_rollout_power(plan, alpha, alternative, rngs, adjust, response)
     qs = _quantities(plan)
     w = {a: n / plan.total for a, n in plan.arms.items()}
     hits = np.zeros(len(qs))
@@ -689,10 +871,31 @@ def _simulate_power(plan, alpha, alternative, n_sims, random_state) -> pd.DataFr
                 r = tab.loc[q.name]
                 est, se = r["estimate"], r["se"]
             hits[j] += _rejects(est / se, alpha, alternative)
-    p = hits / n_sims
-    return pd.DataFrame(
-        {"power": p, "power_se": np.sqrt(p * (1 - p) / n_sims)}, index=pd.Index([q.name for q in qs], name="quantity")
-    )
+    return _rejection_rates(pd.Series(hits / n_sims, index=[q.name for q in qs]), n_sims)
+
+
+def _simulate_rollout_power(plan, alpha, alternative, rngs, adjust, response) -> pd.DataFrame:
+    """How often the estimator's rollout interval lies on one side of zero."""
+    import warnings
+
+    from .campaign import CampaignEstimator
+
+    level = 1 - alpha if alternative == "two-sided" else 1 - 2 * alpha
+    hits = 0.0
+    for rng in rngs:
+        data, design = simulate_plan(plan, rng)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            est = CampaignEstimator(design, ("itt", "rollout"), adjust, level=level, leaked_response=response)
+            tab = est.fit(data).estimate().table()
+        tab = tab[tab.index.str.endswith(", rollout")]
+        above, below = tab["ci_low"] > 0, tab["ci_high"] < 0
+        hits = hits + {"larger": above, "smaller": below, "two-sided": above | below}[alternative].astype(float)
+    return _rejection_rates(hits / len(rngs), len(rngs))
+
+
+def _rejection_rates(p: pd.Series, n_sims: int) -> pd.DataFrame:
+    return pd.DataFrame({"power": p, "power_se": np.sqrt(p * (1 - p) / n_sims)}).rename_axis("quantity")
 
 
 def _rejects(x: float, alpha: float, alternative: str) -> bool:
