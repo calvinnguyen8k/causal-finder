@@ -15,7 +15,12 @@
   for each arm and for the model, by fixed rules.
 - `CampaignEstimator` accepts missing contact records, and `contact_errors=`
   for records known to be incomplete or wrong.
-- `campaign_2x2` truth includes the rollout effect.
+- `campaign_2x2` truth includes the rollout effect, and it can now lose contact
+  records (`unrecorded`), show contacted holdouts in the campaign group
+  (`moved_holdouts`) and contact holdouts late (`late_contact`).
+- `benchmarks/leaky_holdouts/`: 461 simulated worlds of campaign tests with
+  contacted holdouts, scored against pass marks fixed in advance.
+  Results in `benchmarks/results/leaky_holdouts/simulation.md`.
 - README: *Why causal-finder*, with a rule-versus-model campaign example, a
   comparison with DoWhy, EconML, CausalML and DoubleML, the evidence for each
   claim, and when to use something else.

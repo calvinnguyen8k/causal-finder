@@ -123,6 +123,9 @@ def campaign_2x2(
     actual_holdout_share: float | None = None,
     always_taker_effect: float = 1.0,
     pre_period: float | None = None,
+    unrecorded: float | dict = 0.0,
+    moved_holdouts: float | dict = 0.0,
+    late_contact: float = 0.0,
     random_state: int | None = None,
 ) -> CampaignDataset:
     """Simulate a rule-versus-model campaign test with holdouts, contamination and non-delivery.
@@ -176,6 +179,19 @@ def campaign_2x2(
         outcome without contact, within each arm. Adjusting for it alone
         (CUPED) cuts the holdouts' outcome variance by about
         ``pre_period ** 2``. ``None`` (default) leaves the data as before.
+    unrecorded : float or ``{arm: share}``
+        Share of contacted holdouts whose contact is missing from the
+        records: the data say 0.
+    moved_holdouts : float or ``{arm: share}``
+        Share of contacted holdouts whom the data show in the campaign
+        group, as if they had been assigned to it. Breaks randomisation.
+    late_contact : float
+        Share of the outcome window already over when holdouts were
+        contacted: their contact has ``1 - late_contact`` of its effect.
+        Customers in the campaign group are contacted on time.
+
+    With the last three, ``full`` keeps what really happened; the recorded
+    versions are ``recorded_group`` and ``recorded_contact``.
     """
     if arms not in ("split", "overlap"):
         raise ValueError("arms is 'split' or 'overlap'")
@@ -183,6 +199,8 @@ def campaign_2x2(
         raise ValueError("outcome is 'binary' or 'continuous'")
     if pre_period is not None and not -1 < pre_period < 1:
         raise ValueError("pre_period is a correlation between -1 and 1")
+    if not 0 <= late_contact <= 1:
+        raise ValueError("late_contact is a share of the window, between 0 and 1")
     rng = check_random_state(random_state)
     n = n_base
     f = pd.DataFrame(
@@ -266,7 +284,7 @@ def campaign_2x2(
     upl = sel["uplift"].to_numpy() * np.where(ctype == "always_taker", always_taker_effect, 1.0)
 
     def p(zz, dd):
-        return np.clip(b + dd * upl + exclusion * (1 - zz), 0, 1)
+        return np.clip(b + dd * upl * (1 - late_contact * (1 - zz)) + exclusion * (1 - zz), 0, 1)
 
     # potential outcomes under (assignment, contact), as probabilities
     p_z1 = p(1, d1)
@@ -294,6 +312,17 @@ def campaign_2x2(
             std = (v - v.mean()) / sd if sd > 0 else np.zeros(rows.sum())
             pre[rows] = pre_period * std + np.sqrt(1 - pre_period**2) * eta[rows]
         extra["pre_period"] = pre
+    # what the records say; drawn last, for the same reason
+    seen_z, seen_d = z.copy(), d.copy()
+    if unrecorded != 0 or moved_holdouts != 0:
+        u_rec, u_move = rng.random(m), rng.random(m)
+        in_arm = sel["selection_arm"].to_numpy()
+        leaked = (z == 0) & (d == 1)
+        for a in ARMS:
+            rows = leaked & (in_arm == a)
+            seen_d[rows & (u_rec < _rate(unrecorded, a))] = 0
+            moved = rows & (u_move < _rate(moved_holdouts, a))
+            seen_z[moved], seen_d[moved] = 1, 1
 
     response = np.where(
         sel["uplift"] < -0.005,
@@ -303,6 +332,8 @@ def campaign_2x2(
     full = sel.assign(
         group=np.where(z == 1, "campaign", "holdout"),
         contacted=d,
+        recorded_group=np.where(seen_z == 1, "campaign", "holdout"),
+        recorded_contact=seen_d,
         compliance=ctype,
         response_type=response,
         d_if_campaign=d1,
@@ -388,8 +419,10 @@ def campaign_2x2(
         score="model_score",
         selected_by_both="selected_by_both" if arms == "overlap" else None,
     )
+    seen = full[observed].copy()
+    seen["group"], seen["contacted"] = full["recorded_group"], full["recorded_contact"]
     data = CausalData(
-        full[observed].copy(),
+        seen,
         treatment="contacted",
         outcome=yname,
         covariates=["value", "tenure", "engagement", "activity", *extra],

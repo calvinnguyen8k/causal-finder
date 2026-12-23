@@ -2119,6 +2119,30 @@ One pull request each. Done when all seven marks are reported, passed or not.
 - `res.mde()` leaves rollout rows out: their interval is not a multiple of a
   standard error.
 
+**Part 2: simulator and simulation grid** (`benchmarks/leaky_holdouts/`).
+
+- With a yes/no outcome and no covariates, a test is fully described by how
+  many customers fall in each group, contact and outcome cell. So each world is
+  one simulated population of 100,000 customers per arm, and each test is a
+  random draw of those counts. The interval comes from the library's own code,
+  and in every world one test is also run row by row through
+  `CampaignEstimator`, which must agree to 1e-9.
+- The grid keeps the 100,000 customers of a world fixed, so its true effect is
+  exact. Marks 3 and 5 use whole simulated campaigns with covariates instead.
+- "Assumptions hold" is decided from the truth: the response the contacted
+  holdouts would need for the formula to be exact must lie in the stated range,
+  give or take 0.02. Chance differences between customers count towards it.
+- "Useless" means a true rollout model effect of at most 0.02 points.
+- New `campaign_2x2` knobs: `unrecorded`, `moved_holdouts`, `late_contact`.
+- **Result: marks 2, 3 and 5 passed, mark 1 missed.** Coverage was 93.2%
+  against a mark of 93.5%, in one of 554 worlds and sizes. That world has no
+  leak, so its interval is the ordinary ITT interval. On 40,000 new tests from
+  the same customers it covered in 95.1% (± 0.2), and the 18 worlds and sizes
+  without a leak averaged 95.0% in the reported run. So the miss is chance, not
+  a fault, and nothing was changed. The mark stays missed: asking for 93.5% in
+  every one of 18 such worlds with 2,000 tests each fails about 1 time in 40
+  for a perfect interval.
+
 ---
 
 ## 11. Roadmap
