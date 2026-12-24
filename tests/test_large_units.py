@@ -774,7 +774,10 @@ def test_a_learned_policy_ignores_an_unaffordable_arm():
     f = pd.DataFrame({"x": x, "t": t, "y": (t == "b") * x + 1000.0 * (t == "c") + rng.normal(size=n)})
     data = cf.CausalData(f, treatment="t", outcome="y", covariates=["x"])
     query = cf.Policy("t", "y", cost={"b": 1.0, "c": 1e3}, budget_per_unit=0.3)
-    arms = cf.futures.DRPolicyLearner(random_state=0).fit(data).estimate(query).assign(f)
+    r = cf.futures.DRPolicyLearner(random_state=0).fit(data).estimate(query)
+    assert "at least 3334 rows" in r.diagnostics["unaffordable_arms"].message
+    assert r.to_dict()["prices"]["shares"] == [0.0, 0.0, None]
+    arms = r.assign(f)
     assert 0.25 < (arms == "b").mean() <= 0.3 and not (arms == "c").any()
 
 
@@ -883,12 +886,15 @@ def test_an_instrument_of_one_customer_says_nothing():
     assert anderson_rubin(y, t, z, ones).shape == "unbounded"
 
 
-def test_a_policy_learned_on_few_units_carries_to_many():
+def test_an_arm_that_the_whole_budget_cannot_pay_is_never_given():
     gains = np.column_stack([np.zeros(50), np.linspace(0, 5, 50)])
     s = cf.futures.solve_assignment(gains, cost=[0, 100], budget_per_unit=1)
-    assert not s.arms.any() and np.isfinite(s.share_prices).all()
+    # fewer than 100 units cannot tell which 1 in 100 should get it
+    assert not s.arms.any() and s.share_prices[1] == np.inf
     new = np.array([[0, 1.0], [0, 50.0]])
-    assert rule_arms(new, [0, 100], s.budget_price, s.share_prices, None, 0).tolist() == [0, 1]
+    assert rule_arms(new, [0, 100], s.budget_price, s.share_prices, None, 0).tolist() == [0, 0]
+    with pytest.raises(ValueError, match="must be finite"):
+        cf.futures.solve_assignment(gains, cost=[0, np.inf], budget_per_unit=1)
 
 
 def test_every_output_of_the_boosting_model_has_the_outcomes_units():

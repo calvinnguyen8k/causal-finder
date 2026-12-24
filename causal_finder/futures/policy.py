@@ -77,7 +77,8 @@ class Assignment:
     ``share_prices`` (``nu``, one per arm) are the dual prices of the
     constraints, so ``argmax_k gain_k - lambda cost_k - nu_k`` is the rule
     the solution came from. An arm that costs more for one unit than the
-    whole budget has a share price at which none of these units takes it. ``n_fractional`` units were split between arms
+    whole budget has an infinite share price: these units cannot tell who
+    should get it, so the rule gives it to nobody. ``n_fractional`` units were split between arms
     by the linear programme and were given the control arm.
     """
 
@@ -101,6 +102,8 @@ def _vectors(K: int, cost, max_share, allowed, control: int):
     if c[control] != 0 or np.isfinite(q[control]):
         raise ValueError("the control arm costs nothing and has no share limit, so the constraints can always be met")
     c = np.where(ok, c, 0.0)  # an arm that is not allowed may have any cost, also an infinite one
+    if not np.isfinite(c).all():
+        raise ValueError("the cost of an allowed arm must be finite")
     return c, q, ok
 
 
@@ -110,6 +113,8 @@ def rule_arms(gains: np.ndarray, cost, budget_price: float, share_prices, allowe
     K = G.shape[1]
     c, _, ok = _vectors(K, cost, None, allowed, control)
     nu = np.zeros(K) if share_prices is None else np.asarray(share_prices, dtype=float)
+    ok = ok & np.isfinite(nu)
+    c, nu = np.where(ok, c, 0.0), np.where(ok, nu, 0.0)
     adj = G - budget_price * c - nu
     size = np.abs(G) + np.abs(budget_price * c) + np.abs(nu)  # adj is rounded relative to these
     adj[:, ~ok] = -np.inf
@@ -219,13 +224,10 @@ def solve_assignment(
         nu[k] = duals[len(rows_b) + j] * unit
     lam, nu = max(lam, 0.0), np.maximum(nu, 0.0)
     out = ok & ~fits
-    if out.any():  # the prices at which nobody would take an arm that was left out
+    if budget_per_unit == 0 and out.any():  # every arm with a cost is out: the price at which nobody would take one
         extra = gain[:, out] - lam * c[out] - (gain - lam * c - nu)[:, fits].max(axis=1, keepdims=True)
-        extra = np.maximum(extra.max(axis=0), 0.0)
-        if budget_per_unit == 0:  # every arm with a cost is out, so the budget has the price
-            lam += float((extra / c[out]).max())
-        else:
-            nu[out] = extra
+        lam += max(float((extra / c[out]).max()), 0.0)
+    nu[out] = np.inf
     return _assignment(G, arms, c, K, lam, nu, int(frac.sum()))
 
 
@@ -327,7 +329,9 @@ class PolicyResult(Result):
         if self.rule is not None:
             out["prices"] = {
                 "budget": self.rule.budget_price,
-                "shares": None if self.rule.share_prices is None else [float(v) for v in self.rule.share_prices],
+                "shares": None
+                if self.rule.share_prices is None
+                else [float(v) if np.isfinite(v) else None for v in self.rule.share_prices],
             }
             if self.rule.tree is not None:
                 out["tree"] = self.rule.tree.to_dict()
@@ -443,6 +447,13 @@ class DRPolicyLearner(Estimator):
         )
         by_rule = rule.codes(self.frame_)
         checks = [interference_check(self.prep_), *_constraint_checks(query, cost, share, by_rule, sol, len(G))]
+        out = np.flatnonzero(np.isinf(sol.share_prices))
+        if len(out) and query.budget_per_unit > 0:
+            names = [self.arms_[k] for k in out]
+            need = int(np.ceil(cost[out].max() / query.budget_per_unit))
+            message = f"one unit of {names} costs more than the whole budget of the {len(G)} fitting rows, so the rule "
+            message += f"never gives it, on any data; fit on at least {need} rows to consider it"
+            checks.append(Check("unaffordable_arms", "warn", names, message=message))
         checks.append(
             Check(
                 "value",

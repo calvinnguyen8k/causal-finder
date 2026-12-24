@@ -204,11 +204,11 @@ def first_stage(
     if not fit["resid"].any():  # perfect compliance: no residual, so no error
         F = np.inf if b.any() else 0.0
     else:
-        F = _wald(b, V, fit["B"][:m], fit["U"], np.max(fit["resid"] ** 2)) / max(m, 1)
+        F = _Wald(fit["B"][:m], fit["U"])(b, V, np.max(fit["resid"] ** 2)) / max(m, 1)
     return {"coef": coef, "cov": cov, "F": F, "m": len(coef)}
 
 
-def _wald(b: np.ndarray, V: np.ndarray, B: np.ndarray, U: np.ndarray, error: float) -> float:
+class _Wald:
     """``b' V^-1 b`` for coefficients ``b = B @ U.T @ y`` of an :func:`ols` fit and their robust covariance.
 
     It is computed on contrasts that would be independent with equal errors,
@@ -220,17 +220,23 @@ def _wald(b: np.ndarray, V: np.ndarray, B: np.ndarray, U: np.ndarray, error: flo
     of ``error``. So is that of a contrast without any residual, however many
     customers it has.
     """
-    size = np.sqrt((B**2).sum(axis=1))
-    own = size > 0
-    if not own.any():
-        return 0.0
-    P, S, R = np.linalg.svd(B[own] / size[own, None], full_matrices=False)
-    r = S > 1e-10 * S[0]
-    T = (P[:, r] / S[r]).T / size[own]
-    w, Q = np.linalg.eigh(T @ V[np.ix_(own, own)] @ T.T)
-    influence = ((U @ R[r].T @ Q) ** 2).max(axis=0)
-    w = np.where((influence > 0.1) | (w <= 1e-8 * error), np.maximum(w, influence * error), w)
-    return float(np.sum((Q.T @ (T @ b[own])) ** 2 / np.where(w > 0, w, np.inf)))
+
+    def __init__(self, B: np.ndarray, U: np.ndarray) -> None:
+        size = np.sqrt((B**2).sum(axis=1))
+        self.own = size > 0
+        P, S, R = np.linalg.svd(B[self.own] / size[self.own, None], full_matrices=False)
+        r = S > 1e-10 * S.max(initial=0.0)
+        self.T = (P[:, r] / S[r]).T / size[self.own]
+        rows = U @ R[r].T
+        reach = (rows**2).sum(axis=1)  # the most influence a row can have on any contrast
+        self.top, self.heavy = reach.max(), rows[reach > 0.1]
+
+    def __call__(self, b: np.ndarray, V: np.ndarray, error: float) -> float:
+        w, Q = np.linalg.eigh(self.T @ V[np.ix_(self.own, self.own)] @ self.T.T)
+        influence = ((self.heavy @ Q) ** 2).max(axis=0, initial=0.0)
+        w = np.where(influence > 0.1, np.maximum(w, influence * error), w)
+        w = np.where(w <= 1e-8 * error, self.top * error, w)
+        return float(np.sum((Q.T @ (self.T @ b[self.own])) ** 2 / np.where(w > 0, w, np.inf)))
 
 
 # --------------------------------------------------------------------------- Anderson-Rubin
@@ -326,10 +332,13 @@ def anderson_rubin(
     Vyd = (Vyd + Vyd.T) / 2
     c = float(stats.chi2.ppf(level, m))
 
+    wald = _Wald(B, Zf)
+    myy, myd, mdd = np.mean(uy**2), np.mean(uy * ud), np.mean(ud**2)
+
     def stat(b0: float) -> float:
         g = a - b0 * b
         V = Vyy - 2 * b0 * Vyd + b0**2 * Vdd
-        return _wald(g, V, B, Zf, np.mean((uy - b0 * ud) ** 2))
+        return wald(g, V, myy - 2 * b0 * myd + b0**2 * mdd)
 
     if m == 1:
         if ((Zf @ B[0]) ** 2).max() > 0.99 * (B[0] ** 2).sum():  # one customer has the instrument to itself

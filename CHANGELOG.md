@@ -41,6 +41,8 @@
 - `solve_assignment` (and so `DRPolicyLearner`) could overspend the budget or miss
   the best plan when gains or costs were far from 1, or very different between
   arms.
+  An arm that costs more for one unit than the whole budget of the fitting rows is
+  never given by the rule, and `DRPolicyLearner` warns about it.
 - `CampaignEstimator` reported a standard error of 0 for a single holdout next to
   customers without conversions. It now uses the spread in the other arms.
 - The first-stage F of `TwoStageLS` and `CampaignEstimator` no longer calls an
