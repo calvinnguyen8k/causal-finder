@@ -402,6 +402,7 @@ def test_coefficients_are_in_the_covariates_own_units():
     for k in (0, 1):
         assert est.coef_[k] == pytest.approx(np.linalg.lstsq(Z[t == k], f["y"][t == k], rcond=None)[0])
         assert est.bread_[k] == pytest.approx(np.linalg.inv(Z[t == k].T @ Z[t == k]))
+    assert (est.Z_ == Z).all()
 
 
 def test_no_residuals_at_all_give_no_error():
@@ -461,3 +462,39 @@ def test_perfect_compliance_is_a_strong_first_stage(n):
     assert cace["estimate"] == pytest.approx(itt["estimate"])
     data = cf.CausalData(f.assign(z=f["contacted"]), treatment="contacted", outcome="y")
     assert TwoStageLS("z").fit(data).estimate().diagnostics["first_stage"].status.value == "pass"
+
+
+def test_a_lone_holdout_borrows_only_from_its_own_arm():
+    rng = np.random.default_rng(0)
+    e = rng.normal(size=600)
+
+    def errors(noise):
+        f = pd.DataFrame({"arm": np.repeat(["a", "b"], 300), "group": "campaign"})
+        f.loc[[0, *range(300, 450)], "group"] = "holdout"
+        f["contacted"] = (f["group"] == "campaign").astype(int)
+        f["y"] = e * np.where(f["arm"] == "a", 1.0, noise)
+        est = CampaignEstimator(cf.FactorialCampaign("arm", "group", "contacted"))
+        se = est.fit(cf.CausalData(f, outcome="y")).estimate().estimate["se"]
+        return se[["campaign effect (a), ITT", "campaign effect (a), rollout"]].to_numpy()
+
+    assert errors(100.0) == pytest.approx(errors(1.0))
+    assert errors(1.0) == pytest.approx(1.0, rel=0.1)
+
+
+def test_scenarios_with_nearly_identical_parents():
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=400)
+    for eps in (1e-8, 1e-10, 1e-12):
+        f = pd.DataFrame({"x": x, "again": x + eps * rng.normal(size=400), "t": np.arange(400), "id": 0})
+        f["y"] = f["x"] + rng.normal(size=400)
+        g = cf.TimeGraph(["x", "again", "y"], [("x", "y", 0), ("again", "y", 0)])
+        sim = ScenarioSimulator(g).fit(cf.CausalData(f, unit="id", time="t"))
+        assert sim.coef_["y"][1:] == pytest.approx([0.5, 0.5], abs=0.1)
+
+
+def test_a_redundant_instrument_does_not_weaken_the_others():
+    rng = np.random.default_rng(0)
+    x, z = rng.normal(size=(2, 500))
+    d, W = 0.3 * z + x + rng.normal(size=500), np.column_stack([np.ones(500), x])
+    alone = first_stage(d, z, W)["F"]
+    assert first_stage(d, np.column_stack([z, 2 * x + 1]), W)["F"] == pytest.approx(alone)

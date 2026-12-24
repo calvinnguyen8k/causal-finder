@@ -35,7 +35,7 @@ import pandas as pd
 
 from ..core.base import CausalMethod
 from ..core.data import CausalData
-from ..core.design import gram_inverse, standardiser
+from ..core.design import gram_inverse, least_squares, standardiser
 from ..core.graph import TimeGraph
 from ..core.query import Query, Ramp, Scenario
 from ..core.result import Assumption, Check
@@ -159,7 +159,7 @@ class ScenarioSimulator(CausalMethod):
                 raise ValueError(f"too little history to fit {v!r}: {len(y)} complete rows for {k} coefficients")
             basis = standardiser(X)
             Xs = X @ basis
-            beta = np.linalg.lstsq(Xs, y, rcond=None)[0]
+            beta = least_squares(Xs, y)
             resid = y - Xs @ beta
             dof = len(y) - k
             s2 = float(resid @ resid / dof)

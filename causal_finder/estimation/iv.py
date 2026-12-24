@@ -37,27 +37,32 @@ from ..core.result import Assumption, Check, Diagnostics, EffectResult, Result, 
 
 
 # --------------------------------------------------------------------------- linear algebra
-def hc2(weights: list[np.ndarray], resid: list[np.ndarray], leverage: list[np.ndarray]) -> np.ndarray:
+def hc2(
+    weights: list[np.ndarray],
+    resid: list[np.ndarray],
+    leverage: list[np.ndarray],
+    blocks: np.ndarray | None = None,
+) -> np.ndarray:
     """HC2 covariance of the coefficients of one or more least squares fits on the same rows.
 
     ``weights`` holds each fit's matrix (rows x coefficients) of what a unit
     of residual adds to each coefficient. A row with a coefficient to itself
     (leverage 1) has no residual, and says nothing about its own variance. It
-    gets the covariance of the other rows' residuals: NaN if there are none.
+    gets the covariance of the other rows' residuals, of its own block if
+    ``blocks`` labels them: NaN if there are none.
     """
-    scores, alone, spread = [], [], []
-    for A, u, h in zip(weights, resid, leverage, strict=True):
-        spare = 1 - h
-        own = spare < 1e-10
-        dof = spare[~own].sum()
-        scores.append(A * np.where(own, 0.0, u / np.sqrt(np.where(own, 1.0, spare)))[:, None])
-        alone.append(A * own[:, None])
-        spread.append(u / np.sqrt(dof) if dof > 0 else np.full(len(u), np.nan))
-    S, A, P = np.column_stack(scores), np.column_stack(alone), np.column_stack(spread)
+    A, u, h = np.column_stack(weights), np.column_stack(resid), np.column_stack(leverage)
+    fit = np.repeat(np.arange(len(weights)), [w.shape[1] for w in weights])
+    own = h > 1 - 1e-10
+    S = A * np.where(own, 0.0, u / np.sqrt(np.where(own, 1.0, 1 - h)))[:, fit]
     V = S.T @ S
-    if A.any():
-        fit = np.repeat(np.arange(len(weights)), [W.shape[1] for W in weights])
-        V = V + (A.T @ A) * (P.T @ P)[np.ix_(fit, fit)]
+    codes = np.zeros(len(A), dtype=int) if blocks is None else np.unique(blocks, return_inverse=True)[1]
+    for c in np.unique(codes[own.any(axis=1)]):
+        rows = codes == c
+        dof = np.where(own, 0.0, 1 - h)[rows].sum(axis=0)
+        spread = u[rows] / np.sqrt(np.where(dof > 0, dof, np.nan))
+        alone = (A * own[:, fit])[rows]
+        V = V + (alone.T @ alone) * (spread.T @ spread)[np.ix_(fit, fit)]
     return V
 
 
@@ -68,11 +73,12 @@ def sandwich(
     cov_type: str = "HC1",
     groups: np.ndarray | None = None,
     leverage: np.ndarray | None = None,
+    blocks: np.ndarray | None = None,
 ) -> np.ndarray:
     """Heteroskedasticity- or cluster-robust covariance ``bread @ meat @ bread``.
 
     ``cov_type``: ``"HC0"``; ``"HC1"`` (times ``n / (n - k)``); ``"HC2"``
-    (residuals scaled by ``1 / (1 - h_ii)``, needs ``leverage``); with
+    (residuals scaled by ``1 / (1 - h_ii)``, needs ``leverage``; ``blocks`` as in :func:`hc2`); with
     ``groups``, cluster-robust with the ``G / (G - 1) * (n - 1) / (n - k)``
     correction (CR1) unless ``cov_type="HC0"``.
     """
@@ -89,7 +95,7 @@ def sandwich(
     if cov_type == "HC2":
         if leverage is None:
             raise ValueError("HC2 needs the leverage of each row")
-        return hc2([X @ bread], [resid], [leverage])
+        return hc2([X @ bread], [resid], [leverage], blocks)
     if cov_type not in ("HC0", "HC1"):
         raise ValueError("cov_type is 'HC0', 'HC1' or 'HC2'")
     meat = (X * resid[:, None] ** 2).T @ X
@@ -98,12 +104,18 @@ def sandwich(
     return bread @ meat @ bread
 
 
-def ols(y: np.ndarray, X: np.ndarray, cov_type: str = "HC1", groups: np.ndarray | None = None) -> dict:
+def ols(
+    y: np.ndarray,
+    X: np.ndarray,
+    cov_type: str = "HC1",
+    groups: np.ndarray | None = None,
+    blocks: np.ndarray | None = None,
+) -> dict:
     """Least squares with a robust covariance; ``X`` includes the constant."""
     U, B = orthonormal(X)
     beta = U.T @ y
     resid = y - U @ beta
-    cov = sandwich(U, resid, np.eye(U.shape[1]), cov_type, groups, (U**2).sum(axis=1))
+    cov = sandwich(U, resid, np.eye(U.shape[1]), cov_type, groups, (U**2).sum(axis=1), blocks)
     return {"beta": B @ beta, "cov": B @ cov @ B.T, "resid": resid, "U": U, "B": B}
 
 
@@ -151,15 +163,20 @@ def tsls(
 def first_stage(
     d: np.ndarray, Z: np.ndarray, W: np.ndarray, cov_type: str = "HC1", groups: np.ndarray | None = None
 ) -> dict:
-    """Coefficients of the excluded instruments on ``d`` and their robust Wald F statistic."""
+    """Coefficients of the excluded instruments on ``d`` and their robust Wald F statistic.
+
+    An instrument that ``W`` fixes gets a coefficient of 0 and does not count in F.
+    """
     Z = Z.reshape(len(d), -1)
-    m = Z.shape[1]
-    Z = np.where(_varies(Z, W), Z, 0.0)  # an instrument that the covariates fix has no strength of its own
+    own = np.flatnonzero(_varies(Z, W))
+    coef, cov = np.zeros(Z.shape[1]), np.zeros((Z.shape[1], Z.shape[1]))
+    Z, m = Z[:, own], len(own)
     fit = ols(d, np.column_stack([Z, W]), cov_type, groups)
     b, V = fit["beta"][:m], fit["cov"][:m, :m]
     b = np.where(np.abs(b) * np.abs(Z).max(axis=0) > 1e-12 * np.abs(d).max(), b, 0.0)  # else no effect but rounding
     exact = (b != 0) & (np.diag(V) == 0)  # perfect compliance: no residual, so no error
-    return {"coef": b, "cov": V, "F": np.inf if exact.any() else _wald(b, V) / m, "m": m}
+    coef[own], cov[np.ix_(own, own)] = b, V
+    return {"coef": coef, "cov": cov, "F": np.inf if exact.any() else _wald(b, V) / max(m, 1), "m": len(coef)}
 
 
 def _wald(b: np.ndarray, V: np.ndarray) -> float:

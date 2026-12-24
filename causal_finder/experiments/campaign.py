@@ -374,7 +374,7 @@ class CampaignEstimator(Estimator):
             for j in range(Xc.shape[1]):
                 cols += [Xc[:, j], z * Xc[:, j]]
         X = np.column_stack(cols)
-        res = ols(self.y_, X, self.cov_type, self.groups_)
+        res = ols(self.y_, X, self.cov_type, self.groups_, self.s_)
         return {**res, "X": X, "base": base_idx, "z": z_idx}
 
     def _rollout_fit(self, itt_fit: dict, zq: float) -> RolloutFit:
@@ -390,7 +390,7 @@ class CampaignEstimator(Estimator):
             for worst in (np.where(high == 1, 1.0, y), np.where(high == 1, 0.0, y)):
                 fits.append(fit(np.where(z == 1, y, worst), cells, self.cov_type))
         theta = np.concatenate([f["beta"] for f in fits])
-        V = joint_covariance(fits, self.cov_type, self.groups_)
+        V = joint_covariance(fits, self.cov_type, self.groups_, self.s_)
         start = np.cumsum([0] + [len(f["beta"]) for f in fits])
         if bounded:  # replace each arm's (holdout, campaign) means by (holdout mean, difference)
             T = np.eye(len(theta))

@@ -121,9 +121,10 @@ class RegressionAdjustment(Estimator):
         prep = prepare(data, graph, self.covariates)
         Z = np.column_stack([np.ones(len(prep.y)), prep.X])
         T = standardiser(Z)
-        self.Z_ = Z = Z @ T
+        self.Z_, self._Z = Z, Z @ T
+        Z = self._Z
         self.coef_, self.bread_, self.rank_deficient_ = {}, {}, []  # in the covariates' own units
-        self._fits = {}  # the same on the columns of Z_
+        self._fits = {}  # the same on the columns of _Z
         for k, _ in enumerate(prep.arms):
             m = prep.t == k
             Zk = Z[m]
@@ -144,7 +145,7 @@ class RegressionAdjustment(Estimator):
         prep = self.prep_
         query = check_query(query, prep)
         a, b = prep.arm_code(query.arm), prep.arm_code(query.reference)
-        Z, y, n = self.Z_, prep.y, len(prep.y)
+        Z, y, n = self._Z, prep.y, len(prep.y)
         pop = population_mask(prep, query, a, b)
         m_i = Z @ (self._fits[a][0] - self._fits[b][0])
         est = float(m_i[pop].mean())
