@@ -362,7 +362,9 @@ class CampaignEstimator(Estimator):
                     )
             for arm in self.arms_:
                 rows = self.s_ == arm
-                self.slopes_[arm] = q = between_clusters(self.Xadj_[rows], self.groups_[rows])
+                self.slopes_[arm] = q = between_clusters(
+                    self.Xadj_[rows], self.z_[rows].astype(float), pd.factorize(self.groups_[rows])[0]
+                )
                 k = min(self.units_[arm, 0], self.units_[arm, 1])
                 if k <= 1 + q and q:
                     raise ValueError(
@@ -962,12 +964,15 @@ class CampaignEstimator(Estimator):
         if self.X_.shape[1] == 0 and self.score_ is None:
             out.append(Check(f"who_contaminated[{arm}]", "not_run", None, message="no covariates or score to compare"))
         elif cont.sum() >= 20 and clean.sum() >= 20:
-            X = self.X_[rows]
-            names = list(self.cov_names_)
+            parts = []
+            if self.X_.shape[1]:
+                parts.append(standardized_mean_differences(self.X_[rows], list(self.cov_names_), cont, clean))
             if self.score_ is not None:
-                X = np.column_stack([X, self.score_[rows]])
-                names.append("model score")
-            smd = standardized_mean_differences(X, names, cont, clean)
+                score = self.score_[rows]
+                known = ~np.isnan(score)
+                groups = cont[known], clean[known]
+                parts.append(standardized_mean_differences(score[known, None], ["model score"], *groups))
+            smd = pd.concat(parts)
             chk = balance_check(smd, f"who_contaminated[{arm}]", weighted=False)
             worst = smd.abs().max() if len(smd) else 0.0
             held = rows & (self.z_ == 0)
@@ -1020,12 +1025,15 @@ class CampaignEstimator(Estimator):
             )
         share = self.design.planned_share(arm)
         if share is not None:
-            n, k, units = len(z), int((z == 0).sum()), "customers"
+            n, k = len(z), int((z == 0).sum())
+            p, how = float(stats.binomtest(k, n, share).pvalue), "exact test"
             if self.groups_ is not None:
-                n_clusters = len(np.unique(self.groups_[rows]))
-                if n_clusters == self.units_[arm, 0] + self.units_[arm, 1]:  # assigned as a whole: they are the draws
-                    n, k, units = n_clusters, self.units_[arm, 0], "clusters"
-            p = float(stats.binomtest(k, n, share).pvalue)
+                size = np.unique(self.groups_[rows], return_counts=True)[1]
+                clusters = self.units_[arm, 0], self.units_[arm, 1]
+                if len(size) == sum(clusters):  # assigned as a whole: a share of clusters or of customers can be meant
+                    gap = abs(k - share * n) / np.sqrt(share * (1 - share) * (size.astype(float) ** 2).sum())
+                    exact = stats.binomtest(clusters[0], sum(clusters), share).pvalue
+                    p, how = float(max(exact, 2 * stats.norm.sf(gap))), "by cluster"
             bad = p < self.srm_alpha
             out.append(
                 Check(
@@ -1033,7 +1041,7 @@ class CampaignEstimator(Estimator):
                     "warn" if bad else "pass",
                     {"holdout_share": k / n, "planned": share, "p_value": p},
                     threshold=self.srm_alpha,
-                    message=f"holdout share {k / n:.2%} of {units} against {share:.2%} planned (exact test p = {p:.2g})"
+                    message=f"holdout share {k / n:.2%} against {share:.2%} planned ({how}, p = {p:.2g})"
                     + ("; a sample ratio mismatch suggests an assignment problem" if bad else ""),
                 )
             )

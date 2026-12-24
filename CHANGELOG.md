@@ -87,10 +87,13 @@
   groups, per-protocol, as-treated) and the balance, sample ratio and
   contamination gap checks of `CampaignEstimator` ignored the clusters: with
   branches as clusters, 95% intervals of the comparison rows held the truth in
-  about 63% of tests, and balanced groups could be called "do not use". A new
+  about 63% of tests, and balanced groups could be called "do not use". If whole
+  clusters were assigned, the planned holdout share may be of clusters or of
+  customers. A new
   `clusters` check warns below 20 in a group, and one cluster in a group is an
   error.
-- Covariates that vary only between clusters are counted against the clusters.
+- With `cluster=`, covariates that vary only between clusters are counted against
+  the clusters, unless assignment varied within them.
   With 6 branches per group and 4 covariates of branches, the ITT's 95% interval
   with `adjust="lin"` held the truth in 48% of 200 simulated tests, now in 99%.
 - `CampaignResult.mde()` and the report use the t distribution too (new:
@@ -102,7 +105,7 @@
   clusters: with 20 clusters and three instruments a 95% set held the truth in
   75% of simulated datasets, now in 95%; with 2 of 62 clusters at one value of a
   binary instrument, the Wald interval in 66%, now in 99%. A new `clusters` check
-  warns. A treatment in very small units no longer makes the set unbounded.
+  warns if fewer than 20 clusters decide the estimate. A treatment in very small units no longer makes the set unbounded.
 - `power(method="simulate")` counts a campaign effect as found when the estimator's
   own interval excludes zero, and `small_cells` warns when a group has fewer than
   50 customers: the formula, a z-test, is too optimistic there.

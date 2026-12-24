@@ -37,7 +37,7 @@ from ..core.graph import Graph
 from ..core.query import ATE, Query
 from ..core.result import Assumption, Check, Diagnostics, EffectResult, Result, Uncertainty
 
-MIN_CLUSTERS = 40  # below this (half of it at one value of a binary instrument), intervals can be too narrow
+MIN_CLUSTERS = 20  # below this, cluster-robust intervals can be too narrow
 
 
 # --------------------------------------------------------------------------- linear algebra
@@ -242,23 +242,38 @@ def first_stage(
     return {"coef": coef, "cov": cov, "F": F, "m": len(coef)}
 
 
-def between_clusters(X: np.ndarray, codes: np.ndarray) -> int:
-    """How many columns vary only between clusters: only the clusters tell their coefficients."""
+def between_clusters(X: np.ndarray, moved: np.ndarray, codes: np.ndarray) -> int:
+    """How many degrees of freedom covariates take from the clusters.
+
+    Only the clusters tell the coefficient of a column that is constant
+    within them. That costs nothing if ``moved``, the instrument or the
+    assignment, varies mostly within clusters, as with a dummy per store and
+    customers assigned within stores.
+    """
+    moved = moved.reshape(len(codes), -1)
+    size = np.bincount(codes)
+    total = within = 0.0
+    for v in (moved - moved.mean(axis=0)).T:
+        spread = v @ v
+        if spread > 0:
+            total += 1
+            within += 1 - (np.bincount(codes, v) ** 2 / size).sum() / spread
+    if within >= total / 2:
+        return 0
     X = X[:, np.ptp(X, axis=0) > 0]
     first = np.unique(codes, return_index=True)[1]
-    return int((X == X[first][np.unique(codes, return_inverse=True)[1]]).all(axis=0).sum())
+    constant = (X == X[first][codes]).all(axis=0)
+    return int(orthonormal(centred(X[first][:, constant]))[0].any(axis=0).sum()) if constant.any() else 0
 
 
-def _fewest_clusters(Z: np.ndarray, groups: np.ndarray) -> int | None:
-    """The clusters at the rarest value of the binary (or one-hot) columns of ``Z``; None if there are none."""
-    columns = [Z[:, j] for j in range(Z.shape[1]) if len(np.unique(Z[:, j])) == 2]
-    if not columns:
-        return None
-    high = np.column_stack([c == c.max() for c in columns])
-    levels = [*high.T, *(~high).T]
-    if high.sum(axis=1).max() == 1 and not high.any(axis=1).all():
-        levels.append(~high.any(axis=1))  # the reference level of a categorical instrument
-    return min(len(np.unique(groups[rows])) for rows in levels)
+def _effective_clusters(x: np.ndarray, codes: np.ndarray) -> float:
+    """How many equally important clusters decide a coefficient, given its regressor ``x``.
+
+    About the smaller side's number for a binary instrument with few clusters
+    on one side, and all of them if every cluster has the same spread of ``x``.
+    """
+    weight = np.bincount(codes, x**2)
+    return float(weight.sum() ** 2 / (weight**2).sum()) if weight.any() else float(len(weight))
 
 
 def _sides(Z: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
@@ -382,13 +397,14 @@ def anderson_rubin(
         if sides is not None:
             per_side = np.array([len(np.unique(codes[s])) for s in sides])
             dof = per_side.min() - 1
-        used = 1 + between_clusters(W, codes)
-        dof = dof + 1 - used
     Z = Z.reshape(n, -1)
     Z = _own_part(Z, W)
     Z = Z[:, Z.any(axis=0)]  # an instrument that the covariates fix says nothing
     m = Z.shape[1]
     fixed = not _own_part(d.reshape(n, 1), W).any()  # everyone treated, say
+    if groups is not None:
+        used = 1 + between_clusters(W, Z, codes)
+        dof = dof + 1 - used
     if m == 0 or fixed or n <= m + W.shape[1] or not dof >= m:
         return ARSet(float("-inf"), float("inf"), "unbounded", level)
     Zf = np.column_stack([Z, W])
@@ -410,8 +426,9 @@ def anderson_rubin(
     )
     if groups is not None:
         if sides is None:
-            u = [v - W @ least_squares(W, v) for v in (y, d)]
-            c = G * c / (G - 1 + c)  # the same test, for a covariance that is not centred on the estimate
+            free = dof + 1  # the clusters less what the covariates take
+            u = [np.sqrt(G / free) * (v - W @ least_squares(W, v)) for v in (y, d)]
+            c = free * c / (dof + c)  # the same test, for a covariance that is not centred on the estimate
         else:
             u = np.array([uy, ud]) * (np.sqrt(per_side / (per_side - used)) @ np.array(sides, dtype=float))
         scores = np.zeros((2, G, m))
@@ -492,7 +509,9 @@ def anderson_rubin(
 
 
 # --------------------------------------------------------------------------- estimators
-def _t_interval(estimate: float, se: float, dof: int, level: float) -> tuple[float, float]:
+def _t_interval(estimate: float, se: float, dof: float, level: float) -> tuple[float, float]:
+    if dof <= 1e-6 or np.isnan(se):  # one cluster decides: nothing shows how much clusters differ
+        return float("-inf"), float("inf")
     half = stats.t.ppf(0.5 + level / 2, dof) * se
     return estimate - half, estimate + half
 
@@ -512,11 +531,12 @@ class TwoStageLS(Estimator):
         drops the small-sample correction).
     cluster : column, optional
         Cluster identifier, for example the customer when one appears in
-        several waves. Intervals then use the t distribution with the number
-        of clusters minus 1 degrees of freedom, and the ``clusters`` check
-        warns below 40. With a binary or categorical instrument the clusters
-        at its rarest value count, and the check warns below 20. Covariates
-        that vary only between clusters are counted against them.
+        several waves. Intervals then use the t distribution. Its degrees of
+        freedom are the number of clusters that decide the estimate, minus 1:
+        about 3 if a binary instrument has 3 clusters at one value and 60 at
+        the other. Covariates that vary only between clusters are counted
+        against them, if the instrument does so too. The ``clusters`` check
+        warns below 20.
     weak_f : float
         First-stage F below which the instrument is called weak and the
         interval is the Anderson-Rubin set (default 10, the Staiger-Stock
@@ -575,15 +595,16 @@ class TwoStageLS(Estimator):
         n = len(self.y_)
         self.W_ = np.column_stack([np.ones(n), Wx])
         self.Z_ = Z
-        self.groups_ = frame[self.cluster].to_numpy() if self.cluster is not None else None
+        self.groups_ = pd.factorize(frame[self.cluster], use_na_sentinel=False)[0] if self.cluster is not None else None
         self.fit_ = tsls(self.y_, self.d_, Z, self.W_, self.cov_type, self.groups_)
         self.first_ = first_stage(self.d_, Z, self.W_, self.cov_type, self.groups_)
-        self.between_ = 0
         if self.groups_ is not None:
-            self.between_ = between_clusters(self.W_, self.groups_)
-            if self.between_ and self.cov_type == "HC1":  # CR1 counts coefficients against rows
-                G = len(np.unique(self.groups_))
-                factor = (G - 1) / (G - 1 - self.between_) if G - 1 > self.between_ else np.nan
+            own = _own_part(Z, self.W_)
+            decides = own @ least_squares(own, self.d_)  # what the estimate is computed from
+            G, taken = self.groups_.max() + 1, between_clusters(self.W_, decides, self.groups_)
+            self.clusters_ = _effective_clusters(decides, self.groups_) - taken
+            if taken and self.cov_type == "HC1":  # CR1 counts coefficients against rows
+                factor = (G - 1) / (G - 1 - taken) if G - 1 > taken else np.nan
                 self.fit_["cov"] = self.fit_["cov"] * factor
                 self.first_ |= {
                     "cov": self.first_["cov"] * factor,
@@ -655,29 +676,22 @@ class TwoStageLS(Estimator):
             )
         )
         if self.groups_ is not None:
-            rarest = _fewest_clusters(self.Z_, self.groups_)
-            enough = MIN_CLUSTERS if rarest is None else MIN_CLUSTERS // 2
-            G = (len(np.unique(self.groups_)) if rarest is None else rarest) - self.between_
+            few = self.clusters_ < MIN_CLUSTERS
             checks.append(
                 Check(
                     "clusters",
-                    "warn" if G < enough else "pass",
-                    G,
-                    threshold=enough,
-                    message=f"{G} clusters"
-                    + (" at the rarest value of the instrument" if rarest is not None else "")
-                    + (
-                        f", not counting {self.between_} for covariates that vary only between them"
-                        * (self.between_ > 0)
-                    )
-                    + ("; with so few, intervals can be too narrow" if G < enough else ""),
+                    "warn" if few else "pass",
+                    self.clusters_,
+                    threshold=MIN_CLUSTERS,
+                    message=f"about {max(self.clusters_, 0):.0f} of {self.groups_.max() + 1} clusters decide this"
+                    + ("; with so few, intervals can be too narrow" if few else ""),
                 )
             )
         if use_ar:
             interval = partial(self._ar_interval, delta)
             unc = Uncertainty(se=abs(delta) * se, kind="anderson-rubin", estimate=est, interval=interval)
         elif self.groups_ is not None:
-            interval = partial(_t_interval, est, abs(delta) * se, G - 1)
+            interval = partial(_t_interval, est, abs(delta) * se, self.clusters_ - 1)
             unc = Uncertainty(se=abs(delta) * se, kind="analytic", estimate=est, interval=interval)
         else:
             unc = Uncertainty(se=abs(delta) * se, kind="analytic", estimate=est)

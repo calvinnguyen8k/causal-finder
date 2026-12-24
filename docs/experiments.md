@@ -114,7 +114,7 @@ truth in 94% to 100%. A holdout group too small for an error of its own (one
 customer, or with `adjust="lin"` no more customers than fitted coefficients)
 gets the campaign group's spread: that is an assumption, not something its data
 show. Covariates that vary only between clusters, such as a branch's size, take a
-degree of freedom each. The `clusters` check warns below 20 clusters in a group.
+degree of freedom each if whole clusters were assigned. The `clusters` check warns below 20 clusters in a group.
 
 ## When holdouts were contacted: which number decides
 
@@ -205,13 +205,12 @@ returns it as an `ARSet` (`bounded`, `union` of two rays, `unbounded`, `empty`, 
 solved exactly; for several, the whole line is scanned (mapped to a finite
 interval around the estimate) and each boundary refined by root finding.
 With `cluster`, the Wald interval uses the t distribution and the
-Anderson-Rubin set Hotelling's, with the number of clusters minus 1 degrees of
-freedom. With one binary instrument, the clusters at its rarer value count: 3
-holdout branches next to 60 others are 3, not 63. In 400 simulated datasets each,
-with 1 or 3 instruments that vary mostly between clusters, 95% sets held the
-truth in 95% to 97% with 10 to 100 clusters; with a binary instrument and 3, 5 or
-20 clusters on one side, 95% to 97% of 300. The `clusters` check warns below 40, or
-20 at the rarer value of a binary instrument.
+Anderson-Rubin set Hotelling's. What counts is not how many clusters there are but
+how many decide the estimate: 3 holdout branches next to 60 others are about 3,
+not 63. In 300 to 400 simulated datasets each, with 1 or 3 instruments that vary
+mostly between clusters, 95% sets held the truth in 93% to 97% with 10 to 100
+clusters, and Wald intervals in 93% to 99%, also with 2, 3 or 5 clusters on one
+side. The `clusters` check warns below 20 that decide.
 
 Assumptions: the instrument is as good as random given the covariates;
 exclusion; monotonicity (for the complier reading); relevance (the only one

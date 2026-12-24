@@ -100,17 +100,26 @@ def test_only_the_arms_a_row_compares_widen_it():
         assert widths[q] == pytest.approx(stats.t.ppf(0.975, 3))
 
 
-def test_whole_clusters_are_counted_in_the_sample_ratio():
-    g = np.random.default_rng(2)
-    f = branches(g, 10)
+def test_the_sample_ratio_respects_clusters():
+    f = branches(np.random.default_rng(2), 10)
     f = f[(f["z"] == 1) | (f.groupby("branch").cumcount() < 12)]  # holdout branches are smaller, by chance
     plain, clustered = fit(f), fit(f, cluster="branch")
     assert plain.diagnostics["sample_ratio[a]"].status == "warn"
-    check = clustered.diagnostics["sample_ratio[a]"]
-    assert check.status == "pass" and check.value["holdout_share"] == 0.5 and "clusters" in check.message
-    # customers who are in both groups, in different waves, are not the units that were assigned
-    waves = f.assign(branch=np.arange(len(f)) % 50)
-    assert "customers" in fit(waves, cluster="branch").diagnostics["sample_ratio[a]"].message
+    assert clustered.diagnostics["sample_ratio[a]"].status == "pass"
+    # 20 large branches of 200 hold exactly the planned fifth of the customers
+    size = np.r_[np.full(20, 225), np.full(180, 100)]
+    f = pd.DataFrame({"branch": np.repeat(np.arange(200), size), "arm": "a"})
+    f["z"] = (f["branch"] >= 20).astype(int)
+    f["y"] = np.random.default_rng(3).normal(size=len(f))
+    data = cf.CausalData(f, outcome="y")
+
+    def ratio(share):
+        design = FactorialCampaign("arm", "z", holdout=0, campaign=1, planned_holdout_share=share)
+        res = CampaignEstimator(design, estimands=("itt",), cluster="branch").fit(data).estimate()
+        return res.diagnostics["sample_ratio[a]"].status
+
+    assert ratio(0.2) == ratio(0.1) == "pass"  # of customers, or of branches
+    assert ratio(0.5) == "warn"
 
 
 def test_few_clusters_are_named():
@@ -177,7 +186,10 @@ def test_two_stage_least_squares_counts_clusters():
     data = cf.CausalData(f, treatment="d", outcome="y")
     res = TwoStageLS("z", covariates=(), cluster="c", interval="wald").fit(data).estimate()
     lo, hi = res.uncertainty.ci(0.9)
-    assert (hi - lo) / 2 == pytest.approx(stats.t.ppf(0.95, 11) * res.uncertainty.se)
+    weight = pd.Series(z[:, 0] - z.mean()).pow(2).groupby(c).sum()
+    clusters = weight.sum() ** 2 / (weight**2).sum()
+    assert 2 < clusters < 12 and res.diagnostics["clusters"].value == pytest.approx(clusters)
+    assert (hi - lo) / 2 == pytest.approx(stats.t.ppf(0.95, clusters - 1) * res.uncertainty.se)
     assert res.diagnostics["clusters"].status == "warn"
     plain = TwoStageLS("z", covariates=(), interval="wald").fit(data).estimate()
     assert "clusters" not in plain.diagnostics
@@ -233,14 +245,18 @@ def test_a_rare_covariate_does_not_condemn_a_sound_test(cluster):
     assert res.diagnostics["holdout_balance[a]"].value["p_value"] > 0.05
 
 
-def test_who_contaminated_without_a_usable_score_is_not_run():
+def test_a_missing_score_does_not_hide_who_was_contaminated():
     f = customers(np.random.default_rng(12), 300).drop(columns="x")
     f["score"] = 3.0 * f["d"]
     f.loc[0, "score"] = np.nan
     design = FactorialCampaign("arm", "z", contacted="d", holdout=0, campaign=1, score="score")
     res = CampaignEstimator(design).fit(cf.CausalData(f, outcome="y")).estimate()
-    assert res.diagnostics["who_contaminated[a]"].status == "not_run"
-    assert res.diagnostics["who_contaminated[b]"].status == "warn"
+    assert res.diagnostics["who_contaminated[a]"].status == "warn"  # from the 299 scores that are known
+    res = CampaignEstimator(design).fit(cf.CausalData(f.assign(score=1.0), outcome="y")).estimate()
+    assert res.diagnostics["who_contaminated[a]"].status == "pass"
+    f = f.assign(x=3.0 * f["d"] + f["y"], score=np.where(f.index == 0, np.nan, f["y"]))
+    res = CampaignEstimator(design).fit(cf.CausalData(f, outcome="y", covariates=["x"])).estimate()
+    assert res.diagnostics["who_contaminated[a]"].status == "warn"  # x differs, whatever is missing in the score
 
 
 def one_sided_branches(g, few, many=60, size=20):
@@ -260,7 +276,7 @@ def test_few_clusters_at_one_value_of_the_instrument(few):
         lo, hi = res.uncertainty.ci()
         wald, ar = wald + (lo <= 0.5 <= hi), ar + est.anderson_rubin().contains(0.5)
     assert min(wald, ar) / reps >= 0.95 - 3 * np.sqrt(0.95 * 0.05 / reps)  # Wald was 0.66 with 2, and 0.88 with 5
-    assert res.diagnostics["clusters"].status == "warn" and res.diagnostics["clusters"].value == few
+    assert res.diagnostics["clusters"].status == "warn" and few <= res.diagnostics["clusters"].value < 1.3 * few
 
 
 def test_a_strong_instrument_with_three_clusters_has_a_finite_set():
@@ -322,20 +338,56 @@ def test_a_rare_level_of_a_categorical_instrument():
         lo, hi = res.uncertainty.ci()
         hits += lo <= 0.5 <= hi
     assert hits / reps >= 0.95 - 3 * np.sqrt(0.95 * 0.05 / reps)  # was 0.72
-    assert res.diagnostics["clusters"].status == "warn" and res.diagnostics["clusters"].value == 2
+    assert res.diagnostics["clusters"].status == "warn" and 2 <= res.diagnostics["clusters"].value < 2.5
 
 
-def test_two_stage_least_squares_with_covariates_of_clusters():
+def test_covariates_of_clusters_cost_nothing_if_the_instrument_varies_within_them():
     g = np.random.default_rng(16)
-    y, d, z, c = clustered_instrument(g, 12, 1)
-    f = pd.DataFrame({"y": y, "d": d, "z": z[:, 0], "c": c, "own": g.normal(size=len(y)), "w": g.normal(size=12)[c]})
+    c = np.repeat(np.arange(30), 40)
+    f = pd.DataFrame({"store": [f"s{k}" for k in c], "z": g.integers(0, 2, len(c)), "w": g.normal(size=30)[c]})
+    f["d"] = (g.random(len(c)) < 0.1 + 0.8 * f["z"]).astype(int)
+    f["y"] = g.normal(size=30)[c] + g.normal(size=len(c)) + 0.5 * f["d"]
     data = cf.CausalData(f, treatment="d", outcome="y")
-    own = TwoStageLS("z", ["own"], cluster="c", interval="wald").fit(data).estimate()
-    both = TwoStageLS("z", ["own", "w"], cluster="c", interval="wald").fit(data).estimate()
-    for res, dof in ((own, 11), (both, 10)):
-        lo, hi = res.uncertainty.ci()
-        assert (hi - lo) / 2 == pytest.approx(stats.t.ppf(0.975, dof) * res.uncertainty.se)
-    assert "not counting 1 for covariates" in both.diagnostics["clusters"].message
+    dummies = TwoStageLS("z", ["store"], cluster="store").fit(data).estimate()
+    lo, hi = dummies.uncertainty.ci()
+    assert lo < 0.5 < hi and hi - lo < 0.5 and dummies.diagnostics["first_stage"].value["F"] > 500
+    assert dummies.diagnostics["clusters"].value == pytest.approx(30, rel=0.05)
+    f["arm"] = "a"
+    data = cf.CausalData(f, outcome="y", covariates=["store"])
+    row = CampaignEstimator(DESIGN, adjust="lin", cluster="store").fit(data).estimate()
+    assert row.dof["campaign effect (a), ITT"] == 29
+    # an instrument that varies between clusters is charged for w
+    f["z"] = (c % 2).astype(int)
+    f["d"] = (g.random(len(c)) < 0.1 + 0.8 * f["z"]).astype(int)
+    data = cf.CausalData(f, treatment="d", outcome="y")
+    without, charged = (TwoStageLS("z", w, cluster="store").fit(data).estimate() for w in ([], ["w"]))
+    assert without.diagnostics["clusters"].value == pytest.approx(30, abs=0.1)
+    assert charged.diagnostics["clusters"].value < 29
+
+
+def test_one_rare_instrument_does_not_hide_a_strong_one():
+    g = np.random.default_rng(18)
+    c = np.repeat(np.arange(50), 20)
+    f = pd.DataFrame({"c": c, "z": g.integers(0, 2, len(c)), "rare": (c == 0).astype(int)})
+    f["d"] = (g.random(len(c)) < 0.1 + 0.8 * f["z"]).astype(int)
+    f["y"] = g.normal(size=len(c)) + 0.5 * f["d"]
+    data = cf.CausalData(f, treatment="d", outcome="y")
+    lo, hi = TwoStageLS(["z", "rare"], (), cluster="c").fit(data).estimate().uncertainty.ci()
+    assert lo < 0.5 < hi and hi - lo < 1
+    f["d"] = np.where(c == 0, 1, 0)  # now one cluster alone is treated
+    data = cf.CausalData(f, treatment="d", outcome="y")
+    res = TwoStageLS("rare", (), cluster="c", interval="wald").fit(data).estimate()
+    assert res.diagnostics["clusters"].status == "warn"
+    lo, hi = res.uncertainty.ci()
+    assert hi - lo > 1e6
+
+
+def test_redundant_covariates_of_clusters_count_once():
+    data = branch_level(np.random.default_rng(19), 6, 2)
+    f = data.frame.assign(copy=2 * data.frame["x0"] - 1, total=data.frame["x0"] + data.frame["x1"])
+    est = CampaignEstimator(DESIGN, adjust="lin", cluster="branch")
+    res = est.fit(cf.CausalData(f, outcome="y", covariates=["x0", "x1", "copy", "total"])).estimate()
+    assert res.dof["campaign effect (a), ITT"] == est.fit(data).estimate().dof["campaign effect (a), ITT"] == 3
 
 
 @pytest.mark.parametrize("per_group", [3, 5])
