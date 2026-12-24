@@ -2193,6 +2193,238 @@ One pull request each. Done when all seven marks are reported, passed or not.
 recheck can tell) and passed on Hillstrom and Criteo; 2, 3, 4, 5, 6 and 7
 passed. Mark 6 is `tests/test_reference_iv.py`.
 
+### 10.13 General A/B tests (Phase 11)
+
+*Status: proposed 2026-12-24, waiting for Calvin's review. Nothing here is
+built.*
+
+**The gap.** `CampaignEstimator` answers the B1 to B4 design, one outcome at a
+time. An everyday test has a control and one or more variants, several metrics,
+some of them ratios, and a few things that must not get worse. This section adds
+one estimator for that. It finishes Phase 1 of the follow-on roadmap, whose
+other two parts, planning (10.9) and CUPED (10.10), are built. The probe numbers
+below come from small throwaway simulations. They shaped the design and are not
+benchmark results.
+
+**Which one to use.** With rule and model arms, or when some customers got the
+wrong treatment, stay with `CampaignEstimator`. `ABTest` measures the effect of
+being **assigned** to a variant and nothing else.
+
+#### 10.13.1 Interface
+
+```python
+# template: proposed interface, not built yet
+from causal_finder.experiments import ABTest, Metric, Ratio
+
+test = ABTest(
+    group="variant", control="none",
+    planned_shares={"none": 0.5, "offer_a": 0.25, "offer_b": 0.25},
+    primary=[Metric("took_product")],                     # what the test is meant to improve
+    guardrails=[                                          # what must not get worse by more than the margin
+        Metric("complained", better="lower", margin=0.002),
+        Metric("closed_account", better="lower", relative_margin=0.05),
+    ],
+    secondary=[Ratio("fees", "transactions")],            # for understanding, never for the verdict
+    segments=["region"],                                  # known before assignment
+    adjust="lin",                                         # None, "lin" or "cupac", as in 10.10
+    cluster=None,                                         # a column, if branches or households were randomised
+)
+res = test.fit(cf.CausalData(df, covariates=pre_period_columns)).estimate()
+res.table()      # per metric and variant: difference, relative lift, interval, p, adjusted p, finding
+res.verdict()    # per variant: go, no go, cannot say or do not use, with the reason
+res.segments     # effects by segment, labelled exploratory
+
+cf.validate.adjust(p_values, method="holm")               # for p-values from anywhere
+```
+
+Every variant is compared with the control. `ABResult` is a `Result` like the
+others, with checks and assumptions. No new dependency.
+
+#### 10.13.2 Estimates
+
+**Means and rates.** The difference between a variant's mean and the control's,
+with HC2 errors or Lin's adjustment: the same regression `CampaignEstimator`
+uses. With one variant the two must agree to 1e-12.
+
+**Ratios.** `Ratio("fees", "transactions")` is total fees divided by total
+transactions, compared between groups. Customers were randomised, not
+transactions, so the error must be computed per customer. For group mean `Ȳ` of
+the numerator, `X̄` of the denominator and `R = Ȳ / X̄`, customer `i` contributes
+`(Yᵢ − R·Xᵢ) / X̄`, and the variance follows from those contributions (the delta
+method; Deng, Knoblich and Lu, 2018). With `adjust=`, both means are adjusted
+first.
+
+A probe with no true effect shows why this matters. Treating each order as
+independent declared a difference in 22% to 32% of tests, against 5% promised.
+The delta method gave 4% to 5% (1,000 tests per case, 500 and 5,000 customers per
+group).
+
+**A ratio can mislead even when its error is right.** The variant may change the
+denominator. In Hillstrom's test the men's e-mail raised spend per customer by
+$0.77 (0.49 to 1.05), but spend per buyer by −$0.48 (−23 to +22), because the
+e-mail brought in more buyers. So a ratio row always comes with the effects on
+its numerator and denominator per customer, and `denominator[metric]` warns when
+the denominator moved.
+
+**Clusters.** If branches were randomised, `cluster="branch"` gives
+cluster-robust errors and a t distribution. Few clusters remain a problem: in a
+probe with 10, 20 and 40 clusters the intervals covered 92%, 93% and 94%, so a
+check warns below 40.
+
+#### 10.13.3 Many metrics, variants and segments
+
+With no effect anywhere, 5 independent metrics tested at 5% give a false winner
+in 23% of tests, and 10 metrics in 40%. Each group of metrics gets its own rule:
+
+| Group | Rule | What it controls |
+|---|---|---|
+| primary metrics × variants | Holm at 5% | chance of any false finding |
+| guardrails | one-sided 2.5%, divided by the number of variants, **not** by the number of guardrails | chance of passing a harmful variant (10.13.4) |
+| secondary metrics × variants | Benjamini–Hochberg at 5% | share of false findings among those reported |
+| segments | Benjamini–Hochberg at 5%, plus one test per segment column of "is the effect the same everywhere?" | the same |
+
+`validate.adjust` offers `"holm"`, `"bh"`, `"by"` and `"bonferroni"`. The table
+keeps the ordinary 95% interval and adds an adjusted one (Bonferroni) for
+primary metrics. Findings use the adjusted p-value. Holm is slightly stronger
+than Bonferroni, so a finding can occasionally sit next to an adjusted interval
+that touches zero; the row then says so.
+
+**More primary metrics cost power.** A real effect that a single metric would
+find 80% of the time is found 66% of the time among 3 primary metrics, 59%
+among 5 and 50% among 10. The docs will recommend one primary metric.
+
+**Left out:** corrections that use the correlation between metrics (max-T). In a
+probe with 3 metrics they gained nothing when the metrics were unrelated and 7
+points of power at a correlation of 0.9. They can be added later.
+
+#### 10.13.4 Guardrails
+
+"No significant harm" does not mean "safe". A small test finds nothing harmful
+because it finds nothing at all. Take account closure at 5%, a margin of 0.5
+points, and a variant that truly does 0.5 points of harm (20,000 tests per row):
+
+| Customers per group | "No significant harm" passes it | Guardrail with a margin passes it |
+|---|---|---|
+| 2,000 | 89% | 2.6% |
+| 10,000 | 65% | 2.6% |
+| 20,000 | 39% | 2.6% |
+
+So a guardrail must state a **margin**, the largest harm you would accept, and
+the variant has to show it is within it (a non-inferiority test). A guardrail
+without a margin raises an error. The finding comes from the interval for the
+distance to the margin:
+
+- **holds**: the whole interval is on the safe side;
+- **breached**: the whole interval is on the harmful side;
+- **unclear**: anything else.
+
+A **relative** margin ("at most 5% worse than the control") is tested as variant
+mean − 1.05 × control mean, not read off the relative lift's interval. In a
+probe with 5,000 customers per group and rates of 1% and 5%, reading the lift
+passed a variant exactly at the margin in 3.5% to 4.8% of tests, against 2.5%
+promised. The direct test passed it in 2.4% to 2.5%.
+
+A variant passes only if **every** guardrail holds. That is why adding
+guardrails needs no stricter level (Schultzberg, Ankargren and Frånberg, 2024).
+Adding variants does: each is another chance to pass a harmful one. In a probe
+with one harmful guardrail per variant, the undivided level let one through in
+6% of tests with 3 variants and 9% with 5.
+
+The price of more guardrails is power. If each of 5 guardrails would hold 80% of
+the time for a harmless variant, all 5 hold in only 33% of tests if they are
+unrelated, and 51% at a correlation of 0.5.
+
+#### 10.13.5 Verdict
+
+One line per variant, by fixed rules, checked from the top:
+
+| Verdict | Rule |
+|---|---|
+| do not use | group sizes do not match the plan (chi-square p below 0.001), or the groups differed before the test (the rule of 10.12.10) |
+| no go | a guardrail is breached, or a primary metric got worse |
+| go | at least one primary metric improved, none got worse, and every guardrail holds |
+| cannot say | anything else; the reason names the metric that is unclear |
+
+A wrong "go" means a variant that improves no primary metric, or harms a
+guardrail by at least its margin. Across 30 probe cases (1 to 5 variants, 1 to 3
+primary metrics, 3 guardrails; 100,000 tests each) at least one wrong "go" came
+up in at most 3.3% of tests.
+
+With no guardrails declared, "go" says so in its reason.
+
+#### 10.13.6 Assumes, and fails when
+
+**Assumes.** Random assignment; one customer's treatment does not affect
+another's; one analysis, at the planned end; metrics, margins and segments
+chosen before looking.
+
+**Fails when (and says so where it can).**
+- **Customers without activity are missing.** A file of customers who transacted
+  is a selected group, not the randomised one. They belong in the data with
+  zeros. Missing metric values raise an error with the count per group; the
+  library does not guess that they mean zero. If whole rows are absent, only the
+  group-size check can notice, and only when the loss differs between groups.
+- **Repeated looks** at a running test inflate false findings. Sequential tests
+  are Phase 2 of the follow-on roadmap.
+- **Rare or heavy-tailed metrics.** A check warns when a control mean or a
+  denominator has a standard error above 10% of its value. Capping extreme
+  values stays the user's choice, as in 10.10.
+- **A margin set after seeing the result.** No check can catch this.
+
+#### 10.13.7 Planning additions
+
+- `power(plan, margin=0.002, better="lower")`: the chance that a guardrail
+  holds, and the customers needed.
+- `CampaignPlan.from_history(..., ratio=("fees", "transactions"))`: baseline and
+  standard deviation of a ratio.
+- Several primary metrics or guardrails: a documented recipe, not new code. For
+  `m` primary comparisons plan at `alpha = 0.05 / m`. For `G` guardrails and an
+  overall 80%, each needs `1 − 0.2 / G`, so 96% for five.
+
+`report()` accepts an `ABResult` and starts with the verdict.
+
+#### 10.13.8 Evidence and pass marks, fixed before the runs
+
+A new world, `cf.simulate.worlds.ab_test`, has variants, customers with
+different activity and transaction values, correlated metrics, clusters,
+segments, and a true effect for every metric. As in 10.12.8, development uses
+seeds 0 to 999, reported runs start at 10,000, and misses stay in the results.
+Phase 10's coverage mark could fail by chance with 2,000 tests per world, so
+this grid uses 10,000 (Monte Carlo error 0.2 points at 95%).
+
+| # | Question | Pass mark |
+|---|---|---|
+| 1 | Are the intervals right? | 95% intervals for means, ratios and lifts, with each `adjust`, cover in 93.5% to 96.5% of tests in every world with at least 5,000 customers per group and no rare-metric warning |
+| 2 | Are false findings controlled? | any false primary finding in at most 5.7% of tests; false share of secondary and segment findings at most 5.7% on average |
+| 3 | Do guardrails stop harm? | a variant exactly at the margin holds in at most 3.0% of tests with one variant, for absolute and relative margins |
+| 4 | Is the verdict safe? | any wrong "go" in at most 5% of tests, in every world |
+| 5 | Is the planner right? | guardrail and ratio power within 3 Monte Carlo errors of the simulated rate |
+| 6 | Does the arithmetic agree? | to 1e-8: statsmodels for HC2 and Lin estimates and for Holm, Benjamini–Hochberg and Benjamini–Yekutieli p-values; `tea-tasting` (MIT) for unadjusted ratio standard errors |
+| 7 | Does it hold on real customers? | Hillstrom's no-e-mail group split at random in two, 10,000 times: a false difference in 4% to 6% of tests for visits, spend and spend per visit |
+
+Mark 7 was probed on 4,000 splits: 4.9% for spend per visit, 5.7% for spend per
+buyer (about 60 buyers per half). Hillstrom counts as development data, and its
+three-group test becomes the worked example in the docs. This tests false
+findings only: no real test comes with a known true effect.
+
+Worlds with small samples, few clusters, repeated looks or missing inactive
+customers carry no mark. Their results are published next to the others.
+
+#### 10.13.9 Build plan, after acceptance
+
+1. `ABTest` with means, ratios, adjustment, clusters and checks, and the
+   `ab_test` world.
+2. `validate.adjust`, guardrails, segments and the verdict.
+3. Planner additions, `report()`, README section and docs.
+4. The simulation grid and Hillstrom, against the pass marks.
+
+One pull request each. The release (0.5.0) is Calvin's to publish.
+
+**Not in this phase:** sequential tests; ratio metrics, guardrails and several
+metrics inside the B1 to B4 design (Open question 12); medians and other
+quantiles; Bayesian tests. The roadmap's separate `ResultSet` is dropped: the
+result table and `validate.adjust` cover it.
+
 ---
 
 ## 11. Roadmap
@@ -2405,6 +2637,12 @@ credible campaign and model effects when some holdouts were contacted
 (Section 10.12). Simulation and public data only. Accepted 2026-12-23; built in
 the order of Section 10.12.9.
 
+### Phase 11: general A/B tests
+
+One estimator for a control and one or more variants: ratio metrics, several
+metrics at once, guardrails with margins, and a verdict (Section 10.13). It
+finishes Phase 1 of the follow-on roadmap. Proposed 2026-12-24.
+
 ---
 
 ## 12. Open questions
@@ -2481,6 +2719,17 @@ the order of Section 10.12.9.
       results say that nothing was confirmed on unseen data.
     - **Job Corps**: one worked example with a real leak, not counted as
       evidence. Default: include it.
+12. **General A/B tests (proposed defaults, Section 10.13).** Accepting the
+    section accepts these:
+    - **When is it a "go"?** One improved primary metric is enough, if none got
+      worse and every guardrail holds. The alternative asks for all primary
+      metrics to improve, which is stricter and finds less. Default: one is
+      enough.
+    - **Guardrails need a margin.** Without one, `ABTest` raises an error
+      instead of falling back to "no significant harm". Default: required.
+    - **B1 to B4 tests.** Ratio metrics and guardrails come to `ABTest` only.
+      `CampaignEstimator` keeps one outcome at a time; its p-values can go
+      through `validate.adjust`. Default: extend it later, if needed.
 
 ---
 
@@ -2514,6 +2763,8 @@ the order of Section 10.12.9.
 - Aronow, P. M. and Carnegie, A. (2013). Beyond LATE: estimation of the average treatment effect with an instrumental variable. *Political Analysis*.
 - Athey, S. and Wager, S. (2021). Policy learning with observational data. *Econometrica*.
 - Balke, A. and Pearl, J. (1997). Bounds on treatment effects from studies with imperfect compliance. *JASA*.
+- Benjamini, Y. and Hochberg, Y. (1995). Controlling the false discovery rate: a practical and powerful approach to multiple testing. *JRSS B*.
+- Benjamini, Y. and Yekutieli, D. (2001). The control of the false discovery rate in multiple testing under dependency. *Annals of Statistics*.
 - Calónico, S. and Smith, J. (2017). The women of the National Supported Work demonstration. *Journal of Labor Economics*.
 - Chen, X., Flores, C. A. and Flores-Lagunes, A. (2018). Going beyond LATE: bounding average treatment effects of Job Corps training. *Journal of Human Resources*.
 - Chernozhukov, V. et al. (2018). Double/debiased machine learning for treatment and structural parameters. *Econometrics Journal*.
@@ -2524,6 +2775,7 @@ the order of Section 10.12.9.
 - Crump, R., Hotz, V. J., Imbens, G. and Mitnik, O. (2009). Dealing with limited overlap in estimation of average treatment effects. *Biometrika*.
 - Curth, A., Svensson, D., Weatherall, J. and van der Schaar, M. (2021). Really doing great at estimating CATE? A critical look at ML benchmarking practices in treatment effect estimation. *NeurIPS Datasets and Benchmarks*.
 - Dehejia, R. and Wahba, S. (1999). Causal effects in nonexperimental studies: reevaluating the evaluation of training programs. *JASA*.
+- Deng, A., Knoblich, U. and Lu, J. (2018). Applying the delta method in metric analytics: a practical guide with novel ideas. *KDD*.
 - Deng, A., Xu, Y., Kohavi, R. and Walker, T. (2013). Improving the sensitivity of online controlled experiments by utilizing pre-experiment data. *WSDM*.
 - Diemert, E., Betlei, A., Renaudin, C. and Amini, M.-R. (2018). A large scale benchmark for uplift modeling. *AdKDD workshop, KDD*.
 - Diemert, E., Betlei, A., Renaudin, C., Amini, M.-R., Gregoir, T. and Rahier, T. (2021). A large scale benchmark for individual treatment effect prediction and uplift modeling. arXiv:2111.10106.
@@ -2534,6 +2786,7 @@ the order of Section 10.12.9.
 - Heckman, J., Ichimura, H. and Todd, P. (1997). Matching as an econometric evaluation estimator: evidence from evaluating a job training programme. *Review of Economic Studies*.
 - Hill, J. (2011). Bayesian nonparametric modeling for causal inference. *Journal of Computational and Graphical Statistics*.
 - Hillstrom, K. (2008). The MineThatData e-mail analytics and data mining challenge. MineThatData blog.
+- Holm, S. (1979). A simple sequentially rejective multiple test procedure. *Scandinavian Journal of Statistics*.
 - Hudgens, M. and Halloran, M. E. (2008). Toward causal inference with interference. *JASA*.
 - Hyvärinen, A. et al. (2010). Estimation of a structural vector autoregression model using non-Gaussianity. *JMLR*.
 - Imbens, G. and Xu, Y. (2025). Comparing experimental and nonexperimental methods: what lessons have we learned four decades after LaLonde (1986)? *Journal of Economic Perspectives*.
@@ -2556,6 +2809,7 @@ the order of Section 10.12.9.
 - Robins, J. and Finkelstein, D. (2000). Correcting for noncompliance and dependent censoring in an AIDS clinical trial with inverse probability of censoring weighted (IPCW) log-rank tests. *Biometrics*.
 - Royston, P. and Parmar, M. (2013). Restricted mean survival time: an alternative to the hazard ratio for the design and analysis of randomized trials with a time-to-event outcome. *BMC Medical Research Methodology*.
 - Sachs, K., Perez, O., Pe'er, D., Lauffenburger, D. and Nolan, G. (2005). Causal protein-signaling networks derived from multiparameter single-cell data. *Science*.
+- Schultzberg, M., Ankargren, S. and Frånberg, M. (2024). Risk-aware product decisions in A/B tests with multiple metrics. arXiv:2402.11609.
 - Shalit, U., Johansson, F. and Sontag, D. (2017). Estimating individual treatment effect: generalization bounds and algorithms. *ICML*.
 - Shimizu, S. et al. (2011). DirectLiNGAM. *JMLR*.
 - Smith, J. and Todd, P. (2005). Does matching overcome LaLonde's critique of nonexperimental estimators? *Journal of Econometrics*.
