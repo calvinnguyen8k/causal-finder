@@ -2484,9 +2484,13 @@ details.
   True/False column. Zeros alone could also be an amount, whose spread nobody
   knows, so then the guardrail is `"unclear"`, as for every amount or ratio
   without spread in a group.
-- `relative_error[metric]` looks at every group, not only the control: with about
-  5 events in the smaller group, ordinary findings are still wrong in 8 to 9% of
-  tests with a 90/10 split.
+- A finding on a 0/1 metric has to pass two tests: with each group's own spread,
+  and with the spread if both groups had the same rate. Each alone fails for rare
+  events with an uneven split, one on low counts and the other on high ones: up to
+  3.7 and 4.1 times the promised false findings in 216 cases computed exactly
+  (rates of 0.05% to 99.9%, 500 to 20,000 customers, splits from 50/50 to 95/5).
+  Both together gave at most 1.04 times. With equal groups it changes nothing.
+- `relative_error[metric]` looks at every group, not only the control.
 - Intervals and tests use Student's t with Welch's degrees of freedom for
   customers too, not only for clusters. In a large test it makes no difference;
   in small segments the normal distribution gave false findings.

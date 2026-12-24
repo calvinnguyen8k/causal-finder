@@ -404,7 +404,7 @@ class ABTest(Estimator):
         col = frame[self.group]
         if col.isna().any():
             raise ValueError(f"{int(col.isna().sum())} rows have no group in {self.group!r}")
-        levels = sorted(pd.unique(col), key=str)
+        levels = sorted(pd.Index(col).unique(), key=str)  # as the result's index shows them, dates included
         if self.control not in levels:
             raise ValueError(f"control {self.control!r} is not a value of {self.group!r}")
         if len(levels) < 2:
@@ -688,18 +688,18 @@ class ABTest(Estimator):
     def _spread_at(self, rate: float, column: int, g: int, other: int) -> float:
         """The variance group ``g``'s value of a 0/1 column would have if its rate were ``rate``.
 
-        Scaled from the group's own variance or the other group's, whichever
-        gives more, so that it allows for clusters: a few scattered events say
-        nothing about how much clusters differ when events are common.
+        Scaled from the variances of this group and the ``other`` together, so
+        that it allows for clusters and covariates. A group with a few
+        scattered events counts little: it cannot show how much clusters
+        differ when events are common.
         """
         target = np.clip(rate, 0, 1)
-        scales = []
-        for k in (g, other):
-            own = self.Y_[self.code_ == k, column].mean()
-            if 0 < own < 1:
-                scales.append(self.means_[k].cov[column, column] / (own * (1 - own)) * self.size_[k] / self.size_[g])
-        scale = np.max(scales) if scales else 1 / (self.size_[g] - self.means_[g].n_coef)
-        return scale * target * (1 - target)
+        rates = np.array([self.Y_[self.code_ == k, column].mean() for k in (g, other)])
+        spread = (rates * (1 - rates)).sum()
+        if spread == 0:
+            return target * (1 - target) / (self.size_[g] - self.means_[g].n_coef)
+        observed = sum(self.means_[k].cov[column, column] * self.size_[k] for k in (g, other))
+        return observed / spread * target * (1 - target) / self.size_[g]
 
     def _segment_fits(self) -> list[tuple[Hashable, Any, ABTest | str]]:
         """The same analysis on each segment's customers, or why it is not possible: (column, value, test)."""
@@ -743,7 +743,8 @@ class ABTest(Estimator):
                 for v in range(1, len(self.groups_)):
                     key = {"segment": str(c), "value": value, "metric": m.name, "variant": self.groups_[v]}
                     _, va, _, vb = part._compare(idx, v)
-                    rows.append({**key, **part._effect(idx, v), "dof": part._dof(va, vb, v)})
+                    var = np.maximum(va + vb, sum(part._variances_if_equal(idx, v) or (0.0,)))
+                    rows.append({**key, **part._effect(idx, v), "dof": part._dof(va, vb, v), "var": var})
             for problem in own:
                 weak.setdefault(problem, []).append(f"{c} = {value}")
         checks = []
@@ -763,7 +764,7 @@ class ABTest(Estimator):
             for m, e, p in zip(table["metric"], table["estimate"], table["p_adjusted"], strict=True)
         ]
         checks += self._segment_differences(table)
-        return table.drop(columns="dof").set_index(["segment", "value", "metric", "variant"]), checks
+        return table.drop(columns=["dof", "var"]).set_index(["segment", "value", "metric", "variant"]), checks
 
     def _segment_differences(self, table: pd.DataFrame) -> list[Check]:
         """Per segment column, metric and variant: is the effect the same in every segment?
@@ -779,11 +780,11 @@ class ABTest(Estimator):
                 why = f"some {self.cluster_name_!r} clusters span several segments, so their effects are related"
                 not_run.append(Check(name, "not_run", None, message=why))
                 continue
-            part, k = part[part["se"] > 0], int((part["se"] > 0).sum())
+            part, k = part[part["var"] > 0], int((part["var"] > 0).sum())
             if k < 2:
                 found[name] = float("nan")
                 continue
-            w = 1 / part["se"] ** 2
+            w = 1 / part["var"]
             q = float((w * (part["estimate"] - (w * part["estimate"]).sum() / w.sum()) ** 2).sum())
             extra = float(((1 - w / w.sum()) ** 2 / part["dof"]).sum())
             f = q / (k - 1) / (1 + 2 * (k - 2) / (k**2 - 1) * extra)
@@ -834,6 +835,10 @@ class ABTest(Estimator):
         dist = stats.t(self._dof(va, vb, v))
         q = dist.ppf(0.5 + (self.level if level is None else level) / 2)
         est, se = b - a, float(np.sqrt(va + vb))
+        p = float(2 * dist.sf(abs(est) / se)) if se > 0 else float("nan")
+        same = self._variances_if_equal(idx, v)
+        if se > 0 and same is not None:
+            p = np.maximum(p, float(2 * stats.t(self._dof(*same, v)).sf(abs(est) / np.sqrt(sum(same)))))
         lift = lift_se = float("nan")
         if a != 0:
             lift, lift_se = est / abs(a), float(np.sqrt(vb + va * (b / a) ** 2) / abs(a))
@@ -844,11 +849,23 @@ class ABTest(Estimator):
             "se": se,
             "ci_low": est - q * se,
             "ci_high": est + q * se,
-            "p_value": float(2 * dist.sf(abs(est) / se)) if se > 0 else float("nan"),
+            "p_value": p,
             "lift": lift,
             "lift_ci_low": lift - q * lift_se,
             "lift_ci_high": lift + q * lift_se,
         }
+
+    def _variances_if_equal(self, idx: tuple[int, ...], v: int) -> tuple[float, float] | None:
+        """For a 0/1 metric, the two groups' variances if both had the rate of all their customers together.
+
+        A small group that shows few events by luck has too small a variance
+        of its own, and one that shows more than its share is judged too
+        strictly by this one. So a finding has to pass both.
+        """
+        if len(idx) > 1 or self.columns_[idx[0]] not in self.yes_no_:
+            return None
+        rate = self.Y_[np.isin(self.code_, (0, v)), idx[0]].mean()
+        return self._spread_at(rate, idx[0], 0, v), self._spread_at(rate, idx[0], v, 0)
 
     # ------------------------------------------------------------------ checks
     def _group_size_check(self) -> Check:

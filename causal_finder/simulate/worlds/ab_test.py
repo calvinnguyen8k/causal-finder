@@ -200,6 +200,6 @@ def _truth(control: pd.Series, variants: Mapping[Any, pd.Series]) -> pd.DataFram
     a, rows = values(control), []
     for name, means in variants.items():
         b = values(means)
-        rows += [(m, name, a[m], b[m], b[m] - a[m], b[m] / a[m] - 1) for m in a.index]
+        rows += [(m, name, a[m], b[m], b[m] - a[m], 0.0 if b[m] == a[m] else b[m] / a[m] - 1) for m in a.index]
     cols = ["metric", "variant", "control_value", "variant_value", "estimate", "lift"]
     return pd.DataFrame(rows, columns=cols).set_index(["metric", "variant"])

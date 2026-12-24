@@ -115,6 +115,21 @@ def test_relative_margin_is_the_same_harm_when_the_control_is_negative(better, s
         assert row["distance"] == pytest.approx(10 * margin - 0.8, abs=0.05)
 
 
+@pytest.mark.parametrize("rate, sizes", [(0.03, (900, 100)), (0.05, (100, 900)), (0.01, (900, 100))])
+def test_a_rare_event_with_the_same_rate_is_rarely_a_finding(rate, sizes):
+    """Promised: 2.5% per direction. The groups' own spread alone fails the first two, that of equal rates the last."""
+    f = pd.DataFrame({"variant": np.repeat(["control", "offer"], sizes)})
+    test = ABTest("variant", "control", [Metric("event")])
+    found = {"improved": 0.0, "got worse": 0.0, "unclear": 0.0}
+    likely = [stats.binom.pmf(np.arange(n + 1), n, rate) for n in sizes]
+    for i in np.flatnonzero(likely[0] > 1e-4):
+        for j in np.flatnonzero(likely[1] > 1e-4):
+            f["event"] = np.r_[np.arange(sizes[0]) < i, np.arange(sizes[1]) < j]
+            finding = test.fit(cf.CausalData(f, covariates=[])).estimate().table()["finding"].item()
+            found[finding] += likely[0][i] * likely[1][j]
+    assert found["improved"] <= 0.026 and found["got worse"] <= 0.026
+
+
 def test_a_guardrail_without_events_holds_only_in_a_large_test():
     """Exactly: a variant at the margin shows no events with a chance of (1 - margin)^n, 2.5% at 3.7 / margin."""
     for n, finding in ((3_000, "unclear"), (8_000, "holds")):  # per group 1,500 and 4,000
@@ -205,6 +220,7 @@ def test_segment_truth_adds_up():
     large = ab_test(n=1_000_000, lifts={"offer": {"converted": 0.3, "transactions": 0.1, "fee": 0.1}}, only_in="south")
     t = run(large.data, [Metric("converted"), FEE]).table()
     assert ((t["estimate"] - large.truth.table.loc[t.index, "estimate"]).abs() < 4 * t["se"]).all()
+    assert (ab_test(n=100, complaint_rate=0.0).truth.table.loc["complained", "lift"] == 0).all()
     with pytest.raises(ValueError, match="only_in"):
         ab_test(n=100, only_in="west")
 
@@ -508,6 +524,16 @@ def test_generators_are_refused(name):
     """The second fit would find them empty, and a guardrail would silently be gone."""
     with pytest.raises(TypeError, match=name):
         run(rare(1, 1), **{name: (m for m in [SAFE])})
+
+
+def test_dates_as_group_names():
+    f = ab_test(n=4_000, random_state=0).data.frame
+    f["launch"] = np.where(f["variant"] == "offer", pd.Timestamp("2026-01-02"), pd.Timestamp("2026-01-01"))
+    f["launch"] = pd.to_datetime(f["launch"])
+    data = cf.CausalData(f, covariates=["pre_transactions"])
+    res = ABTest("launch", pd.Timestamp("2026-01-01"), CONVERTED, guardrails=[SAFE]).fit(data).estimate()
+    assert res.verdict().index[0] == pd.Timestamp("2026-01-02")
+    json.loads(res.to_json())
 
 
 def test_the_saved_record_holds_the_decision():
