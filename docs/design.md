@@ -2469,16 +2469,16 @@ details.
   so 4 events against none in 1,000 customers each is no finding (Fisher's exact
   test: p = 0.12). Without this, a rare metric with no true effect gave a false
   finding in up to 40% of tests when the variant had a tenth of the customers.
-- For a 0/1 guardrail, the safe end of the interval gives each group at least the
-  spread it would have if the harm were exactly the margin, given the other
+- For a 0/1 guardrail, each group gets at least the spread it would have if the harm were exactly the margin, given the other
   group's rate. With only its own spread, a group that shows few events by luck
   also gets too small an error. Computed exactly for 1,120 cases (rates of 0 to
   100%, absolute margins of 0.1 to 2 points and relative ones of 5 to 50%, 500 to
   20,000 customers per group, splits of 50/50 and 90/10, more or less is better), a
-  variant at the margin passed in up to 8.6% of tests with the groups' own spread
-  and in at most 2.5% with this rule. The price is power for a harmless variant
-  when events are few: at worst 25% instead of 54% in those cases. In large tests
-  it makes no difference.
+  variant at the margin passed in up to 8.6% of tests with the groups' own spread,
+  and was called breached in up to 7.7%; with this rule both are at most 2.5%. The
+  price is power when events are few: a harmless variant holds in 25% of tests
+  instead of 54% in the worst of those cases. In large tests it makes no
+  difference.
 - Two groups without any event can then hold too, in a test large enough: with a
   margin of 0.1 points, from about 3,900 customers per group. This needs a
   True/False column. Zeros alone could also be an amount, whose spread nobody

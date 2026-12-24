@@ -642,9 +642,9 @@ class ABTest(Estimator):
         interval of the lift passes harmful variants too often.
 
         A group that shows few events by luck also gets too small an error. So
-        for a 0/1 metric the safe end of the interval gives each group at least
-        the spread it would have if the harm were exactly the margin, given the
-        other group's rate. This keeps the promised level for rare events.
+        for a 0/1 metric each group gets at least the spread it would have if the
+        harm were exactly the margin, given the other group's rate. This keeps
+        the promised level for rare events, for "holds" and "breached" alike.
         """
         rows = []
         level = 1 - (1 - self.level) / (len(self.groups_) - 1)
@@ -658,20 +658,17 @@ class ABTest(Estimator):
                 if m.margin is not None:
                     margin, weight = m.margin, 1.0
                 else:  # margin = relative_margin * |a| moves with the control value
-                    margin, weight = m.relative_margin * abs(a), 1 - sign * np.sign(a) * m.relative_margin
-                distance, worst = sign * (b - a) + margin, [va, vb]
+                    margin, weight = m.relative_margin * abs(a), 1 - sign * (-1 if a < 0 else 1) * m.relative_margin
+                distance = sign * (b - a) + margin
                 known = min(self.means_[g].value(idx)[1] for g in (0, v)) > 0
                 if m.columns[0] in self.yes_no_ and isinstance(m, Metric):
                     known = True
                     control_rate = b + sign * margin if m.margin is not None else b / max(weight, 1e-12)
-                    worst = [
-                        np.maximum(va, self._spread_at(control_rate, idx[0], 0)),
-                        np.maximum(vb, self._spread_at(a - sign * margin, idx[0], v)),
-                    ]
-                lo, hi = (
-                    distance + side * stats.t(self._dof(*var, v)).ppf(0.5 + level / 2) * np.sqrt(sum(var))
-                    for side, var in ((-1, (weight**2 * worst[0], worst[1])), (1, (weight**2 * va, vb)))
-                )
+                    va = np.maximum(va, self._spread_at(control_rate, idx[0], 0))
+                    vb = np.maximum(vb, self._spread_at(a - sign * margin, idx[0], v))
+                va *= weight**2
+                half = stats.t(self._dof(va, vb, v)).ppf(0.5 + level / 2) * np.sqrt(va + vb)
+                lo, hi = distance - half, distance + half
                 # Without spread in a group, its error is not known: too little to call anything safe.
                 finding = "holds" if lo > 0 and known else "breached" if hi < 0 and va + vb > 0 else "unclear"
                 rows.append(

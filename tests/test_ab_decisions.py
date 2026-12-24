@@ -84,8 +84,8 @@ def test_guardrail_distance_and_level():
     for v in ("a", "b"):
         g, e = res.guardrails.loc[("complained", v)], own.loc[("complained", v)]
         assert g["level"] == pytest.approx(0.975)
-        assert [g["distance"], g["ci_high"]] == pytest.approx([0.01 - e["estimate"], 0.01 - e["ci_low"]])
-        # on the safe side, the variant's spread is that of a rate at the margin; the control's own is larger
+        assert g["distance"] == pytest.approx(0.01 - e["estimate"])
+        # the variant's spread is that of a rate at the margin; the control's own is larger
         f = ds.data.frame
         assert f.groupby("variant")["complained"].mean().diff().abs().max() < 0.01
         rate = f.loc[f["variant"] == "control", "complained"].mean() + 0.01
@@ -93,6 +93,7 @@ def test_guardrail_distance_and_level():
         sizes = [(f["variant"] == x).sum() for x in ("control", v)]
         se = np.sqrt(var / sizes[0] + rate * (1 - rate) / (sizes[1] - 1))
         assert (g["distance"] - g["ci_low"]) / se == pytest.approx(2.2414, rel=0.001)
+        assert g["ci_high"] - g["distance"] == pytest.approx(g["distance"] - g["ci_low"])
         assert t.loc[("complained", v), "finding"] == g["finding"]
         # relative: the test of variant - 0.95 x control
         a, b = (f.loc[f["variant"] == x, "transactions"] for x in ("control", v))
@@ -127,19 +128,19 @@ def test_a_guardrail_without_events_holds_only_in_a_large_test():
             assert res.guardrails["finding"].to_list() == ["unclear"]
 
 
-def pass_rate(metric, control, offer, sizes):
-    """The exact chance that a 0/1 guardrail holds: every pair of counts, weighted by its probability."""
+def finding_rates(metric, control, offer, sizes):
+    """The exact chance of each guardrail finding: every pair of counts, weighted by its probability."""
     f = pd.DataFrame({"variant": np.repeat(["control", "offer"], sizes)})
     f["converted"] = np.arange(len(f)) % 2
     test = ABTest("variant", "control", CONVERTED, guardrails=[metric])
-    out = 0.0
+    out = {"holds": 0.0, "breached": 0.0, "unclear": 0.0}
     likely = [stats.binom.pmf(np.arange(n + 1), n, p) for n, p in zip(sizes, (control, offer), strict=True)]
     counts = [np.flatnonzero(p > 1e-4) for p in likely]
     for i in counts[0]:
         for j in counts[1]:
             f["event"] = np.r_[np.arange(sizes[0]) < i, np.arange(sizes[1]) < j]
-            if test.fit(cf.CausalData(f, covariates=[])).estimate().guardrails["finding"].item() == "holds":
-                out += likely[0][i] * likely[1][j]
+            finding = test.fit(cf.CausalData(f, covariates=[])).estimate().guardrails["finding"].item()
+            out[finding] += likely[0][i] * likely[1][j]
     return out
 
 
@@ -151,11 +152,14 @@ def pass_rate(metric, control, offer, sizes):
         (Metric("event", "higher", margin=0.002), 0.003, 0.001, (2_000, 2_000)),
         (Metric("event", "higher", margin=0.025), 0.03, 0.005, (200, 1_800)),
         (Metric("event", "higher", relative_margin=0.5), 0.025, 0.0125, (200, 1_800)),
+        (Metric("event", "lower", relative_margin=1.0), 0.02, 0.04, (100, 900)),
+        (Metric("event", "higher", margin=0.05), 0.08, 0.03, (900, 100)),
     ],
 )
-def test_a_rare_event_at_the_margin_rarely_passes(metric, control, offer, sizes):
-    """With each group's own spread, these pass in 4.4% to 6.4% of tests."""
-    assert pass_rate(metric, control, offer, sizes) <= 0.025
+def test_a_rare_event_exactly_at_the_margin_is_rarely_decided(metric, control, offer, sizes):
+    """With each group's own spread, the first five hold and the last two are breached in 5.1% and 3.2%."""
+    rates = finding_rates(metric, control, offer, sizes)
+    assert rates["holds"] <= 0.025 and rates["breached"] <= 0.025
 
 
 @pytest.mark.slow
@@ -442,6 +446,17 @@ def test_groups_that_never_overlap_are_not_used():
         assert res.diagnostics["balance[offer]"].status.value == "warn"
         assert verdict(res)[0] == "do not use"
         json.loads(res.to_json())
+
+
+def test_standardised_differences_of_constant_and_empty_groups():
+    X = np.column_stack([np.repeat([0.1, 0.3], 3), np.full(6, 0.1), np.arange(6)])
+    first = np.arange(6) < 3
+    smd = cf.validate.standardized_mean_differences(X, ["split", "same", "x"], first, ~first)
+    assert smd["split"] == -np.inf and smd["same"] == 0 and smd["x"] == pytest.approx(-3)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        empty = cf.validate.standardized_mean_differences(X, ["split", "same", "x"], np.zeros(6, bool), first)
+    assert empty.isna().all()  # not "balanced"
 
 
 @pytest.mark.parametrize("name", ["primary", "secondary", "guardrails", "segments"])

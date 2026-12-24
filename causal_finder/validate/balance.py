@@ -40,7 +40,7 @@ def standardized_mean_differences(
     scale = np.sqrt((va + vb) / 2)
     rounding = 1e-12 * np.maximum(np.abs(ma), np.abs(mb))
     with np.errstate(divide="ignore", invalid="ignore"):  # infinite: constant in both arms, at different values
-        smd = np.where(np.abs(ma - mb) > rounding, (ma - mb) / np.where(scale > rounding, scale, 0.0), 0.0)
+        smd = np.where(np.abs(ma - mb) <= rounding, 0.0, (ma - mb) / np.where(scale > rounding, scale, 0.0))
     return pd.Series(smd, index=list(names), name="smd")
 
 
