@@ -151,6 +151,8 @@ class ABResult(Result):
     groups: pd.DataFrame | None = None
     guardrails: pd.DataFrame | None = None
     segments: pd.DataFrame | None = None
+    level: float = 0.95
+    rates: tuple[str, ...] = ()  # metrics that are 0/1 columns
 
     def table(self) -> pd.DataFrame:
         return self.estimate
@@ -627,6 +629,8 @@ class ABTest(Estimator):
             groups=groups,
             guardrails=guardrails,
             segments=segments,
+            level=self.level,
+            rates=tuple(m.name for m, _ in self.metrics_ if isinstance(m, Metric) and m.column in self.yes_no_),
             query=query,
             estimate=table,
             uncertainty=None,

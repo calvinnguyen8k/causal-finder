@@ -278,7 +278,90 @@ def test_power_predicts_campaign_2x2_rejection_rate():
         assert abs(h / R - p) <= 4 * math.sqrt(max(p * (1 - p), 0.01) / R), (name, h / R, p)
 
 
+# --------------------------------------------------------------------------- guardrails
+def test_guardrail_power_by_hand_and_round_trips():
+    p = CampaignPlan(arms={"offer": 40_000}, holdout_share=0.5, baseline=0.02, effect=0.001)
+    res = power(p, margin=0.004, better="lower")
+    row = res.row("campaign effect (offer), ITT")
+    se = math.sqrt(0.02 * 0.98 / 20_000 + 0.021 * 0.979 / 20_000)
+    # the guardrail is tested with the spread of a variant at the margin: 2.4%
+    tested = math.sqrt(0.02 * 0.98 / 20_000 + 0.024 * 0.976 / 20_000)
+    from scipy.stats import norm
+
+    assert row["se"] == pytest.approx(se)
+    assert row["power"] == pytest.approx(norm.cdf((0.004 - 0.001 - norm.ppf(0.975) * tested) / se))
+    bigger = power(p.scaled(row["size_factor"]), margin=0.004, better="lower")
+    assert bigger.table()["power"].iloc[0] == pytest.approx(0.8, abs=1e-6)
+    assert power(p, margin=row["margin_needed"], better="lower").table()["power"].iloc[0] == pytest.approx(0.8)
+    # the same harm where higher is better
+    up = power(dataclasses.replace(p, outcome="continuous", sd=1.0, effect=-0.01), margin=0.05)
+    down = power(dataclasses.replace(p, outcome="continuous", sd=1.0, effect=0.01), margin=0.05, better="lower")
+    pd.testing.assert_frame_equal(up.table().drop(columns="effect"), down.table().drop(columns="effect"))
+    assert "guardrail with margin 0.004" in res.summary() and res.to_dict()["margin"] == 0.004
+
+
+def test_guardrail_without_an_expected_effect_is_checked_not_skipped():
+    p = CampaignPlan(arms={"offer": 4_000}, holdout_share=0.5, baseline=0.02)
+    check = power(p, margin=0.002, better="lower").diagnostics["power[campaign effect (offer), ITT]"]
+    assert check.status == "warn" and "or a margin of" in check.message
+    # a variant expected to do more harm than the margin: no size is enough
+    res = power(dataclasses.replace(p, effect=0.003), margin=0.002, better="lower")
+    assert np.isinf(res.table()["n_required"].iloc[0])
+    assert "no size is enough" in res.summary()
+
+
+@pytest.mark.parametrize("n, baseline, effect, margin", [(4_000, 0.1, 0.005, 0.03), (3_500, 0.005, 0.0, 0.008)])
+def test_guardrail_power_matches_the_rate_at_which_abtest_guardrails_hold(n, baseline, effect, margin):
+    from causal_finder.experiments import ABTest, Metric
+
+    p = CampaignPlan(arms={"offer": n}, holdout_share=0.4, baseline=baseline, effect=effect)
+    test = ABTest("group", "holdout", [Metric("x")], guardrails=[Metric("y", better="lower", margin=margin)])
+    rng, reps, holds = np.random.default_rng(0), 600, 0
+    for _ in range(reps):
+        frame = simulate_plan(p, rng)[0].frame.assign(x=1.0)
+        holds += test.fit(cf.CausalData(frame)).estimate().guardrails["finding"].iloc[0] == "holds"
+    expected = power(p, margin=margin, better="lower").table()["power"].iloc[0]
+    assert 0.5 < expected < 0.9
+    assert holds / reps == pytest.approx(expected, abs=3.5 * math.sqrt(expected * (1 - expected) / reps))
+    sim = power(p, margin=margin, better="lower", method="simulate", n_sims=300, random_state=1).table()
+    assert sim["power"].iloc[0] == pytest.approx(expected, abs=3.5 * sim["power_se"].iloc[0])
+
+
+def test_guardrail_errors():
+    for kw in (
+        {"margin": 0},
+        {"margin": -0.1},
+        {"margin": 0.1, "better": "up"},
+        {"margin": 0.1, "alternative": "larger"},
+        {"margin": 0.1, "estimand": "rollout"},
+    ):
+        with pytest.raises(ValueError):
+            power(two_arm(), **kw)
+
+
 # --------------------------------------------------------------------------- inputs from history
+def test_from_history_ratio_predicts_the_tests_standard_error():
+    from causal_finder.experiments import ABTest, Ratio
+    from causal_finder.simulate.worlds import ab_test
+
+    ratio = ("fees", "transactions")
+    before = ab_test(n=20_000, random_state=0).data
+    p = CampaignPlan.from_history(before, arms={"offer": 30_000}, holdout_share=0.5, ratio=ratio)
+    f = before.frame
+    assert p.get("baseline", "offer") == pytest.approx(f["fees"].sum() / f["transactions"].sum())
+    assert p.outcome == "continuous" and 0.02 < p.get("r2", "offer") < 0.5
+    for adjust, r2 in ((None, 0.0), ("lin", p.r2)):
+        predicted = power(dataclasses.replace(p, r2=r2)).table()["se"].iloc[0]
+        test = ABTest("variant", "control", [Ratio(*ratio)], adjust=adjust)
+        row = test.fit(ab_test(n=30_000, random_state=1).data).estimate().row("fees / transactions", "offer")
+        assert row["se"] == pytest.approx(predicted, rel=0.05)
+    with pytest.raises(ValueError, match="outcome= role, or give ratio="):
+        CampaignPlan.from_history(before, arms={"offer": 100})
+    empty = cf.CausalData(f.assign(transactions=0))
+    with pytest.raises(ValueError, match="must be positive"):
+        CampaignPlan.from_history(empty, arms={"offer": 100}, ratio=ratio)
+
+
 def test_from_history_cross_fitted_r2():
     rng = np.random.default_rng(0)
     n = 4_000

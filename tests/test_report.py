@@ -8,8 +8,17 @@ import pandas as pd
 import pytest
 
 import causal_finder as cf
-from causal_finder.experiments import CampaignEstimator, CampaignPlan, CampaignReport, FactorialCampaign, report
-from causal_finder.simulate.worlds import campaign_2x2
+from causal_finder.experiments import (
+    ABTest,
+    CampaignEstimator,
+    CampaignPlan,
+    CampaignReport,
+    FactorialCampaign,
+    Metric,
+    Ratio,
+    report,
+)
+from causal_finder.simulate.worlds import ab_test, campaign_2x2
 
 
 @pytest.fixture(autouse=True)
@@ -226,3 +235,57 @@ def test_verdict_words_follow_the_direction_that_is_good():
     _, res = fit(contamination=0.0, volume=20_000)
     cell = {better: report(res, better=better).sections["answer"].blocks[1][2][1][1] for better in ("higher", "lower")}
     assert cell == {"higher": "adds (good for this outcome)", "lower": "adds (bad for this outcome)"}
+
+
+# --------------------------------------------------------------------------- A/B tests
+def ab_result(**kw):
+    ds = ab_test(
+        n=60_000,
+        shares={"control": 0.5, "a": 0.25, "b": 0.25},
+        lifts={"a": {"converted": 0.2}, "b": {"complained": 1.0}},
+        random_state=0,
+    )
+    test = ABTest(
+        "variant",
+        "control",
+        [Metric("converted")],
+        secondary=[Ratio("fees", "transactions")],
+        guardrails=[Metric("complained", better="lower", margin=0.005)],
+        planned_shares=ds.planned_shares,
+        **kw,
+    )
+    return test.fit(ds.data).estimate()
+
+
+def test_ab_report_starts_with_the_verdict():
+    res = ab_result(segments=["region"])
+    rep = report(res)
+    assert list(rep.sections) == ["answer", "design", "sensitivity", "segments", "checks", "assumptions"]
+    table = rep.sections["answer"].blocks[0]
+    assert table[1][:2] == ["variant", "verdict"]
+    assert [row[:2] for row in table[2]] == [["a", "go"], ["b", "no go"]]
+    md = rep.to_markdown()
+    for c in res.diagnostics:
+        assert c.name in md and c.message.replace("|", "\\|") in md
+    row = res.row("converted", "a")
+    sentence = bullets(rep)[0]
+    assert sentence.startswith("a, converted: improved.")
+    assert f"{100 * row['ci_adjusted_low']:+.1f} to" in sentence and "% in the control group" in sentence
+    # what the test could have found: 80% power at 5% / 2 comparisons
+    from scipy.stats import norm
+
+    mde = (norm.ppf(1 - 0.05 / 4) + norm.ppf(0.8)) * row["se"]
+    assert f"{100 * mde:.2f} points" in rep.sections["sensitivity"].to_markdown()
+
+
+def test_ab_report_without_guardrails_or_segments():
+    ds = ab_test(n=5_000, n_branches=100, random_state=0)
+    res = ABTest("variant", "control", [Metric("fees")], cluster="branch", level=0.9).fit(ds.data).estimate()
+    rep = report(res, title="Test <1>")
+    assert "segments" not in rep.sections and "Guardrails" not in rep.to_markdown()
+    assert "90% interval" in rep.to_markdown() and "| clusters |" in rep.sections["design"].to_markdown()
+    assert "points" not in bullets(rep)[0]  # fees are not a rate
+    assert "Test &lt;1&gt;" in rep.to_html()
+    for kw in ({"better": "lower"}, {"alpha": 0.1}, {"uplift": pd.DataFrame()}):
+        with pytest.raises(ValueError, match="title and target_power only"):
+            report(res, **kw)

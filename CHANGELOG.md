@@ -14,6 +14,10 @@
   `guardrails=` tests that a variant does no more harm than a stated margin.
   `ABResult.verdict()` gives "go", "no go", "cannot say" or "do not use" per
   variant, by fixed rules.
+- `power(plan, margin=, better=)`: the chance that a guardrail holds, the
+  customers needed and the smallest margin a test can show.
+  `CampaignPlan.from_history(ratio=(numerator, denominator))` plans for a ratio.
+- `report()` accepts an `ABTest` result and starts with the verdict.
 - `cf.validate.adjust`: Holm, Bonferroni, Benjamini-Hochberg and
   Benjamini-Yekutieli adjusted p-values.
 - `cf.simulate.worlds.ab_test`: a simulated A/B test with exactly known effects

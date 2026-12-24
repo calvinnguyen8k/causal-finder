@@ -299,6 +299,46 @@ times the customers are needed.
 - **Assumes** contact is recorded correctly; there is no planning for
   `contact_errors`.
 
+### Planning an A/B test: several variants, guardrails and ratios
+
+One plan per variant: its customers plus the control's, with `holdout_share` as
+the control's share. A test with several primary metrics or variants needs a
+stricter level, and every guardrail has to hold at the same time:
+
+```python
+from causal_finder.experiments import CampaignPlan, power
+
+variants, primary_metrics, guardrails = 2, 1, 3
+converted = CampaignPlan(arms={"offer_a": 60_000}, holdout_share=0.5, baseline=0.10, effect=0.01)
+print(power(converted, alpha=0.05 / (variants * primary_metrics)).table()[["power", "mde", "n_required"]])
+
+# a guardrail: complaints at 2%, no real harm expected, at most 0.5 points accepted
+complained = CampaignPlan(arms={"offer_a": 60_000}, holdout_share=0.5, baseline=0.02)
+each = 1 - 0.2 / guardrails       # so that all three hold in at least 80% of tests of a harmless variant
+res = power(complained, margin=0.005, better="lower", alpha=0.05 / variants, target_power=each)
+print(res.table()[["power", "margin_needed", "n_required"]])
+```
+
+- **`margin`** plans for a guardrail: `power` is the chance that it holds, and
+  `margin_needed` the smallest margin this test could show to hold. The plan's
+  `effect` is what you expect the variant to do to that metric. For a
+  `relative_margin`, multiply it by the baseline (close for small margins).
+- **Ratios:** `CampaignPlan.from_history(history, arms, ratio=("fees", "transactions"))`
+  takes the ratio, its standard deviation per customer and `r2` from earlier data.
+- `alpha=0.05 / comparisons` is slightly careful: the analysis uses Holm. With very
+  uneven groups the plan is a little optimistic for a variant that lowers a rate,
+  because a finding also has to pass a test with equal spread.
+
+```python
+import causal_finder as cf
+from causal_finder.experiments import CampaignPlan, power
+
+history = cf.simulate.worlds.ab_test(n=20_000, random_state=0).data   # here: simulated customers
+plan = CampaignPlan.from_history(history, arms={"offer": 40_000}, holdout_share=0.5,
+                                 ratio=("fees", "transactions"), lift=0.03)
+print(power(plan).table()[["effect", "power", "mde"]])
+```
+
 ### After the test
 
 ```python
@@ -397,6 +437,11 @@ print(rep.to_markdown())                        # or rep.to_html() for a standal
 print(rep.sections["answer"].to_markdown())     # one section
 ```
 
+An `ABTest` result works too: `report(res)` starts with the verdict per variant,
+then the primary metrics, guardrails, all metrics, group sizes, what the test
+could have detected, segments and checks. It takes `title` and `target_power`
+only, because each metric already says which direction is good.
+
 - **Options:** `better="higher"` (conversion) or `"lower"` (churn) sets which
   direction is good; `plan=` the `CampaignPlan` the test was designed with;
   `uplift=` the output of `cf.evaluate.uplift_report` on held-out customers
@@ -421,7 +466,7 @@ of being **assigned** to a variant.
 
 ```python
 import causal_finder as cf
-from causal_finder.experiments import ABTest, Metric, Ratio
+from causal_finder.experiments import ABTest, Metric, Ratio, report
 
 # simulated: offer_a raises conversion and the number of transactions, offer_b the fee per transaction
 ds = cf.simulate.worlds.ab_test(
@@ -446,6 +491,7 @@ print(ds.truth.table[["estimate", "lift"]].round(3))   # the true effects (simul
 print(res.row("converted", "offer_a"))                 # one metric, one variant
 print(res.groups)                                      # group sizes against the plan
 print(res.diagnostics.warnings())                      # offer_a changed the number of transactions
+print(report(res))                                     # all of it as one readout, in Markdown
 ```
 
 With your own data, pass the covariates measured **before** the test:

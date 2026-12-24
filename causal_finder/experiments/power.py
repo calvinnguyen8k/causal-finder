@@ -31,13 +31,13 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Hashable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 import pandas as pd
-from scipy import optimize
+from scipy import optimize, stats
 
 from ..core.campaign import FactorialCampaign
 from ..core.crossfit import predict_out_of_fold
@@ -222,6 +222,7 @@ class CampaignPlan:
         design: FactorialCampaign | None = None,
         n_folds: int = 5,
         random_state: RandomState = 0,
+        ratio: tuple[Hashable, Hashable] | None = None,
         **kwargs: Any,
     ) -> CampaignPlan:
         """A plan whose baseline, standard deviation and ``r2`` come from earlier data.
@@ -237,15 +238,25 @@ class CampaignPlan:
         ``adjust="lin"``): each customer's prediction comes from a model that
         did not see them. In-sample R-squared overstates the gain.
 
+        ``ratio=(numerator, denominator)`` plans for the ratio of the two
+        columns' totals, such as fees per transaction, instead of an
+        ``outcome`` (analyse with :class:`~causal_finder.experiments.Ratio`).
+        The standard deviation is that of each customer's contribution to the
+        ratio, ``(numerator - ratio * denominator) / mean(denominator)``.
+
         Other keywords (``holdout_share``, ``effect``, ``lift``,
         ``contamination``, ...) go to the plan.
         """
-        if history.outcome is None:
-            raise ValueError("history needs an outcome= role")
         frame = history.frame
-        y_all = frame[history.outcome].to_numpy(dtype=float)
-        binary = set(np.unique(y_all)) <= {0.0, 1.0}
         skip = set(design.columns()) if design is not None else set()
+        if ratio is not None:
+            y_all, binary = frame[list(ratio)].to_numpy(dtype=float), False
+            skip |= set(ratio)
+        elif history.outcome is None:
+            raise ValueError("history needs an outcome= role, or give ratio=")
+        else:
+            y_all = frame[history.outcome].to_numpy(dtype=float)
+            binary = set(np.unique(y_all)) <= {0.0, 1.0}
         covs = [c for c in history.covariates if c not in skip]
         X_all, _ = design_matrix(history, covs)
         by_arm = design is not None and design.selection in frame.columns
@@ -257,7 +268,14 @@ class CampaignPlan:
             if rows.sum() < max(2 * n_folds, 10):
                 raise ValueError(f"history has too few rows for arm {arm!r}")
             y, X = y_all[rows], X_all[rows]
-            baseline[arm] = float(y.mean())
+            if ratio is not None:
+                num, den = y.T
+                if not den.mean() > 0:
+                    raise ValueError(f"the total of {ratio[1]!r} must be positive")
+                baseline[arm] = float(num.mean() / den.mean())
+                y = (num - baseline[arm] * den) / den.mean()
+            else:
+                baseline[arm] = float(y.mean())
             sd[arm] = float(y.std(ddof=1))
             r2[arm] = _cross_fitted_r2(X, y, n_folds, rng)
         kwargs.setdefault("outcome", "binary" if binary else "continuous")
@@ -358,6 +376,10 @@ class PowerResult:
     replaces ``mde_contact``: the smallest effect a test of **any** size could
     confirm at the planned leak rates, because the response of the contacted
     holdouts stays unknown. There is no pooled row.
+
+    With a ``margin`` (a guardrail), ``power`` is the chance that the guardrail
+    holds, ``margin_needed`` replaces the MDE columns: the smallest margin this
+    test would show to hold with ``target_power``. There is one row per arm.
     """
 
     plan: CampaignPlan
@@ -370,6 +392,8 @@ class PowerResult:
     assumptions: tuple[Assumption, ...] = ()
     estimand: str = "itt"
     leaked_response: dict | None = None
+    margin: float | None = None
+    better: str = "higher"
 
     def table(self) -> pd.DataFrame:
         return self.estimate
@@ -378,13 +402,15 @@ class PowerResult:
         return self.estimate.loc[name]
 
     def summary(self) -> str:
+        test = self.alternative if self.margin is None else f"guardrail with margin {self.margin:g}"
         lines = [
-            f"PowerResult ({self.estimand}, {self.method}, alpha = {self.alpha}, {self.alternative}, "
+            f"PowerResult ({self.estimand}, {self.method}, alpha = {self.alpha}, {test}, "
             f"target {self.target_power:.0%})"
         ]
         for name, r in self.estimate.iterrows():
             needs = f"needs {r['n_required']:,.0f} customers" if np.isfinite(r["n_required"]) else "no size is enough"
-            lines.append(f"  {name}: effect {r['effect']:.4g}, power {r['power']:.1%}, MDE {r['mde']:.4g}, {needs}")
+            finds = f"MDE {r['mde']:.4g}" if self.margin is None else f"margin needed {r['margin_needed']:.4g}"
+            lines.append(f"  {name}: effect {r['effect']:.4g}, power {r['power']:.1%}, {finds}, {needs}")
         for c in self.diagnostics:
             lines.append(f"  [{c.status.value}] {c.name}: {c.message}")
         return "\n".join(lines)
@@ -399,6 +425,8 @@ class PowerResult:
             "method": self.method,
             "estimand": self.estimand,
             "leaked_response": _jsonable(self.leaked_response),
+            "margin": self.margin,
+            "better": self.better,
             "table": _jsonable(self.estimate.reset_index().to_dict(orient="records")),
             "diagnostics": [c.to_dict() for c in self.diagnostics],
             "assumptions": [vars(a) for a in self.assumptions],
@@ -496,6 +524,56 @@ def _table(plan: CampaignPlan, alpha: float, target: float, alternative: str) ->
                 "power": pw,
                 "mde": mde,
                 "mde_contact": mde / kappa if kappa > 0 else float("nan"),
+                "n_required": float(sum(math.ceil(n * k) for n in plan.arms.values())) if np.isfinite(k) else np.inf,
+                "size_factor": k,
+            }
+        )
+    return pd.DataFrame(rows).set_index("quantity")
+
+
+def _guardrail_errors(plan: CampaignPlan, arm: Any, margin: float, better: str) -> tuple[float, float]:
+    """Standard error of the arm's ITT, and the one that ``ABTest`` tests a guardrail with.
+
+    For a 0/1 metric each group gets at least the spread it would have if the
+    harm were exactly the margin, given the other group's rate.
+    """
+    tau, h = plan.itt(arm), float(plan.get("holdout_share", arm))
+    v0, v1 = plan._mean_variances(arm, tau)
+    se = math.sqrt(v0 + v1)
+    if plan.outcome == "binary":
+        mu0, harm = float(plan.get("baseline", arm)), margin if better == "lower" else -margin
+
+        def campaign_variance(rate: float) -> float:
+            return plan._mean_variances(arm, min(max(rate, 0.0), 1.0) - mu0)[1]
+
+        v1 = max(v1, campaign_variance(mu0 + harm))
+        v0 = max(v0, campaign_variance(mu0 + tau - harm) * (1 - h) / h)
+    return se, math.sqrt(v0 + v1)
+
+
+def _margin_table(plan: CampaignPlan, margin: float, better: str, alpha: float, target: float) -> pd.DataFrame:
+    """The chance that each arm's guardrail holds: a one-sided test that the distance to the margin is positive."""
+    sign = 1.0 if better == "higher" else -1.0
+    z, z_target = stats.norm.ppf([1 - alpha / 2, target])
+    rows = []
+    for q in _quantities(plan):
+        if q.kind != "arm":
+            continue
+        tau = plan.itt(q.arm)
+        distance = sign * tau + margin
+        se, tested = _guardrail_errors(plan, q.arm, margin, better)
+        reach = z * tested + z_target * se  # the distance found with the target power
+        k = (reach / distance) ** 2 if distance > 0 and reach > 0 else np.inf
+        needed = reach - sign * tau
+        for _ in range(200):  # a larger margin comes with a larger tested error
+            needed = z * _guardrail_errors(plan, q.arm, max(needed, 0.0), better)[1] + z_target * se - sign * tau
+        rows.append(
+            {
+                "quantity": q.name,
+                "effect": tau,
+                "se": se,
+                "power": float(stats.norm.cdf((distance - z * tested) / se)) if se > 0 else float("nan"),
+                "margin_needed": needed,
                 "n_required": float(sum(math.ceil(n * k) for n in plan.arms.values())) if np.isfinite(k) else np.inf,
                 "size_factor": k,
             }
@@ -646,6 +724,8 @@ def power(
     random_state: RandomState = None,
     estimand: str = "itt",
     leaked_response: Any = (0.0, 2.0),
+    margin: float | None = None,
+    better: str = "higher",
 ) -> PowerResult:
     """Power, MDE and required sample size for every quantity of a planned campaign test.
 
@@ -675,6 +755,14 @@ def power(
         For ``"rollout"``: the range that the analysis will allow for the
         contacted holdouts' response, relative to the others', as in
         :class:`~causal_finder.experiments.CampaignEstimator`.
+    margin : float, optional
+        Plans for a guardrail of :class:`~causal_finder.experiments.ABTest`:
+        the chance to show that any harm is smaller than ``margin`` (an
+        absolute difference), one-sided at ``alpha / 2``. The plan's
+        ``effect`` is what you expect the variant to do to the guardrail
+        metric, usually nothing.
+    better : "higher" or "lower"
+        With ``margin``: which direction is good for the guardrail metric.
     """
     check_alternative(alternative)
     if not 0 < alpha < 1:
@@ -683,19 +771,28 @@ def power(
         raise ValueError("method is 'analytic' or 'simulate'")
     if estimand not in ("itt", "rollout"):
         raise ValueError("estimand is 'itt' or 'rollout'")
+    if better not in ("higher", "lower"):
+        raise ValueError('better is "higher" or "lower"')
+    if margin is not None:
+        if not (np.isfinite(margin) and margin > 0):
+            raise ValueError("margin is a positive number, the largest harm you would accept")
+        if estimand != "itt" or alternative != "two-sided":
+            raise ValueError("a margin has its own one-sided test on the ITT; leave out estimand and alternative")
     response = check_response(leaked_response, list(plan.arms)) if estimand == "rollout" else None
-    if response is None:
+    if margin is not None:
+        table = _margin_table(plan, margin, better, alpha, target_power)
+    elif response is None:
         table = _table(plan, alpha, target_power, alternative)
     else:
         table = _RolloutPlan(plan, response, alpha, target_power, alternative).table()
     if method == "simulate":
-        sim = _simulate_power(plan, alpha, alternative, n_sims, random_state, response)
+        sim = _simulate_power(plan, alpha, alternative, n_sims, random_state, response, margin, better)
         table.insert(table.columns.get_loc("power") + 1, "power_se", sim["power_se"])
         table.insert(table.columns.get_loc("power_se") + 1, "power_analytic", table["power"])
         table["power"] = sim["power"]
     diag = Diagnostics()
     for name, r in table.iterrows():
-        if r["effect"] == 0:
+        if r["effect"] == 0 and margin is None:
             diag.add(Check(f"power[{name}]", Status.NOT_RUN, 0.0, target_power, "no effect assumed"), warn=False)
             continue
         low = r["power"] < target_power
@@ -705,6 +802,9 @@ def power(
                 f"; no number of customers is enough: with these leak rates the smallest effect any test could "
                 f"confirm is {r['mde_floor']:.4g}. Prevent holdout contacts, or narrow leaked_response with evidence"
             )
+        elif low and margin is not None:
+            needs = f"about {r['n_required']:,.0f} customers" if np.isfinite(r["size_factor"]) else "a smaller harm"
+            msg += f"; below {target_power:.0%}: the guardrail needs {needs}, or a margin of {r['margin_needed']:.4g}"
         elif low:
             msg += (
                 f"; below {target_power:.0%}: the test needs about {r['n_required']:,.0f} customers "
@@ -736,7 +836,9 @@ def power(
                 note="needed to turn a contact effect into an ITT",
             ),
         )
-    return PowerResult(plan, table, alpha, target_power, alternative, method, diag, assumptions, estimand, response)
+    return PowerResult(
+        plan, table, alpha, target_power, alternative, method, diag, assumptions, estimand, response, margin, better
+    )
 
 
 def _small_cells(plan: CampaignPlan) -> Check:
@@ -840,7 +942,9 @@ def simulate_plan(plan: CampaignPlan, random_state: RandomState = None) -> tuple
     return data, design
 
 
-def _simulate_power(plan, alpha, alternative, n_sims, random_state, response=None) -> pd.DataFrame:
+def _simulate_power(
+    plan, alpha, alternative, n_sims, random_state, response=None, margin=None, better="higher"
+) -> pd.DataFrame:
     import warnings
 
     from .campaign import CampaignEstimator  # here, to keep the module import order simple
@@ -853,7 +957,7 @@ def _simulate_power(plan, alpha, alternative, n_sims, random_state, response=Non
     adjust = "lin" if any(float(plan.get("r2", a)) > 0 for a in plan.arms) else None
     if response is not None:
         return _simulate_rollout_power(plan, alpha, alternative, rngs, adjust, response)
-    qs = _quantities(plan)
+    qs = [q for q in _quantities(plan) if margin is None or q.kind == "arm"]
     w = {a: n / plan.total for a, n in plan.arms.items()}
     hits = np.zeros(len(qs))
     for rng in rngs:
@@ -869,7 +973,12 @@ def _simulate_power(plan, alpha, alternative, n_sims, random_state, response=Non
             else:
                 r = tab.loc[q.name]
                 est, se = r["estimate"], r["se"]
-            hits[j] += _rejects(est / se, alpha, alternative)
+            if margin is None:
+                hits[j] += _rejects(est / se, alpha, alternative)
+            else:
+                usual, tested = _guardrail_errors(plan, q.arm, margin, better)
+                distance = (est if better == "higher" else -est) + margin
+                hits[j] += _rejects(distance / (se * tested / usual), alpha / 2, "larger")
     return _rejection_rates(pd.Series(hits / n_sims, index=[q.name for q in qs]), n_sims)
 
 
