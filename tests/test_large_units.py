@@ -402,3 +402,49 @@ def test_coefficients_are_in_the_covariates_own_units():
     for k in (0, 1):
         assert est.coef_[k] == pytest.approx(np.linalg.lstsq(Z[t == k], f["y"][t == k], rcond=None)[0])
         assert est.bread_[k] == pytest.approx(np.linalg.inv(Z[t == k].T @ Z[t == k]))
+
+
+def test_no_residuals_at_all_give_no_error():
+    f = pd.DataFrame({"arm": "a", "group": ["holdout"] * 2 + ["campaign"] * 2, "contacted": [0, 0, 1, 1]})
+    f["x"], f["y"] = [0.1, 1.0, -0.4, 0.7], [0.3, -1.0, 0.2, 0.9]
+    est = CampaignEstimator(
+        cf.FactorialCampaign("arm", "group", "contacted"), adjust="lin", estimands=("itt", "rollout")
+    )
+    table = est.fit(cf.CausalData(f, outcome="y", covariates=["x"])).estimate().estimate
+    assert table.loc[["campaign effect (a), ITT", "campaign effect (a), rollout"], "se"].isna().all()
+
+
+def test_a_lone_customer_gets_the_others_covariance():
+    """HC2 for two outcomes with opposite residuals: a customer alone in a category must not make them move together."""
+    rng = np.random.default_rng(0)
+    e = rng.normal(size=200)
+    f = pd.DataFrame({"group": np.repeat(["A", "B"], 200), "orders": 5.0, "visits": 10.0, "new": 0})
+    f["orders"] += np.tile(e, 2)
+    f["visits"] -= np.tile(e, 2)
+    f.loc[0, "new"] = 1
+    f.loc[200:299, "new"] = 1
+    est = cf.experiments.ABTest("group", "A", [cf.experiments.Ratio("orders", "visits")], adjust="lin")
+    est.fit(cf.CausalData(f, covariates=["new"]))
+    mean = est._group_means(np.column_stack([f["orders"], f["visits"]]), [f[["new"]].to_numpy(float) - 0.2525] * 2)[0]
+    V = mean.cov
+    assert V[0, 1] == pytest.approx(-V[0, 0])
+
+
+def test_infinite_covariates_are_refused():
+    f = world(1.0)
+    f.loc[0, "balance"] = np.inf
+    est = CampaignEstimator(cf.FactorialCampaign("arm", "group", "contacted"), adjust="lin")
+    with pytest.raises(ValueError, match="infinite"):
+        est.fit(cf.CausalData(f, outcome="y", covariates=["balance"])).estimate()
+
+
+def test_no_break_even_if_one_arm_was_contacted_at_equal_rates():
+    rng = np.random.default_rng(0)
+    for n in range(30, 330, 30):
+        a = pd.DataFrame({"arm": "a", "group": ["holdout"] * n + ["campaign"] * 2 * n, "contacted": [1, 0, 0] * n})
+        b = a.assign(arm="b", contacted=[1, 0, 0] * (n // 3) + [1, 1, 0] * (2 * n // 3))
+        f = pd.concat([a, b], ignore_index=True)
+        f["y"] = f["contacted"] + rng.normal(size=len(f))
+        est = CampaignEstimator(cf.FactorialCampaign("arm", "group", "contacted"))
+        r = est.fit(cf.CausalData(f, outcome="y")).estimate()
+        assert r.rollout["break_even"].isna().all()

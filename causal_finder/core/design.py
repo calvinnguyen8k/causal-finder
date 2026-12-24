@@ -51,8 +51,14 @@ _ROUNDING = 1e-12
 _COLLINEAR = 3e-8
 
 
+def _check_finite(X: np.ndarray) -> None:
+    if not np.isfinite(X).all():
+        raise ValueError("a covariate has missing or infinite values")
+
+
 def centred(X: np.ndarray) -> np.ndarray:
     """``X`` minus its column means; a constant column becomes exactly 0, not rounding noise."""
+    _check_finite(X)
     Xc = X - X.mean(axis=0)
     return np.where(np.abs(Xc).max(axis=0, initial=0) > _ROUNDING * np.abs(X).max(axis=0, initial=0), Xc, 0.0)
 
@@ -67,6 +73,7 @@ def standardiser(X: np.ndarray) -> np.ndarray:
     ``b`` the coefficients there and ``V`` their covariance, ``T @ b`` and
     ``T @ V @ T.T`` are those of ``X``.
     """
+    _check_finite(X)
     T = np.eye(X.shape[1])
     size = np.abs(X).max(axis=0)
     constant = np.flatnonzero((size > 0) & (np.ptp(X, axis=0) <= _ROUNDING * size))

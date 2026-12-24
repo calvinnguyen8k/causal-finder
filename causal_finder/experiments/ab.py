@@ -36,7 +36,7 @@ from ..core.design import design_matrix
 from ..core.graph import Graph
 from ..core.query import ABEffects, Query
 from ..core.result import Assumption, Check, Diagnostics, Result
-from ..estimation.iv import hc2_residuals
+from ..estimation.iv import hc2
 from ..validate.balance import balance_check, standardized_mean_differences
 from .cuped import fill_missing
 
@@ -360,22 +360,22 @@ class ABTest(Estimator):
         out = []
         for g in range(len(self.groups_)):
             rows = self.code_ == g
-            mean, scores = np.empty(Y.shape[1]), np.empty((rows.sum(), Y.shape[1]))
+            mean = np.empty(Y.shape[1])
+            weights, resid, leverage = (np.empty((rows.sum(), Y.shape[1])) for _ in range(3))
             for j in range(Y.shape[1]):
                 D, y = designs[j][rows], Y[rows, j]
                 bread = np.linalg.inv(D.T @ D)
                 beta = bread @ (D.T @ y)
-                u = y - D @ beta
-                if self.cluster_ is None:
-                    u = hc2_residuals(u, np.einsum("ij,jk,ik->i", D, bread, D))
-                else:  # counts each coefficient against the clusters: exact for covariates that vary only between them
-                    u = u * np.sqrt(self.size_[g] / (self.size_[g] - D.shape[1]))
-                mean[j], scores[:, j] = beta[0], u * (D @ bread[0])
-            if self.cluster_ is not None:
-                summed = np.zeros((self.cluster_.max() + 1, Y.shape[1]))
-                np.add.at(summed, self.cluster_[rows], scores)
-                scores = summed
-            out.append(_Means(mean, scores.T @ scores, max(D.shape[1] for D in designs)))
+                mean[j], weights[:, j], resid[:, j] = beta[0], D @ bread[0], y - D @ beta
+                leverage[:, j] = np.einsum("ij,jk,ik->i", D, bread, D)
+            if self.cluster_ is None:
+                V = hc2(np.hsplit(weights, Y.shape[1]), list(resid.T), list(leverage.T))
+            else:  # counts each coefficient against the clusters: exact for covariates that vary only between them
+                k = np.array([D.shape[1] for D in designs])
+                scores = np.zeros((self.cluster_.max() + 1, Y.shape[1]))
+                np.add.at(scores, self.cluster_[rows], weights * resid * np.sqrt(self.size_[g] / (self.size_[g] - k)))
+                V = scores.T @ scores
+            out.append(_Means(mean, V, max(D.shape[1] for D in designs)))
         return out
 
     # ------------------------------------------------------------------ estimate

@@ -37,18 +37,28 @@ from ..core.result import Assumption, Check, Diagnostics, EffectResult, Result, 
 
 
 # --------------------------------------------------------------------------- linear algebra
-def hc2_residuals(resid: np.ndarray, leverage: np.ndarray) -> np.ndarray:
-    """Residuals over ``sqrt(1 - leverage)``.
+def hc2(weights: list[np.ndarray], resid: list[np.ndarray], leverage: list[np.ndarray]) -> np.ndarray:
+    """HC2 covariance of the coefficients of one or more least squares fits on the same rows.
 
-    A row that has a coefficient to itself (leverage 1) has no residual, and
-    says nothing about its own variance. It gets the residual standard
-    deviation of the other rows.
+    ``weights`` holds each fit's matrix (rows x coefficients) of what a unit
+    of residual adds to each coefficient. A row with a coefficient to itself
+    (leverage 1) has no residual, and says nothing about its own variance. It
+    gets the covariance of the other rows' residuals: NaN if there are none.
     """
-    spare = 1 - leverage
-    own = spare < 1e-10
-    dof = spare[~own].sum()
-    pooled = np.sqrt((resid[~own] ** 2).sum() / dof) if dof > 0 else np.nan
-    return np.where(own, pooled, resid / np.sqrt(np.where(own, 1.0, spare)))
+    scores, alone, spread = [], [], []
+    for A, u, h in zip(weights, resid, leverage, strict=True):
+        spare = 1 - h
+        own = spare < 1e-10
+        dof = spare[~own].sum()
+        scores.append(A * np.where(own, 0.0, u / np.sqrt(np.where(own, 1.0, spare)))[:, None])
+        alone.append(A * own[:, None])
+        spread.append(u / np.sqrt(dof) if dof > 0 else np.full(len(u), np.nan))
+    S, A, P = np.column_stack(scores), np.column_stack(alone), np.column_stack(spread)
+    V = S.T @ S
+    if A.any():
+        fit = np.repeat(np.arange(len(weights)), [W.shape[1] for W in weights])
+        V = V + (A.T @ A) * (P.T @ P)[np.ix_(fit, fit)]
+    return V
 
 
 def sandwich(
@@ -79,12 +89,10 @@ def sandwich(
     if cov_type == "HC2":
         if leverage is None:
             raise ValueError("HC2 needs the leverage of each row")
-        u2 = hc2_residuals(resid, leverage) ** 2
-    elif cov_type in ("HC0", "HC1"):
-        u2 = resid**2
-    else:
+        return hc2([X @ bread], [resid], [leverage])
+    if cov_type not in ("HC0", "HC1"):
         raise ValueError("cov_type is 'HC0', 'HC1' or 'HC2'")
-    meat = (X * u2[:, None]).T @ X
+    meat = (X * resid[:, None] ** 2).T @ X
     if cov_type == "HC1":
         meat *= n / (n - k)
     return bread @ meat @ bread

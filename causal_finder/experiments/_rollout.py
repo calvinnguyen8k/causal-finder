@@ -24,7 +24,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from ..estimation.iv import hc2_residuals, ols
+from ..estimation.iv import hc2, ols
 
 GROUPS = ("holdout", "campaign")
 Rate = tuple[float, np.ndarray]  # a value and its gradient in theta
@@ -90,8 +90,9 @@ def joint_covariance(fits: list[dict], cov_type: str, groups: np.ndarray | None)
 
     Its diagonal blocks equal the covariance :func:`~causal_finder.estimation.iv.ols` gives for each fit.
     """
+    if groups is None and cov_type == "HC2":
+        return hc2([f["U"] @ f["B"].T for f in fits], [f["resid"] for f in fits], [(f["U"] ** 2).sum(1) for f in fits])
     scores = []
-    alone = []  # per fit, a customer x coefficient matrix: the influence of those who fix a coefficient alone
     codes = np.unique(np.asarray(groups), return_inverse=True)[1] if groups is not None else None
     for f in fits:
         U, u = f["U"], f["resid"]
@@ -99,11 +100,6 @@ def joint_covariance(fits: list[dict], cov_type: str, groups: np.ndarray | None)
         if codes is not None:
             G = codes.max() + 1
             u = u * (np.sqrt(G / (G - 1) * (n - 1) / (n - k)) if cov_type != "HC0" else 1.0)
-        elif cov_type == "HC2":
-            leverage = (U**2).sum(axis=1)
-            own = leverage > 1 - 1e-10
-            alone.append((U * own[:, None]) @ f["B"].T)
-            u = np.where(own, 0.0, hc2_residuals(u, leverage))
         elif cov_type == "HC1":
             u = u * np.sqrt(n / (n - k))
         s = (U * u[:, None]) @ f["B"].T
@@ -113,14 +109,7 @@ def joint_covariance(fits: list[dict], cov_type: str, groups: np.ndarray | None)
             s = summed
         scores.append(s)
     S = np.column_stack(scores)
-    V = S.T @ S
-    if alone:
-        # those customers have no residuals: use the other customers' covariance of the fits' residuals
-        P = np.column_stack([f["resid"] / np.sqrt(max(len(f["U"]) - (f["U"] ** 2).sum(), 1.0)) for f in fits])
-        fit_of = np.repeat(np.arange(len(fits)), [A.shape[1] for A in alone])
-        A = np.column_stack(alone)
-        V = V + (A.T @ A) * (P.T @ P)[np.ix_(fit_of, fit_of)]
-    return V
+    return S.T @ S
 
 
 def standard_error(grad: np.ndarray, V: np.ndarray) -> float:
@@ -249,7 +238,7 @@ class RolloutFit:
         for a, sign in ((arm, 1.0), (ref, -1.0)):
             p1, p0 = (self.arms[a].rate_middle(self.theta, g)[0] for g in ("campaign", "holdout"))
             tau = self._tau(a)[0]
-            slope += sign * tau * (p0 / (p1 - p0) if p1 > p0 else np.nan)
+            slope += sign * tau * (p0 / (p1 - p0) if p1 - p0 > 1e-12 else np.nan)
             gap += sign * tau
         r = -gap / slope if np.isfinite(slope) and slope != 0 else float("nan")
         return float(r) if r >= 0 else float("nan")
