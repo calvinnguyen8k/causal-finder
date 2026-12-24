@@ -736,3 +736,21 @@ def test_an_exact_copy_brings_no_other_edges():
         x = rng.uniform(size=500)
         y = x + rng.uniform(size=500)
         assert prune(2 * x + 1, np.column_stack([x, y]), "ttest", 0.01) == pytest.approx([2.0, 0.0])
+
+
+@pytest.mark.parametrize("expensive", [1e3, 1e6, 1e9, 1e14])
+def test_an_expensive_arm_does_not_break_the_budget(expensive):
+    gains = np.column_stack([np.zeros(500), np.random.default_rng(0).normal(0.3, 1.0, (500, 2))])
+    s = cf.futures.solve_assignment(gains, cost=[0, 1, expensive], budget_per_unit=0.3)
+    alone = cf.futures.solve_assignment(gains[:, :2], cost=[0, 1], budget_per_unit=0.3)
+    assert s.mean_cost <= 0.3 + 1e-12
+    assert s.objective >= alone.objective - np.abs(gains).max() / 500
+
+
+def test_an_arm_with_huge_losses_does_not_hide_the_others():
+    gains = np.column_stack([np.zeros(500), np.random.default_rng(0).normal(0.3, 1.0, 500)])
+    best = cf.futures.solve_assignment(gains, cost=[0, 1], budget_per_unit=0.3)
+    for loss in (1e12, 1e24):
+        G = np.column_stack([gains, np.full(500, -loss)])
+        s = cf.futures.solve_assignment(G, cost=[0, 1, 1], budget_per_unit=0.3)
+        assert s.arms.tolist() == best.arms.tolist()

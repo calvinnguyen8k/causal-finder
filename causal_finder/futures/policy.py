@@ -41,7 +41,7 @@ from sklearn.base import clone
 
 from ..core.base import Estimator
 from ..core.data import CausalData
-from ..core.design import design_matrix, unit_of
+from ..core.design import design_matrix
 from ..core.graph import Graph
 from ..core.query import Policy, Query
 from ..core.random import check_random_state
@@ -120,6 +120,19 @@ def rule_arms(gains: np.ndarray, cost, budget_price: float, share_prices, allowe
     return np.where(tie, rank, K).argmin(axis=1)
 
 
+def _gain_unit(gain: np.ndarray, allowed: np.ndarray) -> float:
+    """A power of two near the typical positive gain, of the arm where that is smallest.
+
+    So neither an arm with huge losses nor one with huge gains hides the
+    differences between the others. Arms with only rounding-size gains (below
+    1e-9 of the largest) are left out.
+    """
+    typical = np.array([np.median(g[g > 0]) for g in gain.T[allowed] if (g > 0).any()])
+    if not typical.size:
+        return 1.0
+    return float(2.0 ** np.round(np.log2(typical[typical >= 1e-9 * typical.max()].min())))
+
+
 def solve_assignment(
     gains: np.ndarray,
     cost: Iterable[float] | None = None,
@@ -158,21 +171,26 @@ def solve_assignment(
             f"{n} units x {K} arms is too large for the exact assignment; fit the rule on a sample "
             "(the dual prices carry over) and apply it with PolicyResult.assign"
         )
-    # variables z[i, k] flattened row-major; maximise mean gain -> minimise -gain/n. HiGHS has absolute tolerances, so
-    # gains and costs are given in units in which they are about 1
+    # variables z[i, k] flattened row-major; maximise total gain -> minimise -gain. HiGHS has absolute tolerances, so
+    # gains are in units in which they are about 1 and costs in units of the budget
     gain = G - G[:, [control]]
-    unit, cost_unit = unit_of(gain[:, ok]), unit_of(c)
-    obj = -(gain / unit / n).ravel()
+    unit = _gain_unit(gain, ok)
+    positive = c[c > 0]
+    cost_unit = budget_per_unit or (positive.min() if positive.size else 1.0)
+    scaled = gain / unit
+    scaled = np.where(c >= 0, np.maximum(scaled, -1.0), scaled)  # a loss is never chosen, however large, unless it pays
+    obj = -scaled.ravel()
     eq = sparse.kron(sparse.identity(n, format="csr"), np.ones((1, K)), format="csr")
     ub_rows, ub_rhs = [], []
     for vec, b in rows_b:
-        ub_rows.append(sparse.csr_matrix(np.tile(vec / cost_unit / n, n)))
-        ub_rhs.append(b / cost_unit)
+        # an arm that costs over 10 times the whole budget fits nobody, so its cost is capped
+        ub_rows.append(sparse.csr_matrix(np.tile(np.minimum(vec / cost_unit, 10 * n), n)))
+        ub_rhs.append(n * b / cost_unit)
     for k, share in rows_q:
         e = np.zeros(K)
-        e[k] = 1.0 / n
+        e[k] = 1.0
         ub_rows.append(sparse.csr_matrix(np.tile(e, n)))
-        ub_rhs.append(share)
+        ub_rhs.append(n * share)
     bounds = np.tile(np.where(ok, 1.0, 0.0), n)
     res = optimize.linprog(
         obj,
@@ -821,7 +839,7 @@ class PolicyTree(Estimator):
         if np.isfinite(share).any():
             raise NotImplementedError("PolicyTree supports budget_per_unit only; for max_share use DRPolicyLearner")
         gain = self.scores_ - self.scores_[:, [self.control_]]
-        unit = unit_of(gain)  # the search has tolerances suited to gains of about 1
+        unit = _gain_unit(gain, allowed)  # the search has tolerances suited to gains of about 1
         lam = 0.0
         _, spec = self._search(gain / unit, allowed)
         tree = self._tree(spec)
