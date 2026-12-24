@@ -588,8 +588,8 @@ class TwoStageLS(Estimator):
         rule of thumb; it is a warning level, not a guarantee).
     interval : "auto", "wald" or "anderson-rubin"
         Which interval the result carries. ``"auto"`` uses Anderson-Rubin
-        when the instrument is weak, and for an instrument with more than two
-        values when few clusters decide (the ``clusters`` check warns).
+        when the instrument is weak, and for one instrument with more than
+        two values when few clusters decide (the ``clusters`` check warns).
     """
 
     _allow_covariates = True
@@ -686,7 +686,7 @@ class TwoStageLS(Estimator):
 
     def _ar_interval(self, delta: float, level: float) -> tuple[float, float]:
         lo, hi = (v * delta for v in self.anderson_rubin(level).as_interval())
-        return (min(lo, hi), max(lo, hi)) if np.isfinite(lo) else (lo, hi)
+        return (lo, hi) if np.isnan(lo) else (min(lo, hi), max(lo, hi))
 
     def _estimate(self, query: Query) -> Result:
         if not isinstance(query, ATE) or query.population != "all":
@@ -702,10 +702,11 @@ class TwoStageLS(Estimator):
         est = coef * delta
         F = self.first_["F"]
         weak = F < self.weak_f
-        # with few or very unequal clusters, only the interval of a binary instrument is corrected for them
+        # with few or very unequal clusters, only the interval of a binary instrument is corrected for them. The set of
+        # one instrument is the better choice for others; that of several can be empty, for other reasons
         few = self.groups_ is not None and round(self.clusters_, 6) < MIN_CLUSTERS
         use_ar = self.interval == "anderson-rubin" or (
-            self.interval == "auto" and (weak or (few and _sides(self.Z_) is None))
+            self.interval == "auto" and (weak or (few and self.Z_.shape[1] == 1 and _sides(self.Z_) is None))
         )
         checks = [
             Check(

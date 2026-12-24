@@ -1065,15 +1065,16 @@ class CampaignEstimator(Estimator):
                 size = size[size > 0]
                 chance = (len(size) - 1) / (n - 1)  # the share between clusters if customers were assigned one by one
                 if between_share(z.astype(float), self.groups_[rows]) > (1 + chance) / 2:
-                    # assigned as a whole, up to a few mistakes: a share of clusters or of customers can be meant. If of
-                    # clusters, both groups' clusters have similar sizes, unless customers are missing from one
+                    # assigned as a whole, up to a few mistakes: a share of clusters or of customers can be meant
                     is_held = held > size / 2
                     gap = abs(k - share * n) / np.sqrt(share * (1 - share) * (size.astype(float) ** 2).sum())
                     exact = stats.binomtest(int(is_held.sum()), len(size), share).pvalue
-                    if is_held.any() and not is_held.all():
-                        alike = stats.mannwhitneyu(size[is_held], size[~is_held], method="asymptotic").pvalue
-                        exact = min(1.0, 2 * min(exact, alike))
                     p, how = float(max(exact, 2 * stats.norm.sf(gap))), "by cluster"
+                    if abs(k - share * n) > size.max() and is_held.any() and not is_held.all():
+                        # not the share of customers, to within a cluster: then the clusters of both groups have similar
+                        # sizes, unless customers are missing from one group
+                        alike = stats.mannwhitneyu(size[is_held], size[~is_held], method="asymptotic").pvalue
+                        p = float(np.fmin(p, alike))
             bad = p < self.srm_alpha
             out.append(
                 Check(

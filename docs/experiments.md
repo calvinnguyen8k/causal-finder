@@ -218,7 +218,7 @@ how many decide the estimate: 3 holdout branches next to 60 others are about 3,
 not 63. In 300 to 400 simulated datasets each, with 1 or 3 instruments that vary
 mostly between clusters, 95% sets held the truth in 93% to 97% with 10 to 100
 clusters, and Wald intervals in 93% to 99%, also with 2, 3 or 5 clusters on one
-side. The `clusters` check warns below 20 that decide. With so few, an instrument
+side. The `clusters` check warns below 20 that decide. With so few, one instrument
 with more than two values gets the Anderson-Rubin set by default: with one very
 large cluster its Wald interval held the truth in 83% to 87%.
 

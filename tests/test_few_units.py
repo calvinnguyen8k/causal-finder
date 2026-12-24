@@ -604,3 +604,51 @@ def test_covariates_of_clusters_are_charged_once():
     plain = est.fit_["cov"][0, 0] * (G - 1 - 3) / (G - 1) * (G - 1) / G * (n - 5) / (n - 1)
     half = stats.t.ppf(0.975, est.dof_) * np.sqrt(plain * 6 / 2)
     assert (hi - lo) / 2 == pytest.approx(half, rel=1e-6)
+
+
+@pytest.mark.parametrize("arms, share, kept", [(100, 0.1, 2), (200, 0.2, 10)])
+def test_customers_missing_from_whole_holdout_branches(arms, share, kept):
+    f = pd.DataFrame({"arm": "a", "branch": np.repeat(np.arange(arms), 20)})
+    f["z"] = (f["branch"] >= share * arms).astype(int)
+    f["y"] = np.random.default_rng(27).normal(size=len(f))
+    design = FactorialCampaign("arm", "z", holdout=0, campaign=1, planned_holdout_share=share)
+
+    def status(f):
+        est = CampaignEstimator(design, estimands=("itt",), cluster="branch")
+        return est.fit(cf.CausalData(f, outcome="y")).estimate().diagnostics["sample_ratio[a]"].status
+
+    assert status(f) == "pass"
+    assert status(f[(f["z"] == 1) | (f.groupby("branch").cumcount() < kept)]) == "warn"
+
+
+def test_interval_ends_are_in_order_for_either_contrast():
+    g = np.random.default_rng(28)
+    c = np.repeat(np.arange(8), 10)
+    f = pd.DataFrame({"c": c, "z": g.normal(size=8)[c]})
+    f["d"] = 0.05 * f["z"] + g.normal(size=8)[c] + g.normal(size=80)
+    f["y"] = f["d"] + g.normal(size=8)[c] + g.normal(size=80)
+    est = TwoStageLS("z", (), cluster="c", interval="anderson-rubin")
+    est.fit(cf.CausalData(f, treatment="d", outcome="y"))
+    assert est.anderson_rubin().shape in ("unbounded", "union")
+    for contrast in ((1, 0), (0, 1)):
+        assert est.estimate(cf.ATE("d", "y", contrast)).ci(0.95) == (-np.inf, np.inf)
+
+
+def test_several_strong_instruments_keep_a_finite_interval():
+    g = np.random.default_rng(29)
+    c = np.repeat(np.arange(18), 30)
+    f = pd.DataFrame({"c": c, "z1": g.normal(size=len(c)), "z2": g.normal(size=len(c))})
+    f["d"] = f["z1"] + f["z2"] + g.normal(size=len(c))
+    f["y"] = f["d"] + 0.5 * f["z1"] + g.normal(size=len(c))  # z1 breaks the exclusion restriction
+    est = TwoStageLS(["z1", "z2"], (), cluster="c").fit(cf.CausalData(f, treatment="d", outcome="y"))
+    assert est.anderson_rubin().shape == "empty" and np.isfinite(est.estimate().ci(0.95)).all()
+
+
+def test_guardrail_without_events_counts_unequal_clusters():
+    f = one_big(np.random.default_rng(30), 2, 24, 1_000).assign(complained=0)
+    f["group"] = np.where(f["z"] == 1, "new", "old")
+    guard = Metric("complained", "lower", margin=0.4)
+    est = ABTest("group", "old", [Metric("y")], guardrails=[guard], cluster="branch").fit(cf.CausalData(f))
+    assert est.estimate().guardrails["finding"].iloc[0] == "unclear"
+    # a group is worth about 2 branches, so its rate has an error of about sqrt(0.4 * 0.6 / 1.2)
+    assert np.sqrt(est._spread_at(0.4, est.columns_.index("complained"), 1, 0)) > 0.4  # was 0.1

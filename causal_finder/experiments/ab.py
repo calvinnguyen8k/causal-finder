@@ -749,7 +749,7 @@ class ABTest(Estimator):
         rates = np.array([self.Y_[self.code_ == k, column].mean() for k in (g, other)])
         spread = (rates * (1 - rates)).sum()
         if spread == 0:
-            return target * (1 - target) / (self.size_[g] - self.means_[g].n_coef)
+            return target * (1 - target) / self._free(g, None)[1]
         observed = sum(self.means_[k].cov[column, column] * self.worth_[k] for k in (g, other))
         return observed / spread * target * (1 - target) / self.worth_[g]
 
