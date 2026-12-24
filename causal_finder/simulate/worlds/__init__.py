@@ -8,8 +8,11 @@
   action, NBA): which of several offers, or none, should each customer get?
 - :func:`campaign_2x2`: a campaign test with holdouts, comparing customers
   picked by a business rule with customers picked by a model.
+- :func:`ab_test`: a plain A/B test of one or more variants, with rates,
+  counts, amounts and a ratio.
 """
 
+from .ab_test import ABDataset, ABTruth, ab_test
 from .campaign import CampaignDataset, CampaignTruth, campaign_2x2
 from .churn import churn, churn_scm
 from .nba_nbo import OFFERS as NBA_OFFERS
@@ -26,4 +29,7 @@ __all__ = [
     "campaign_2x2",
     "CampaignDataset",
     "CampaignTruth",
+    "ab_test",
+    "ABDataset",
+    "ABTruth",
 ]

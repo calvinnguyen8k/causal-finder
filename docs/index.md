@@ -63,7 +63,7 @@ and the [API reference](api/simulate.md).
 | [Discovery](discovery.md) | PC, GES, LiNGAM, NOTEARS, Granger, bootstrap ensembles |
 | [Estimation](estimation.md) | ATE, ATT, IPW, AIPW, DML, IV |
 | [Uplift](uplift.md) | CATE learners, Qini and AUUC, calibration |
-| [Experiments](experiments.md) | campaign tests with holdouts and contamination |
+| [Experiments](experiments.md) | campaign tests with holdouts and contamination, A/B tests with several metrics |
 | [Survival](survival.md) | time to churn under censoring |
 | [Sensitivity](sensitivity.md) | hidden confounding bounds and refutation tests |
 | [Counterfactuals](counterfactuals.md) | unit-level counterfactuals, probabilities of causation |

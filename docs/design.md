@@ -2195,8 +2195,8 @@ passed. Mark 6 is `tests/test_reference_iv.py`.
 
 ### 10.13 General A/B tests (Phase 11)
 
-*Status: proposed 2026-12-24, waiting for Calvin's review. Nothing here is
-built.*
+*Status: accepted 2026-12-24 (PR 51, with Open question 12's defaults); being
+built in the order of 10.13.9. "As built" notes are at the end.*
 
 **The gap.** `CampaignEstimator` answers the B1 to B4 design, one outcome at a
 time. An everyday test has a control and one or more variants, several metrics,
@@ -2425,6 +2425,24 @@ metrics inside the B1 to B4 design (Open question 12); medians and other
 quantiles; Bayesian tests. The roadmap's separate `ResultSet` is dropped: the
 result table and `validate.adjust` cover it.
 
+#### 10.13.10 As built
+
+**Part 1: estimates and the simulated world.** As above, with these details.
+
+- The table is indexed by metric and variant. `role` is `"component"` for a
+  ratio's numerator and denominator when they were not listed as metrics.
+- `cluster=` names what was randomised, so a cluster may not appear in two
+  groups, and group sizes are compared in clusters. It also covers data with one
+  row per transaction: with `cluster="customer"`, the mean per row is the ratio
+  of 10.13.2. With `"cupac"`, a cluster stays in one cross-fitting fold.
+- The t distribution has as many degrees of freedom as clusters in the two
+  groups compared, minus 2.
+- Lin's adjustment centres covariates on all groups together, so every variant
+  is compared for the same customers.
+- `relative_error[metric]` is the check for rare and heavy-tailed metrics.
+- `ab_test` draws customers from a population whose means have a closed form, so
+  the truth is exact. Segments follow in part 2.
+
 ---
 
 ## 11. Roadmap
@@ -2641,7 +2659,8 @@ the order of Section 10.12.9.
 
 One estimator for a control and one or more variants: ratio metrics, several
 metrics at once, guardrails with margins, and a verdict (Section 10.13). It
-finishes Phase 1 of the follow-on roadmap. Proposed 2026-12-24.
+finishes Phase 1 of the follow-on roadmap. Accepted 2026-12-24; built in the
+order of Section 10.13.9.
 
 ---
 
@@ -2719,8 +2738,8 @@ finishes Phase 1 of the follow-on roadmap. Proposed 2026-12-24.
       results say that nothing was confirmed on unseen data.
     - **Job Corps**: one worked example with a real leak, not counted as
       evidence. Default: include it.
-12. **General A/B tests (proposed defaults, Section 10.13).** Accepting the
-    section accepts these:
+12. **General A/B tests (decided 2026-12-24, Section 10.13).** Calvin accepted
+    these defaults with PR 51:
     - **When is it a "go"?** One improved primary metric is enough, if none got
       worse and every guardrail holds. The alternative asks for all primary
       metrics to improve, which is stricter and finds less. Default: one is
