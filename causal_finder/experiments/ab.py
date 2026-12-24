@@ -26,7 +26,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from scipy import stats
+from scipy import linalg, stats
 from sklearn.ensemble import HistGradientBoostingRegressor
 
 from ..core.base import Estimator
@@ -36,13 +36,13 @@ from ..core.design import design_matrix
 from ..core.graph import Graph
 from ..core.query import ABEffects, Query
 from ..core.result import Assumption, Check, Diagnostics, Result
-from ..validate.balance import SMD_THRESHOLD, balance_check, standardized_mean_differences
+from ..validate.balance import balance_check, standardized_mean_differences
 from .cuped import fill_missing
 
 #: Relative standard error of a control mean or denominator above which ratios and lifts are not reliable.
 MAX_RELATIVE_ERROR = 0.1
-#: Fewer clusters than this and cluster-robust intervals are too narrow (docs/design.md, 10.13.2).
-MIN_CLUSTERS = 40
+#: With fewer clusters than this in a group, cluster-robust intervals are too narrow (docs/design.md, 10.13.2).
+MIN_CLUSTERS = 20
 
 
 @dataclass(frozen=True)
@@ -88,7 +88,8 @@ class ABResult(Result):
     (``"primary"``, ``"secondary"``, or ``"component"`` for the numerator and
     denominator of a ratio), the ``control_value`` and ``variant_value``,
     the difference (``estimate``, ``se``, ``ci_low``, ``ci_high``, ``p_value``),
-    and the ``lift`` relative to the control with its interval. ``groups``:
+    and the ``lift`` with its interval: the difference relative to the size of
+    the control value. ``groups``:
     rows (and clusters) per group, with the planned share.
     """
 
@@ -103,10 +104,11 @@ class ABResult(Result):
 
 @dataclass(frozen=True)
 class _Means:
-    """Column means in one group, with their robust covariance."""
+    """Column means in one group, their robust covariance, and the coefficients fitted per column."""
 
     mean: np.ndarray
     cov: np.ndarray
+    n_coef: int = 1
 
     def value(self, idx: tuple[int, ...]) -> tuple[float, float]:
         """Value and variance of a metric: a mean, or a ratio of two means by the delta method."""
@@ -139,6 +141,10 @@ class ABTest(Estimator):
         (Lin, 2013). ``"cupac"``: the same on one covariate per outcome
         column, a cross-fitted prediction of it by ``adjust_learner``. For a
         ratio, the numerator and denominator are adjusted before dividing.
+        A covariate that is constant within a group, or follows from the
+        others, is left out and named in the ``adjustment`` check. Adjusted
+        intervals are for the customers in the test, not for the population
+        they came from.
     adjust_learner : scikit-learn regressor, optional
         For ``"cupac"``. Default ``HistGradientBoostingRegressor``.
     n_folds : int
@@ -149,9 +155,9 @@ class ABTest(Estimator):
     cluster : column, optional
         What was randomised, if it was not the row: a branch, a household, or
         the customer when rows are transactions. Gives cluster-robust errors
-        and a t distribution.
+        and a t distribution. Default: the data's ``unit``, if it repeats.
     srm_alpha : float
-        P-value below which the group-size check warns.
+        P-value below which the group-size and balance checks warn.
     level : float
         Confidence level of the intervals.
     random_state : optional
@@ -197,7 +203,10 @@ class ABTest(Estimator):
         self.metrics_ = self._metric_roles()
         self.columns_ = list(dict.fromkeys(c for m, _ in self.metrics_ for c in m.columns))
         frame = data.frame
-        for c in (self.group, self.cluster, *self.columns_):
+        self.cluster_name_ = self.cluster
+        if self.cluster is None and data.unit is not None and frame[data.unit].duplicated().any():
+            self.cluster_name_ = data.unit
+        for c in (self.group, self.cluster_name_, *self.columns_):
             if c is not None and c not in frame.columns:
                 raise KeyError(f"{c!r} is not a column of the data")
         self.groups_ = self._group_levels(frame)
@@ -205,16 +214,18 @@ class ABTest(Estimator):
         self.Y_ = self._outcomes(frame)
         self.cluster_ = self._cluster_codes(frame)
 
-        covs = [c for c in data.covariates if c not in (self.group, self.cluster)]
+        covs = [c for c in data.covariates if c not in (self.group, self.cluster_name_)]
         used = [c for c in covs if c in self.columns_]
         if used:
             raise ValueError(f"{used[0]!r} is both a metric and a covariate; covariates are measured before the test")
         if self.missing == "indicator":
             data, covs = fill_missing(data, covs)
         self.X_, self.cov_names_ = design_matrix(data, covs)
-        self.adjusted_ = self.adjust is not None and self.X_.shape[1] > 0
         self.raw_ = self._group_means(self.Y_)
-        self.means_ = self._group_means(self.Y_, self._adjusters(data)) if self.adjusted_ else self.raw_
+        self.means_, self.dropped_ = self.raw_, []
+        self.adjusted_ = self.adjust is not None and self.X_.shape[1] > 0
+        if self.adjusted_:
+            self.means_ = self._group_means(self.Y_, self._adjusters(data))
 
     def _metric_roles(self) -> list[tuple[Metric | Ratio, str]]:
         """Every metric with its role; a ratio brings its numerator and denominator, unless already listed."""
@@ -278,69 +289,93 @@ class ABTest(Estimator):
         return Y
 
     def _cluster_codes(self, frame: pd.DataFrame) -> np.ndarray | None:
-        if self.cluster is None:
+        name = self.cluster_name_
+        if name is None:
             size, unit = np.bincount(self.code_), "rows"
             codes = None
         else:
-            col = frame[self.cluster]
+            col = frame[name]
             if col.isna().any():
-                raise ValueError(f"{int(col.isna().sum())} rows have no {self.cluster!r}")
+                raise ValueError(f"{int(col.isna().sum())} rows have no {name!r}")
             codes, _ = pd.factorize(col)
             pairs = np.unique(np.column_stack([codes, self.code_]), axis=0)
             if len(pairs) > codes.max() + 1:
-                raise ValueError(f"some values of {self.cluster!r} appear in several groups, so it was not randomised")
-            size, unit = np.bincount(pairs[:, 1]), f"{self.cluster!r} clusters"
+                raise ValueError(f"some values of {name!r} appear in several groups, so it was not randomised")
+            size, unit = np.bincount(pairs[:, 1]), f"{name!r} clusters"
         if size.min() < 2:
             raise ValueError(f"group {self.groups_[int(size.argmin())]!r} has fewer than 2 {unit}")
         self.size_ = size  # randomised units per group
         return codes
 
     def _adjusters(self, data: CausalData) -> list[np.ndarray]:
-        """Per outcome column, the covariates to adjust it for."""
+        """Per outcome column, the covariates to adjust it for, centred and scaled."""
         if self.adjust == "lin":
-            return [self.X_] * len(self.columns_)
+            A, kept = self._usable(self.X_)
+            self.dropped_ = [c for j, c in enumerate(self.cov_names_) if j not in kept]
+            return [A] * len(self.columns_)
         learner = self.adjust_learner
         if learner is None:
             learner = HistGradientBoostingRegressor(max_iter=200, random_state=self.random_state)
         source = data
-        if self.cluster is not None:  # rows of one cluster are alike: keep them out of each other's training rows
-            source = CausalData(data.frame[[self.cluster]], unit=self.cluster)
+        if self.cluster_ is not None:  # rows of one cluster are alike: keep them out of each other's training rows
+            source = CausalData(pd.DataFrame({"cluster": self.cluster_}), unit="cluster")
         folds = list(source.folds(self.n_folds, random_state=self.random_state))
-        return [
-            predict_out_of_fold(learner, self.X_, self.Y_[:, j], folds, proba=False)[0][:, None]
-            for j in range(len(self.columns_))
-        ]
+        predictions = [predict_out_of_fold(learner, self.X_, y, folds, proba=False)[0] for y in self.Y_.T]
+        return [self._usable(p[:, None])[0] for p in predictions]
+
+    def _usable(self, A: np.ndarray) -> tuple[np.ndarray, list[int]]:
+        """Covariates centred and scaled to unit variance, and which of them can be used.
+
+        Each group has its own fit. A column that is constant there, or a
+        combination of the others, would take over part of the group's mean,
+        so it is dropped for all groups.
+        """
+        sd = A.std(axis=0)
+        kept = [j for j in range(A.shape[1]) if sd[j] > 0]
+        A = (A - A.mean(axis=0)) / np.where(sd > 0, sd, 1.0)
+        for g in range(len(self.groups_)):
+            if kept:
+                within = A[np.ix_(self.code_ == g, kept)]
+                _, R, order = linalg.qr(within - within.mean(axis=0), mode="economic", pivoting=True)
+                size = np.abs(np.diag(R)) / np.sqrt(len(within))
+                kept = sorted(kept[k] for k in order[: len(size)][size > 1e-6])
+        units = "customers" if self.cluster_ is None else "clusters"
+        if self.size_.min() <= len(kept) + 1:
+            raise ValueError(
+                f"group {self.groups_[int(self.size_.argmin())]!r} has {self.size_.min()} {units}, too few to adjust "
+                f"for {len(kept)} covariate columns"
+            )
+        return A[:, kept], kept
 
     def _group_means(self, Y: np.ndarray, adjusters: list[np.ndarray] | None = None) -> list[_Means]:
         """Per group, the columns' means at the covariate means of all customers, and their covariance.
 
         One least squares fit per group and column, on a constant and the
-        centred covariates. Together the groups' fits are the regression with
-        a full set of group interactions, and give the same HC2 errors.
+        covariates. Together the groups' fits are the regression with a full
+        set of group interactions, and give the same HC2 errors.
         """
-        n, n_groups = len(Y), len(self.groups_)
-        k = n_groups * (1 + (adjusters[0].shape[1] if adjusters else 0))
-        centred = [np.ones((n, 1))] * Y.shape[1]
-        if adjusters:
-            centred = [np.column_stack([np.ones(n), A - A.mean(axis=0)]) for A in adjusters]
+        ones = np.ones((len(Y), 1))
+        designs = [ones] * Y.shape[1] if adjusters is None else [np.column_stack([ones, A]) for A in adjusters]
         out = []
-        for g in range(n_groups):
+        for g in range(len(self.groups_)):
             rows = self.code_ == g
             mean, scores = np.empty(Y.shape[1]), np.empty((rows.sum(), Y.shape[1]))
             for j in range(Y.shape[1]):
-                D, y = centred[j][rows], Y[rows, j]
-                bread = np.linalg.pinv(D.T @ D)
+                D, y = designs[j][rows], Y[rows, j]
+                bread = np.linalg.inv(D.T @ D)
                 beta = bread @ (D.T @ y)
                 u = y - D @ beta
-                if self.cluster_ is None:  # HC2
-                    u = u / np.sqrt(1 - np.einsum("ij,jk,ik->i", D, bread, D))
+                if self.cluster_ is None:  # HC2; a row that has a coefficient to itself has no residual
+                    spare = 1 - np.einsum("ij,jk,ik->i", D, bread, D)
+                    u = np.where(spare > 1e-10, u / np.sqrt(np.maximum(spare, 1e-10)), 0.0)
+                else:  # counts each coefficient against the clusters: exact for covariates that vary only between them
+                    u = u * np.sqrt(self.size_[g] / (self.size_[g] - D.shape[1]))
                 mean[j], scores[:, j] = beta[0], u * (D @ bread[0])
-            if self.cluster_ is not None:  # CR1
-                G = self.size_.sum()
+            if self.cluster_ is not None:
                 summed = np.zeros((self.cluster_.max() + 1, Y.shape[1]))
                 np.add.at(summed, self.cluster_[rows], scores)
-                scores = summed * np.sqrt(G / (G - 1) * (n - 1) / (n - k))
-            out.append(_Means(mean, scores.T @ scores))
+                scores = summed
+            out.append(_Means(mean, scores.T @ scores, max(D.shape[1] for D in designs)))
         return out
 
     # ------------------------------------------------------------------ estimate
@@ -352,8 +387,12 @@ class ABTest(Estimator):
             raise TypeError("ABTest answers ABEffects queries")
         rows, checks = [], [self._group_size_check()]
         checks += [self._balance_check(v) for v in range(1, len(self.groups_))]
-        if self.cluster is not None:
+        if self.cluster_ is not None:
             checks.append(self._cluster_check())
+        if self.dropped_:
+            left_out = ", ".join(self.dropped_)
+            message = f"not adjusted for {left_out}: constant within a group, or a combination of other covariates"
+            checks.append(Check("adjustment", "warn", self.dropped_, message=message))
         for m, role in self.metrics_:
             idx = tuple(self.columns_.index(c) for c in m.columns)
             for v in range(1, len(self.groups_)):
@@ -370,12 +409,12 @@ class ABTest(Estimator):
             diag.add(c)
         sizes = np.bincount(self.code_)
         groups = pd.DataFrame({"rows": sizes, "share": sizes / sizes.sum()}, index=pd.Index(self.groups_, name="group"))
-        if self.cluster is not None:
+        if self.cluster_ is not None:
             groups["clusters"] = self.size_
             groups["share"] = self.size_ / self.size_.sum()
         if self.planned_shares is not None:
             groups["planned_share"] = [self.planned_shares[g] for g in self.groups_]
-        unit = "row" if self.cluster is None else f"{self.cluster!r}"
+        unit = "row" if self.cluster_ is None else f"{self.cluster_name_!r}"
         assumptions = (
             Assumption(
                 f"random assignment: each {unit} was put in its group at random",
@@ -400,18 +439,25 @@ class ABTest(Estimator):
             provenance=self._provenance(),
         )
 
-    def _quantile(self, v: int) -> Any:
-        """The reference distribution for variant ``v`` against the control."""
-        return stats.norm if self.cluster is None else stats.t(self.size_[0] + self.size_[v] - 2)
+    def _distribution(self, va: float, vb: float, v: int, n_coef: int) -> Any:
+        """The reference distribution of variant ``v`` against the control, given their variances.
+
+        With clusters, Student's t with Welch's degrees of freedom, so that a
+        group with few clusters counts as such.
+        """
+        if self.cluster_ is None or va + vb == 0:
+            return stats.norm
+        dof = self.size_[[0, v]] - n_coef
+        return stats.t((va + vb) ** 2 / (va**2 / dof[0] + vb**2 / dof[1]))
 
     def _effect(self, idx: tuple[int, ...], v: int) -> dict[str, float]:
         (a, va), (b, vb) = self.means_[0].value(idx), self.means_[v].value(idx)
-        dist = self._quantile(v)
+        dist = self._distribution(va, vb, v, self.means_[0].n_coef)
         q = dist.ppf(0.5 + self.level / 2)
         est, se = b - a, float(np.sqrt(va + vb))
         lift = lift_se = float("nan")
         if a != 0:
-            lift, lift_se = b / a - 1, float(np.sqrt(vb + va * (b / a) ** 2) / abs(a))
+            lift, lift_se = est / abs(a), float(np.sqrt(vb + va * (b / a) ** 2) / abs(a))
         return {
             "control_value": a,
             "variant_value": b,
@@ -450,23 +496,33 @@ class ABTest(Estimator):
         if not self.X_.shape[1]:
             return Check(name, "not_run", None, message="no covariates to compare")
         smd = standardized_mean_differences(self.X_, self.cov_names_, self.code_ == v, self.code_ == 0)
-        chk = balance_check(smd, name, weighted=False)
-        means = self._group_means(self.X_)
-        var = np.diag(means[0].cov) + np.diag(means[v].cov)
-        diff = np.abs(means[v].mean - means[0].mean)
-        t = np.divide(diff, np.sqrt(var), out=np.zeros_like(diff), where=var > 0)
-        p = min(1.0, len(t) * float(2 * self._quantile(v).sf(t.max())))  # Bonferroni over the covariates
-        return Check(name, chk.status, {**chk.value, "p_value": p}, SMD_THRESHOLD, chk.message)
+        base, own = (self._group_means(self.X_)[g] for g in (0, v))
+        p_values = []
+        for j in range(self.X_.shape[1]):
+            va, vb = base.cov[j, j], own.cov[j, j]
+            t = abs(own.mean[j] - base.mean[j]) / np.sqrt(va + vb) if va + vb > 0 else 0.0
+            p_values.append(2 * self._distribution(va, vb, v, 1).sf(t))
+        p = min(1.0, len(p_values) * float(min(p_values)))  # Bonferroni over the covariates
+        bad = p < self.srm_alpha
+        value = {**balance_check(smd, name, weighted=False).value, "p_value": p}
+        return Check(
+            name,
+            "warn" if bad else "pass",
+            value,
+            threshold=self.srm_alpha,
+            message=f"largest standardised difference {value['max_abs_smd']:.3f}, for {value['worst']!r} (p = {p:.2g})"
+            + ("; the groups differed before the test" if bad else ", as random assignment allows"),
+        )
 
     def _cluster_check(self) -> Check:
-        n = int(self.size_.sum())
-        few = n < MIN_CLUSTERS
+        few = self.size_.min() < MIN_CLUSTERS
         return Check(
             "clusters",
             "warn" if few else "pass",
             {str(g): int(k) for g, k in zip(self.groups_, self.size_, strict=True)},
             threshold=MIN_CLUSTERS,
-            message=f"{n} clusters" + ("; with so few, intervals are somewhat too narrow" if few else ""),
+            message=f"{self.size_.min()} to {self.size_.max()} clusters per group"
+            + ("; with so few in a group, intervals are somewhat too narrow" if few else ""),
         )
 
     def _relative_error_check(self, m: Metric | Ratio, idx: tuple[int, ...]) -> Check:

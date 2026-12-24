@@ -61,20 +61,14 @@ def test_world_rejects_impossible_settings():
 
 # --------------------------------------------------------------------------- agreement with what exists
 @pytest.mark.parametrize("adjust", [None, "lin", "cupac"])
-@pytest.mark.parametrize("branches", [None, 60])
-def test_one_variant_equals_campaign_estimator(adjust, branches):
-    if adjust == "cupac" and branches:
-        pytest.skip("ABTest keeps a cluster in one fold, CampaignEstimator does not")
-    ds = ab_test(n=5_000, lifts={"offer": {"transactions": 0.1}}, n_branches=branches, random_state=1)
+def test_one_variant_equals_campaign_estimator(adjust):
+    ds = ab_test(n=5_000, lifts={"offer": {"transactions": 0.1}}, random_state=1)
     f = ds.data.frame.assign(arm="all")
-    cluster = "branch" if branches else None
-    res = run(cf.CausalData(f, covariates=["pre_transactions"]), [Metric("transactions")], adjust=adjust,
-              cluster=cluster, random_state=0)  # fmt: skip
-    design = cf.FactorialCampaign(selection="arm", assigned="variant", holdout="control", campaign="offer")
     data = cf.CausalData(f, outcome="transactions", covariates=["pre_transactions"])
-    ref = CampaignEstimator(design, estimands=("itt",), adjust=adjust, cluster=cluster, random_state=0)
-    ref = ref.fit(data).estimate().row("campaign effect (all), ITT")
-    row = res.row("transactions", "offer")
+    row = run(data, [Metric("transactions")], adjust=adjust, random_state=0).row("transactions", "offer")
+    design = cf.FactorialCampaign(selection="arm", assigned="variant", holdout="control", campaign="offer")
+    ref = CampaignEstimator(design, estimands=("itt",), adjust=adjust, random_state=0).fit(data).estimate()
+    ref = ref.row("campaign effect (all), ITT")
     assert row["estimate"] == pytest.approx(ref["estimate"], abs=1e-12)
     assert row["se"] == pytest.approx(ref["se"], abs=1e-12)
 
@@ -92,7 +86,10 @@ def test_transaction_rows_equal_customer_rows():
     a = run(orders, [Metric("fee")], cluster="customer").row("fee", "offer")
     b = run(per_customer.reset_index(), [Ratio("fee", "one")]).row("fee / one", "offer")
     assert a["estimate"] == pytest.approx(b["estimate"], rel=1e-12)
-    assert a["se"] == pytest.approx(b["se"], rel=1e-3)  # small-sample corrections differ: CR1 against HC2
+    assert a["se"] == pytest.approx(b["se"], rel=1e-12)
+    # naming the customer as the data's unit is enough
+    c = run(cf.CausalData(orders, unit="customer"), [Metric("fee")]).row("fee", "offer")
+    assert c.equals(a)
 
 
 @pytest.mark.reference
@@ -212,6 +209,20 @@ def test_rare_metrics_and_few_clusters_warn():
     assert res.groups["clusters"].to_list() == [10, 10]
     # group sizes are compared in clusters, the randomised unit
     assert res.diagnostics["group_sizes"].value["p_value"] == 1
+    # many clusters in total do not make up for a small group
+    lopsided = ab_test(n=5_000, shares={"control": 0.94, "offer": 0.06}, n_branches=50, random_state=9)
+    assert status(run(lopsided.data, cluster="branch"), "clusters") == "warn"
+
+
+def test_balance_is_judged_by_chance_not_by_size():
+    f = ab_test(n=100_000, random_state=13).data.frame
+    x = np.random.default_rng(0).normal(size=len(f))
+    small = run(f.assign(x=x + 0.05 * (f["variant"] == "offer")), covariates=["x"])  # small but not chance
+    assert status(small, "balance[offer]") == "warn"
+    warned = 0
+    for seed in range(100):  # sound small tests, where a difference above 0.1 is common
+        warned += status(run(ab_test(n=300, random_state=seed).data), "balance[offer]") == "warn"
+    assert warned <= 1
 
 
 def test_many_noise_covariates_warn():
@@ -220,6 +231,58 @@ def test_many_noise_covariates_warn():
     f[noise] = np.random.default_rng(0).normal(size=(200, 40))
     res = run(f, [Metric("fees")], covariates=noise, adjust="lin")
     assert status(res, "variance_reduction[fees]") == "warn"
+
+
+# --------------------------------------------------------------------------- awkward covariates and metrics
+@pytest.mark.parametrize("adjust", ["lin", "cupac"])
+def test_adjustment_does_not_depend_on_units(adjust):
+    """Balances in a currency with large numbers must not change a rate's effect."""
+    f = ab_test(n=3_000, lifts={"offer": {"converted": 0.3}}, random_state=14).data.frame
+    f["balance"] = f["pre_transactions"] + 3.0
+    metrics = [Metric("converted"), Metric("fees")]
+    small = run(f, metrics, covariates=["balance"], adjust=adjust, random_state=0).table()
+    f["balance"] *= 1e9
+    large = run(f, metrics, covariates=["balance"], adjust=adjust, random_state=0).table()
+    f["fees"] *= 1e9
+    amount = run(f, metrics, covariates=["balance"], adjust=adjust, random_state=0).table()
+    for t, scale in ((large, 1), (amount, 1e9)):
+        assert t.loc["fees", ["estimate", "se"]].to_numpy() / scale == pytest.approx(
+            small.loc["fees", ["estimate", "se"]].to_numpy(), rel=1e-6
+        )
+        assert t.loc["converted", "estimate"].iloc[0] == pytest.approx(small.loc["converted", "estimate"].iloc[0])
+
+
+def test_covariates_a_group_cannot_use_are_left_out():
+    f = ab_test(n=2_000, random_state=15).data.frame
+    offer = f["variant"] == "offer"
+    f["only_control"] = np.where(offer, 0, np.arange(len(f)) % 3 == 0).astype(int)
+    f["copy"] = 2 * f["pre_transactions"] + 1
+    plain = run(f, [Metric("fees")], covariates=["pre_transactions"], adjust="lin")
+    res = run(f, [Metric("fees")], covariates=["pre_transactions", "only_control", "copy"], adjust="lin")
+    assert res.row("fees", "offer")["estimate"] == pytest.approx(plain.row("fees", "offer")["estimate"])
+    dropped = res.diagnostics["adjustment"].value
+    assert status(res, "adjustment") == "warn"
+    assert len(dropped) == 2 and "only_control" in dropped
+    with pytest.raises(ValueError, match="too few to adjust"):
+        run(f.iloc[:12].assign(**{f"x{j}": np.random.default_rng(j).normal(size=12) for j in range(8)}),
+            covariates=[f"x{j}" for j in range(8)], adjust="lin")  # fmt: skip
+
+
+def test_one_customer_with_a_rare_value_keeps_the_error_finite():
+    f = ab_test(n=2_000, random_state=16).data.frame
+    f["flag"] = 0
+    for g in ("control", "offer"):  # one customer in each group, who gets a coefficient to themselves
+        f.loc[f.index[f["variant"] == g][0], "flag"] = 1
+    row = run(f, [Metric("fees")], covariates=["flag"], adjust="lin").row("fees", "offer")
+    assert row["se"] == pytest.approx(run(f, [Metric("fees")]).row("fees", "offer")["se"], rel=0.05)
+
+
+def test_lift_keeps_its_sign_when_the_control_is_negative():
+    f = ab_test(n=2_000, random_state=17).data.frame
+    f["profit"] = f["transactions"] - 10.0 + 2 * (f["variant"] == "offer")
+    row = run(f, [Metric("profit")]).row("profit", "offer")
+    assert row["estimate"] > 0 and row["lift_ci_low"] > 0
+    assert row["lift"] == pytest.approx(row["estimate"] / -row["control_value"])
 
 
 # --------------------------------------------------------------------------- refusals
@@ -292,3 +355,22 @@ def test_intervals_cover(adjust, branches):
     lo, hi = cf.validate.binomial_band(reps, confidence=0.999)
     assert cover.between(lo, hi).all(), cover
     assert (pd.concat(bias, axis=1).mean(axis=1).abs() < 4 / np.sqrt(reps)).all()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("branches, n_cov", [(60, 0), (60, 5), (40, 10)])
+def test_branch_level_covariates_do_not_narrow_intervals(branches, n_cov):
+    """Useless covariates that vary only between branches: each one costs a cluster.
+
+    With 3,000 tests per case, coverage was 95.0%, 94.8% and 94.1%.
+    """
+    reps, hits = 400, 0
+    names = [f"x{j}" for j in range(n_cov)]
+    for seed in range(reps):
+        f = ab_test(n=20 * branches, n_branches=branches, random_state=seed).data.frame
+        x = np.random.default_rng([seed, 1]).normal(size=(branches, n_cov))
+        f[names] = x[f["branch"]]
+        t = run(f, [Metric("transactions")], covariates=names, cluster="branch", adjust="lin" if names else None)
+        row = t.row("transactions", "offer")
+        hits += row["ci_low"] <= 0 <= row["ci_high"]
+    assert hits / reps >= cf.validate.binomial_band(reps, confidence=0.999)[0]

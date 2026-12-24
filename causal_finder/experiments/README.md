@@ -458,8 +458,9 @@ With your own data, pass the covariates measured **before** the test:
   changing the denominator.
 - **Options:** `adjust` (`"lin"` or `"cupac"`), `missing="indicator"`
   (pre-period gaps), `cluster` (branches or households were randomised, or the
-  data have one row per transaction: then name the customer column),
-  `planned_shares`, `level`.
+  data have one row per transaction: then name the customer column; a `unit`
+  that repeats in the `CausalData` is used by default), `planned_shares`,
+  `level`.
 - **Assumes:** random assignment; one customer's variant does not affect
   another's outcome; everyone assigned is in the data; one analysis, at the
   planned end.
@@ -467,10 +468,13 @@ With your own data, pass the covariates measured **before** the test:
   - customers without activity were left out: those who transacted are a
     selected group. Give them zeros. Missing metric values raise an error.
   - you look at the results every day and stop when they look good.
-  - there are few clusters: intervals are too narrow (`clusters` warns below 40).
+  - a group has few clusters: intervals are too narrow (`clusters` warns below
+    20 in a group).
+  - you read an adjusted interval as one for all future customers although the
+    effect differs a lot between customers: it is for the customers in the test.
   - the metric is very rare: lifts and ratios are unreliable
     (`relative_error[metric]` warns).
 
-**Checks:** `group_sizes`, `balance[variant]`, `clusters`,
-`relative_error[metric]`, `denominator[ratio, variant]` and
+**Checks:** `group_sizes`, `balance[variant]`, `clusters`, `adjustment`
+(covariates that had to be left out), `relative_error[metric]`, `denominator[ratio, variant]` and
 `variance_reduction[metric]`.

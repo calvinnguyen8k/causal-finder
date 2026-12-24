@@ -2435,10 +2435,24 @@ result table and `validate.adjust` cover it.
   groups, and group sizes are compared in clusters. It also covers data with one
   row per transaction: with `cluster="customer"`, the mean per row is the ratio
   of 10.13.2. With `"cupac"`, a cluster stays in one cross-fitting fold.
-- The t distribution has as many degrees of freedom as clusters in the two
-  groups compared, minus 2.
+- If the data declare a `unit` that repeats, it is the default cluster.
+- Cluster-robust errors are corrected per group, counting every adjustment
+  coefficient against the group's clusters, and the t distribution has Welch's
+  degrees of freedom. So a group with 3 of 50 clusters is not hidden by the
+  other 47, and the check warns below 20 clusters **in a group**. With 40 and 60
+  branches and up to 10 useless branch-level covariates, intervals covered in
+  94.1% to 95.9% of 3,000 tests each; with 3 branches in one group, 90%. These
+  errors differ slightly from `CampaignEstimator`'s; without clusters the two
+  agree to 1e-12, as planned.
 - Lin's adjustment centres covariates on all groups together, so every variant
-  is compared for the same customers.
+  is compared for the same customers. Its intervals are for the customers in the
+  test. If the effect varies strongly with a covariate, they are too narrow for
+  the population the customers came from.
+- A covariate that is constant within a group, or a combination of others, is
+  left out for all groups and named in the `adjustment` check.
+- The balance check warns on the p-value alone (below 0.001, Bonferroni). The
+  0.1 rule for standardised differences misses small shifts in large tests and
+  warns by chance in small ones. "Do not use" (part 2) still needs both.
 - `relative_error[metric]` is the check for rare and heavy-tailed metrics.
 - `ab_test` draws customers from a population whose means have a closed form, so
   the truth is exact. Segments follow in part 2.
