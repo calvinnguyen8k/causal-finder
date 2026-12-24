@@ -49,7 +49,8 @@ def hc2(
     of residual adds to each coefficient. A row with a coefficient to itself
     (leverage 1) has no residual, and says nothing about its own variance. It
     gets the covariance of the other rows' residuals, of its own block if
-    ``blocks`` labels them: NaN if there are none.
+    ``blocks`` labels them. If there are none, the coefficients that the row
+    adds to are NaN, and the others are not touched.
     """
     A, u, h = np.column_stack(weights), np.column_stack(resid), np.column_stack(leverage)
     fit = np.repeat(np.arange(len(weights)), [w.shape[1] for w in weights])
@@ -62,7 +63,9 @@ def hc2(
         dof = np.where(own, 0.0, 1 - h)[rows].sum(axis=0)
         spread = u[rows] / np.sqrt(np.where(dof > 0, dof, np.nan))
         alone = (A * own[:, fit])[rows]
-        V = V + (alone.T @ alone) * (spread.T @ spread)[np.ix_(fit, fit)]
+        alone[np.abs(alone) < 1e-10 * np.abs(A).max(axis=0)] = 0.0  # rounding
+        used = alone.T @ alone
+        V = V + np.where(used != 0, used * (spread.T @ spread)[np.ix_(fit, fit)], 0.0)
     return V
 
 
@@ -73,12 +76,11 @@ def sandwich(
     cov_type: str = "HC1",
     groups: np.ndarray | None = None,
     leverage: np.ndarray | None = None,
-    blocks: np.ndarray | None = None,
 ) -> np.ndarray:
     """Heteroskedasticity- or cluster-robust covariance ``bread @ meat @ bread``.
 
     ``cov_type``: ``"HC0"``; ``"HC1"`` (times ``n / (n - k)``); ``"HC2"``
-    (residuals scaled by ``1 / (1 - h_ii)``, needs ``leverage``; ``blocks`` as in :func:`hc2`); with
+    (residuals scaled by ``1 / (1 - h_ii)``, needs ``leverage``); with
     ``groups``, cluster-robust with the ``G / (G - 1) * (n - 1) / (n - k)``
     correction (CR1) unless ``cov_type="HC0"``.
     """
@@ -90,17 +92,17 @@ def sandwich(
         np.add.at(scores, g_codes, X * resid[:, None])
         meat = scores.T @ scores
         if cov_type != "HC0":
-            meat *= G / (G - 1) * (n - 1) / (n - k)
+            meat *= G / (G - 1) * (n - 1) / (n - k) if n > k else np.nan
         return bread @ meat @ bread
     if cov_type == "HC2":
         if leverage is None:
             raise ValueError("HC2 needs the leverage of each row")
-        return hc2([X @ bread], [resid], [leverage], blocks)
+        return hc2([X @ bread], [resid], [leverage])
     if cov_type not in ("HC0", "HC1"):
         raise ValueError("cov_type is 'HC0', 'HC1' or 'HC2'")
     meat = (X * resid[:, None] ** 2).T @ X
     if cov_type == "HC1":
-        meat *= n / (n - k)
+        meat *= n / (n - k) if n > k else np.nan
     return bread @ meat @ bread
 
 
@@ -115,8 +117,11 @@ def ols(
     U, B = orthonormal(X)
     beta = U.T @ y
     resid = y - U @ beta
-    cov = sandwich(U, resid, np.eye(U.shape[1]), cov_type, groups, (U**2).sum(axis=1), blocks)
-    return {"beta": B @ beta, "cov": B @ cov @ B.T, "resid": resid, "U": U, "B": B}
+    if groups is None and cov_type == "HC2":
+        cov = hc2([U @ B.T], [resid], [(U**2).sum(axis=1)], blocks)
+    else:
+        cov = B @ sandwich(U, resid, np.eye(U.shape[1]), cov_type, groups) @ B.T
+    return {"beta": B @ beta, "cov": cov, "resid": resid, "U": U, "B": B}
 
 
 def _varies(Z: np.ndarray, W: np.ndarray) -> np.ndarray:
@@ -136,19 +141,16 @@ def tsls(
 
     Instruments are ``Z`` (n x m, m >= p) and ``W``. Returns the coefficients
     (``D`` first, then ``W``), their robust covariance and the residuals. The
-    coefficient of a column of ``D`` that ``W`` fixes, as when everyone is
-    treated, is NaN.
+    coefficient of a column of ``D`` is NaN if ``W`` fixes it, as when everyone
+    is treated, or if the instruments add nothing to ``W``.
     """
     D = D.reshape(len(y), -1)
     Z = Z.reshape(len(y), -1)
     if Z.shape[1] < D.shape[1]:
         raise ValueError("need at least as many instruments as endogenous variables")
-    fixed = np.flatnonzero(~_varies(D, W))
-    D = D.copy()
-    D[:, fixed] = 0.0
-    X = np.column_stack([D, W])
-    Zf = np.column_stack([Z, W])
-    Uz, _ = orthonormal(Zf)
+    D = np.where(_varies(D, W), D, 0.0)
+    X = np.column_stack([W, D])  # W first: what it explains is not credited to D
+    Uz, _ = orthonormal(np.column_stack([Z, W]))
     T = standardiser(X)
     Xs = X @ T
     U, B = orthonormal(Uz @ (Uz.T @ Xs), standardise=False)  # a small column here means weak instruments
@@ -156,8 +158,11 @@ def tsls(
     resid = y - Xs @ beta
     B = T @ B
     beta, cov = T @ beta, B @ sandwich(U, resid, np.eye(U.shape[1]), cov_type, groups) @ B.T
-    beta[fixed] = cov[fixed] = cov[:, fixed] = np.nan
-    return {"beta": beta, "cov": cov, "resid": resid}
+    k = W.shape[1]
+    unknown = k + np.flatnonzero((U[:, k:] == 0).all(axis=0))
+    beta[unknown] = cov[unknown] = cov[:, unknown] = np.nan
+    order = np.r_[k : X.shape[1], :k]
+    return {"beta": beta[order], "cov": cov[np.ix_(order, order)], "resid": resid}
 
 
 def first_stage(
@@ -165,12 +170,16 @@ def first_stage(
 ) -> dict:
     """Coefficients of the excluded instruments on ``d`` and their robust Wald F statistic.
 
-    An instrument that ``W`` fixes gets a coefficient of 0 and does not count in F.
+    An instrument that ``W`` fixes gets a coefficient of 0 and does not count
+    in F. F is 0 if there are not more rows than coefficients.
     """
     Z = Z.reshape(len(d), -1)
     own = np.flatnonzero(_varies(Z, W))
     coef, cov = np.zeros(Z.shape[1]), np.zeros((Z.shape[1], Z.shape[1]))
     Z, m = Z[:, own], len(own)
+    if len(d) <= m + W.shape[1]:
+        coef[own] = least_squares(np.column_stack([Z, W]), d)[:m]
+        return {"coef": coef, "cov": np.full_like(cov, np.nan), "F": 0.0, "m": len(coef)}
     fit = ols(d, np.column_stack([Z, W]), cov_type, groups)
     b, V = fit["beta"][:m], fit["cov"][:m, :m]
     b = np.where(np.abs(b) * np.abs(Z).max(axis=0) > 1e-12 * np.abs(d).max(), b, 0.0)  # else no effect but rounding
@@ -248,7 +257,7 @@ def anderson_rubin(
     Z = Z.reshape(n, -1)
     Z = Z[:, _varies(Z, W)]  # an instrument that the covariates fix says nothing
     m = Z.shape[1]
-    if m == 0:
+    if m == 0 or n <= m + W.shape[1]:
         return ARSet(float("-inf"), float("inf"), "unbounded", level)
     Zf = np.column_stack([Z, W])
     k = Zf.shape[1]

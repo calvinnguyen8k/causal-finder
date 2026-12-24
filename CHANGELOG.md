@@ -40,6 +40,10 @@
   account number), and `Granger` spurious edges for a series far from 0.
 - `SurvivalIPW` and `SurvivalAIPW` no longer depend on the time unit. Their
   results move by less than 0.1%.
+- `CampaignEstimator` reported a relative lift or a rollout effect of about 1e14
+  when no holdout converted or both groups were contacted equally; these are now
+  NaN. With perfect compliance it could report a first-stage F of 0. `IPW` with
+  overlap weights failed next to a constant or duplicated covariate.
 - A customer who alone fixes a coefficient, such as the only holdout of an arm,
   made HC2 standard errors NaN or arbitrary. They now use the residual spread of
   the other customers for that one. `TwoStageLS` returns NaN if everyone was

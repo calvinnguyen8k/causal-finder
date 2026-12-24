@@ -392,11 +392,11 @@ class CampaignEstimator(Estimator):
         V = joint_covariance(fits, self.cov_type, self.groups_, self.s_)
         start = np.cumsum([0] + [len(f["beta"]) for f in fits])
         if bounded:  # replace each arm's (holdout, campaign) means by (holdout mean, difference)
-            T = np.eye(len(theta))
             for b in (3, 4):
-                for k in range(len(self.arms_)):
-                    T[start[b] + 2 * k + 1, start[b] + 2 * k] = -1.0
-            theta, V = T @ theta, T @ V @ T.T
+                low_, high_ = start[b] + 2 * np.arange(len(self.arms_)), start[b] + 2 * np.arange(len(self.arms_)) + 1
+                theta[high_] -= theta[low_]
+                V[high_] -= V[low_]
+                V[:, high_] -= V[:, low_]
         arms = {}
         for k, arm in enumerate(self.arms_):
             arms[arm] = ArmContact(
@@ -478,6 +478,7 @@ class CampaignEstimator(Estimator):
             info: dict[str, Any] = {"n": int(rows.sum()), "n_campaign": int((self.z_[rows] == 1).sum())}
             i0, i1 = itt_fit["base"][k], itt_fit["z"][k]
             itt, base = float(bI[i1]), float(bI[i0])  # base: holdout mean (at the arm's covariate mean, with Lin)
+            base = 0.0 if abs(base) <= 1e-12 * np.abs(self.y_).max() else base  # nobody converted, up to rounding
             Vb = VI[np.ix_([i0, i1], [i0, i1])]
             grad = np.array([-itt / base**2, 1 / base]) if base != 0 else np.zeros(2)
             info.update(

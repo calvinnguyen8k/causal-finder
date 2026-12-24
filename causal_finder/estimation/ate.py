@@ -28,7 +28,7 @@ import numpy as np
 from ..core.base import Estimator
 from ..core.crossfit import predict_out_of_fold
 from ..core.data import CausalData
-from ..core.design import gram_inverse, is_collinear, least_squares, standardiser
+from ..core.design import gram_inverse, is_collinear, least_squares, orthonormal, standardiser
 from ..core.graph import Graph
 from ..core.query import ATE, Query
 from ..core.random import check_random_state
@@ -489,6 +489,12 @@ def ipw_score(
     return est, psi
 
 
+def _design_basis(prep: Prepared) -> np.ndarray:
+    """Orthogonal columns, of size about 1, that span the constant and the covariates."""
+    U, _ = orthonormal(np.column_stack([np.ones(len(prep.X)), prep.X]))
+    return U[:, (U != 0).any(axis=0)] * np.sqrt(len(U))
+
+
 def _project_out_logistic_score(psi: np.ndarray, prep: Prepared, e: np.ndarray) -> np.ndarray:
     """Residual of ``psi`` after projecting it on the scores of a (multinomial) logistic propensity model.
 
@@ -496,9 +502,7 @@ def _project_out_logistic_score(psi: np.ndarray, prep: Prepared, e: np.ndarray) 
     logistic propensity model is this residual (Lunceford and Davidian, 2004;
     the projection form is Tsiatis, 2006, Section 4.5).
     """
-    n = len(psi)
-    Xt = np.column_stack([np.ones(n), prep.X])
-    Xt = Xt @ standardiser(Xt)
+    Xt = _design_basis(prep)
     cols = [((prep.t == k).astype(float) - e[:, k])[:, None] * Xt for k in range(1, e.shape[1])]
     S = np.hstack(cols)
     beta, *_ = np.linalg.lstsq(S, psi, rcond=None)
@@ -514,8 +518,7 @@ def _overlap_logistic_adjustment(psi: np.ndarray, prep: Prepared, e: np.ndarray,
     unit's score and ``I`` the information. ``e`` is the arm's propensity.
     """
     n, y = len(psi), prep.y
-    Xt = np.column_stack([np.ones(n), prep.X])
-    Xt = Xt @ standardiser(Xt)
+    Xt = _design_basis(prep)
     A = in_a.astype(float)
     B = 1.0 - A
     wa, wb = A * (1 - e), B * e
@@ -528,7 +531,7 @@ def _overlap_logistic_adjustment(psi: np.ndarray, prep: Prepared, e: np.ndarray,
     grad = d_ma - d_mb  # d theta / d beta
     info = (Xt * v[:, None]).T @ Xt / n
     S = (A - e)[:, None] * Xt  # score of the logistic likelihood
-    return psi + S @ np.linalg.solve(info, grad)
+    return psi + S @ np.linalg.lstsq(info, grad, rcond=None)[0]
 
 
 def _overlap_status(checks) -> str:

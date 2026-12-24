@@ -46,8 +46,8 @@ def design_matrix(data: CausalData, columns: Iterable[Hashable]) -> tuple[np.nda
 
 #: A column whose spread is below this share of its size is constant; the rest is rounding.
 _ROUNDING = 1e-12
-#: A direction of a standardised design below this share of the largest counts as collinear. A smaller share
-#: would keep directions whose squares, about 1e15 times the others', leave no digits for the others.
+#: A column of a standardised design of which less than this share is left after the columns before it counts as
+#: collinear. A smaller share would keep columns whose squared coefficients leave no digits for the others.
 _COLLINEAR = 3e-8
 
 
@@ -89,18 +89,29 @@ def standardiser(X: np.ndarray) -> np.ndarray:
 def orthonormal(X: np.ndarray, standardise: bool = True) -> tuple[np.ndarray, np.ndarray]:
     """``U, B`` with ``U = X @ B``, whose columns are orthonormal and span those of ``X``.
 
-    Collinear directions become columns of zeros. Coefficients on ``U`` are
-    ``U.T @ y``; ``B`` turns them and their covariance into those of ``X``.
+    Coefficients on ``U`` are ``U.T @ y``; ``B`` turns them and their
+    covariance into those of ``X``. A column that the columns before it
+    determine becomes zeros and gets a coefficient of 0, as in R's ``lm``. So
+    put the columns that matter first: sharing the coefficient, as a
+    pseudo-inverse does, would halve an effect next to a redundant column.
     Without ``standardise``, a column that is small next to the others counts
     as zero.
     """
     T = standardiser(X) if standardise else np.eye(X.shape[1])
     Xs = X @ T
-    k = X.shape[1]
-    _, found, V = np.linalg.svd(np.linalg.qr(Xs, mode="r"))
-    s = np.zeros(k)  # fewer values than columns if there are fewer rows
-    s[: len(found)] = found
-    A = V.T / np.where(s > _COLLINEAR * s.max(initial=0.0), s, np.inf)
+    R = np.linalg.qr(Xs, mode="r")
+    cutoff = _COLLINEAR * np.sqrt((R**2).sum(axis=0)).max(initial=0.0)
+    Q, kept = np.zeros((len(R), 0)), []
+    for j in range(X.shape[1]):
+        v = R[:, j]
+        for _ in range(2):  # the second pass removes the rounding error of the first
+            v = v - Q @ (Q.T @ v)
+        size = np.sqrt(v @ v)
+        if size > cutoff:
+            Q = np.column_stack([Q, v / size])
+            kept.append(j)
+    A = np.zeros_like(T)
+    A[np.ix_(kept, kept)] = np.linalg.inv(np.linalg.qr(R[:, kept], mode="r"))
     return Xs @ A, T @ A
 
 

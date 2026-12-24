@@ -206,6 +206,8 @@ def linear_sensitivity(
     beta, resid, dof = _ols(y, full)
     if is_collinear(full):
         raise ValueError("the treatment or a covariate is collinear with the others; drop it first")
+    if dof == 0:
+        raise ValueError(f"{n} rows are too few for {full.shape[1]} coefficients")
     sigma2 = float(resid @ resid) / dof
     cov = sigma2 * gram_inverse(full)
     est, se = float(beta[0]), float(np.sqrt(cov[0, 0]))

@@ -100,9 +100,9 @@ def joint_covariance(fits: list[dict], cov_type: str, groups: np.ndarray | None,
         n, k = U.shape
         if codes is not None:
             G = codes.max() + 1
-            u = u * (np.sqrt(G / (G - 1) * (n - 1) / (n - k)) if cov_type != "HC0" else 1.0)
+            u = u * (np.sqrt(G / (G - 1) * (n - 1) / (n - k) if n > k else np.nan) if cov_type != "HC0" else 1.0)
         elif cov_type == "HC1":
-            u = u * np.sqrt(n / (n - k))
+            u = u * np.sqrt(n / (n - k) if n > k else np.nan)
         s = (U * u[:, None]) @ f["B"].T
         if codes is not None:
             summed = np.zeros((codes.max() + 1, k))
@@ -114,7 +114,11 @@ def joint_covariance(fits: list[dict], cov_type: str, groups: np.ndarray | None,
 
 
 def standard_error(grad: np.ndarray, V: np.ndarray) -> float:
-    return float(np.sqrt(max(grad @ V @ grad, 0.0))) if np.isfinite(grad).all() else float("nan")
+    if not np.isfinite(grad).all():
+        return float("nan")
+    used = np.flatnonzero(grad)  # V can be NaN for another arm
+    variance = grad[used] @ V[np.ix_(used, used)] @ grad[used]
+    return float(np.sqrt(np.maximum(variance, 0.0)))
 
 
 # ---------------------------------------------------------------------- one arm

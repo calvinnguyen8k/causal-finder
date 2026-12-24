@@ -288,7 +288,7 @@ def test_intervals_of_the_cate_far_from_zero():
 def test_no_first_stage_is_not_rescaled_into_one():
     data = two_covariates(1.0).frame.assign(z=0.3)
     est = TwoStageLS("z").fit(cf.CausalData(data, treatment="t", outcome="y", covariates=["act"]))
-    assert abs(est.estimate().estimate) < 10 and est.first_["F"] == 0
+    assert np.isnan(est.estimate().estimate) and est.first_["F"] == 0
     # every holdout was contacted: assignment changed nothing
     f = world(1.0).assign(contacted=1)
     r = CampaignEstimator(cf.FactorialCampaign("arm", "group", "contacted")).fit(cf.CausalData(f, outcome="y"))
@@ -584,3 +584,72 @@ def test_policies_do_not_depend_on_the_moneys_units(unit, shift):
     for make in (cf.futures.DRPolicyLearner, cf.futures.PolicyTree):
         same = treated(make, unit, shift) == treated(make, 1.0, 0.0)
         assert same.mean() > 0.995 and 0 < (treated(make, unit, shift) == 1).mean() < 1
+
+
+# ---------------------------------------------------------------- degenerate data
+def test_a_tiny_arm_does_not_touch_the_others():
+    rng = np.random.default_rng(0)
+    f = pd.DataFrame({"arm": "a", "group": np.repeat(["holdout", "campaign"], [200, 203])})
+    f.loc[400:, "arm"] = "b"  # 1 holdout and 2 campaign customers
+    f.loc[400, "group"] = "holdout"
+    f["contacted"] = (f["group"] == "campaign").astype(int)
+    f["x"] = rng.normal(size=403)
+    f["y"] = (f["x"] + rng.normal(size=403) > 0).astype(int)
+    for adjust in (None, "lin"):
+
+        def errors(frame, reference, adjust=adjust):
+            design = cf.FactorialCampaign("arm", "group", "contacted", reference_arm=reference)
+            est = CampaignEstimator(design, adjust=adjust)
+            t = est.fit(cf.CausalData(frame, outcome="y", covariates=["x"])).estimate()
+            rows = ["campaign effect (a), ITT", "campaign effect (a), rollout"]
+            bounds = t.rollout.loc[rows[1], ["no_assumption_low", "no_assumption_high"]]
+            return [*t.estimate.loc[rows, "se"], *bounds]
+
+        alone = errors(f[f["arm"] == "a"], None)
+        assert np.isfinite(alone).all()
+        assert errors(f, "b") == pytest.approx(alone, rel=1e-6)
+
+
+@pytest.mark.parametrize("extra", ["constant", "copy"])
+def test_ipw_with_a_redundant_covariate(extra):
+    f = two_covariates(1.0).frame
+    f["extra"] = 0.3 if extra == "constant" else 2 * f["act"] + 1
+    for population in ("all", "overlap"):
+        se = []
+        for covariates in (["act"], ["act", "extra"]):
+            est = cf.estimation.IPW(random_state=0).fit(
+                cf.CausalData(f, treatment="t", outcome="y", covariates=covariates)
+            )
+            se.append(est.estimate(cf.ATE("t", "y", (1, 0), population=population)).uncertainty.se)
+        assert se[1] == pytest.approx(se[0], rel=1e-3)
+
+
+@pytest.mark.parametrize("adjust", [None, "lin"])
+def test_no_relative_lift_if_no_holdout_converted(adjust):
+    rng = np.random.default_rng(0)
+    for n in range(100, 120):
+        f = pd.DataFrame(
+            {"arm": "a", "group": np.repeat(["holdout", "campaign"], [n, 300]), "x": rng.normal(size=n + 300)}
+        )
+        f["y"] = np.where(f["group"] == "campaign", rng.random(n + 300) < 0.1, 0).astype(int)
+        est = CampaignEstimator(cf.FactorialCampaign("arm", "group"), estimands=("itt",), adjust=adjust)
+        r = est.fit(cf.CausalData(f, outcome="y", covariates=["x"])).estimate()
+        assert np.isnan(r.row("relative lift (a), ITT")["estimate"])
+
+
+@pytest.mark.parametrize("group", ["holdout", "campaign"])
+def test_a_category_present_in_one_group_only_does_not_take_over_the_effect(group):
+    """The interaction of the category with the campaign cannot be estimated, and must not share the effect."""
+    f = world(1.0)
+    f["contacted"] = (f["group"] == "campaign").astype(int)
+    f["rare"] = 0
+    f.loc[f.index[f["group"] == group][:3], "rare"] = 1
+
+    def effects(covariates):
+        est = CampaignEstimator(cf.FactorialCampaign("arm", "group", "contacted"), adjust="lin")
+        t = est.fit(cf.CausalData(f, outcome="y", covariates=covariates)).estimate().estimate
+        data = cf.CausalData(f, treatment="contacted", outcome="y", covariates=covariates)
+        ra = RegressionAdjustment().fit(data).estimate()
+        return [*t.loc["campaign effect (all), ITT", ["estimate", "se"]], ra.estimate, ra.uncertainty.se]
+
+    assert effects(["balance", "rare"]) == pytest.approx(effects(["balance"]), rel=0.05)

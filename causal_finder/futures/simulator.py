@@ -35,7 +35,7 @@ import pandas as pd
 
 from ..core.base import CausalMethod
 from ..core.data import CausalData
-from ..core.design import gram_inverse, least_squares, standardiser
+from ..core.design import standardiser
 from ..core.graph import TimeGraph
 from ..core.query import Query, Ramp, Scenario
 from ..core.result import Assumption, Check
@@ -159,11 +159,12 @@ class ScenarioSimulator(CausalMethod):
                 raise ValueError(f"too little history to fit {v!r}: {len(y)} complete rows for {k} coefficients")
             basis = standardiser(X)
             Xs = X @ basis
-            beta = least_squares(Xs, y)
+            P = np.linalg.pinv(Xs, rcond=1e-7)  # nearly identical parents share their coefficient
+            beta = P @ y
             resid = y - Xs @ beta
             dof = len(y) - k
             s2 = float(resid @ resid / dof)
-            cov = s2 * gram_inverse(Xs)
+            cov = s2 * P @ P.T
             self.coef_[v], self.cov_[v], self.sigma2_[v], self.dof_[v] = basis @ beta, basis @ cov @ basis.T, s2, dof
             self._standard_[v] = (basis, cov)  # drawing from cov_ itself loses columns with large units
             self.resid_[v] = resid
