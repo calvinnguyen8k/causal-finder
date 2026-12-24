@@ -34,6 +34,7 @@ from sklearn.base import clone
 from ..core.base import Estimator
 from ..core.crossfit import predict_out_of_fold
 from ..core.data import CausalData
+from ..core.design import HistGradientBoostingRegressor, LinearRegression, standardiser
 from ..core.graph import Graph
 from ..core.query import ATE, CATE, Query, Uplift
 from ..core.random import check_random_state
@@ -47,12 +48,8 @@ def make_final_model(spec: Any, random_state: int | None = None):
     """The final-stage (CATE) regressor: ``"linear"``, ``"boosting"`` or a scikit-learn regressor."""
     if isinstance(spec, str):
         if spec == "linear":
-            from sklearn.linear_model import LinearRegression
-
             return LinearRegression()
         if spec == "boosting":
-            from sklearn.ensemble import HistGradientBoostingRegressor
-
             return HistGradientBoostingRegressor(random_state=random_state, **BOOSTING)
         raise ValueError(f"final model shortcut must be 'linear' or 'boosting', got {spec!r}")
     return clone(spec)
@@ -521,16 +518,22 @@ class DRLearner(_MetaLearner):
         self.cov_ = {}
         linear = isinstance(self.final_model, str) and self.final_model == "linear"
         Z = self._Z(self.V_) if linear else None
+        self._basis = T = standardiser(Z) if linear else None
+        self._basis_cov = {}  # of the coefficients on Z @ _basis; cov_ is in the modifiers' own units
         for k in self.arms_:
             phi = self._pseudo(k, self.control_)
             self.pseudo_[k] = phi
             fm = make_final_model(self.final_model, self.seed_).fit(self.V_, phi)
             self.models_[k] = fm
             if linear:
-                beta = self._beta(fm)
+                P = np.linalg.pinv(Z @ T, rcond=1e-7)  # duplicated modifiers share the coefficient
+                beta = T @ (P @ phi)
+                fm.intercept_ = beta[0]  # scikit-learn's cutoff for duplicates differs between versions
+                if self.modifier_features_:
+                    fm.coef_ = beta[1:]
                 r = phi - Z @ beta
-                bread = np.linalg.pinv(Z.T @ Z)
-                self.cov_[k] = bread @ (Z.T * r**2) @ Z @ bread
+                self._basis_cov[k] = V = (P * r**2) @ P.T
+                self.cov_[k] = T @ V @ T.T
         self.linear_ = linear
 
     def _Z(self, V: np.ndarray) -> np.ndarray:
@@ -548,8 +551,8 @@ class DRLearner(_MetaLearner):
     def _se(self, ks):
         if not self.linear_:
             return None
-        Z = self._Z(self.V_)
-        return np.column_stack([np.sqrt(np.einsum("ij,jk,ik->i", Z, self.cov_[k], Z)) for k in ks])
+        Z = self._Z(self.V_) @ self._basis
+        return np.column_stack([np.sqrt(np.einsum("ij,jk,ik->i", Z, self._basis_cov[k], Z)) for k in ks])
 
     def _se_contrast(self, a, b):
         if not self.linear_:
@@ -557,8 +560,8 @@ class DRLearner(_MetaLearner):
         if self.control_ not in (a, b):
             return None  # the two arms' fits share units; their covariance is not tracked
         k = a if b == self.control_ else b
-        Z = self._Z(self.V_)
-        return np.sqrt(np.einsum("ij,jk,ik->i", Z, self.cov_[k], Z))
+        Z = self._Z(self.V_) @ self._basis
+        return np.sqrt(np.einsum("ij,jk,ik->i", Z, self._basis_cov[k], Z))
 
     def predict_interval(self, data: Any, arm: Any = None, level: float = 0.95) -> pd.DataFrame:
         """Pointwise effect estimates for new units with robust standard errors and intervals (linear final only)."""
@@ -569,9 +572,9 @@ class DRLearner(_MetaLearner):
         if k == self.control_:
             raise ValueError("the control arm has no effect against itself")
         V, _ = self._encode_new(data)
-        Z = self._Z(V)
+        Z = self._Z(V) @ self._basis
         est = self._predict_arm(k, V, V)
-        se = np.sqrt(np.einsum("ij,jk,ik->i", Z, self.cov_[k], Z))
+        se = np.sqrt(np.einsum("ij,jk,ik->i", Z, self._basis_cov[k], Z))
         z = stats.norm.ppf(0.5 + level / 2)
         return pd.DataFrame({"estimate": est, "se": se, "lo": est - z * se, "hi": est + z * se}, index=data.index)
 

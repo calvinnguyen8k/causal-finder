@@ -35,6 +35,7 @@ import pandas as pd
 
 from ..core.base import CausalMethod
 from ..core.data import CausalData
+from ..core.design import standardiser
 from ..core.graph import TimeGraph
 from ..core.query import Query, Ramp, Scenario
 from ..core.result import Assumption, Check
@@ -142,7 +143,7 @@ class ScenarioSimulator(CausalMethod):
         L = max(G.max_lag, 0)
 
         self.coef_, self.cov_, self.sigma2_, self.dof_, self.resid_, self.design_ = {}, {}, {}, {}, {}, {}
-        self.support_ = {}
+        self.support_, self._standard_ = {}, {}
         for v in variables:
             parents = sorted(G.parents(v), key=lambda pl: (pl[1], str(pl[0])))
             rows = []
@@ -156,12 +157,16 @@ class ScenarioSimulator(CausalMethod):
             k = X.shape[1]
             if len(y) <= k + 1:
                 raise ValueError(f"too little history to fit {v!r}: {len(y)} complete rows for {k} coefficients")
-            beta, *_ = np.linalg.lstsq(X, y, rcond=None)
-            resid = y - X @ beta
+            basis = standardiser(X)
+            Xs = X @ basis
+            P = np.linalg.pinv(Xs, rcond=1e-7)  # nearly identical parents share their coefficient
+            beta = P @ y
+            resid = y - Xs @ beta
             dof = len(y) - k
             s2 = float(resid @ resid / dof)
-            xtx_inv = np.linalg.pinv(X.T @ X)
-            self.coef_[v], self.cov_[v], self.sigma2_[v], self.dof_[v] = beta, s2 * xtx_inv, s2, dof
+            cov = s2 * P @ P.T
+            self.coef_[v], self.cov_[v], self.sigma2_[v], self.dof_[v] = basis @ beta, basis @ cov @ basis.T, s2, dof
+            self._standard_[v] = (basis, cov)  # drawing from cov_ itself loses columns with large units
             self.resid_[v] = resid
             self.design_[v] = parents
             self.support_[v] = (float(np.min(cube[v][~np.isnan(cube[v])])), float(np.max(cube[v][~np.isnan(cube[v])])))
@@ -184,11 +189,12 @@ class ScenarioSimulator(CausalMethod):
         D = int(self.draws)
         out = {}
         for v in self.variables_:
-            beta, cov, s2, dof = self.coef_[v], self.cov_[v], self.sigma2_[v], self.dof_[v]
+            beta, (basis, cov), s2, dof = self.coef_[v], self._standard_[v], self.sigma2_[v], self.dof_[v]
             if self.parameter_uncertainty:
-                s2_d = s2 * dof / rng.chisquare(dof, D)
+                spread = dof / rng.chisquare(dof, D)
+                s2_d = s2 * spread
                 z = rng.multivariate_normal(np.zeros(len(beta)), cov, size=D, method="eigh")
-                b_d = beta + z * np.sqrt(s2_d / s2)[:, None]
+                b_d = beta + z @ basis.T * np.sqrt(spread)[:, None]
             else:
                 s2_d = np.full(D, s2)
                 b_d = np.tile(beta, (D, 1))
@@ -200,7 +206,8 @@ class ScenarioSimulator(CausalMethod):
         out = {}
         for v in self.variables_:
             if self.noise == "bootstrap":
-                r = self.resid_[v] / np.sqrt(self.sigma2_[v])  # standardised, rescaled per draw below
+                s2 = self.sigma2_[v]  # 0 for a variable that never changed
+                r = self.resid_[v] / np.sqrt(s2 if s2 > 0 else 1.0)  # standardised, rescaled per draw below
                 e = rng.choice(r, size=(H, D, n_units))
             else:
                 e = rng.standard_normal((H, D, n_units))

@@ -45,10 +45,11 @@ import pandas as pd
 from scipy import stats
 from scipy.optimize import linear_sum_assignment
 from sklearn.decomposition import FastICA
-from sklearn.linear_model import LassoLarsIC, LinearRegression
+from sklearn.linear_model import LassoLarsIC
 
 from ..core.base import Discoverer
 from ..core.data import CausalData
+from ..core.design import LinearRegression, gram_inverse, least_squares
 from ..core.graph import DAG, Graph, TimeGraph
 from ..core.query import Query, Structure
 from ..core.random import check_random_state
@@ -132,11 +133,12 @@ def prune(target: np.ndarray, predictors: np.ndarray, method: str, alpha: float)
         keep = np.abs(reg.coef_ * w) > 0
     elif method == "ttest":
         Z = np.column_stack([np.ones(len(target)), predictors])
-        beta, *_ = np.linalg.lstsq(Z, target, rcond=None)
+        beta = least_squares(Z, target)
         resid = target - Z @ beta
         dof = max(len(target) - Z.shape[1], 1)
-        cov = float(resid @ resid) / dof * np.linalg.pinv(Z.T @ Z)
+        cov = float(resid @ resid) / dof * gram_inverse(Z)
         se = np.sqrt(np.clip(np.diag(cov), 1e-300, None))
+        beta[np.abs(beta) * Z.std(axis=0) < 1e-10 * target.std()] = 0.0  # rounding, if the others fit exactly
         keep = (2 * stats.t.sf(np.abs(beta / se), dof) < alpha)[1:]
     else:
         raise ValueError("prune is 'adaptive_lasso' or 'ttest'")
@@ -348,7 +350,7 @@ class ICALiNGAM(_LiNGAMBase):
         prep = prepare(data, self.variables, numeric_only=True)
         knowledge = knowledge_of(self)
         knowledge.validate(prep.names)
-        X = prep.X - prep.X.mean(axis=0)
+        X = (prep.X - prep.X.mean(axis=0)) / prep.X.std(axis=0)  # the order compares coefficients across columns
         order = ica_lingam_order(X, self.random_state, self.max_iter)
         self._finish(prep, prep.X, order, knowledge)
 
@@ -386,7 +388,7 @@ class VARLiNGAM(_LiNGAMBase):
         names, d = prep.names, len(prep.names)
         Y, lagged = lag_matrices(data, names, self.lags)
         Z = np.column_stack([np.ones(len(Y)), *lagged])
-        coef, *_ = np.linalg.lstsq(Z, Y, rcond=None)
+        coef = least_squares(Z, Y)
         resid = Y - Z @ coef
         M = [coef[1 + k * d : 1 + (k + 1) * d].T for k in range(self.lags)]  # M[k][i, j]: j at t-k-1 -> i
         order = direct_lingam_order(resid)

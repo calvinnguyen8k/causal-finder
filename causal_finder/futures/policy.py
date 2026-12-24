@@ -76,7 +76,9 @@ class Assignment:
     ``arms`` are arm codes per unit; ``budget_price`` (``lambda``) and
     ``share_prices`` (``nu``, one per arm) are the dual prices of the
     constraints, so ``argmax_k gain_k - lambda cost_k - nu_k`` is the rule
-    the solution came from; ``n_fractional`` units were split between arms
+    the solution came from. An arm that costs more for one unit than the
+    whole budget has an infinite share price: these units cannot tell who
+    should get it, so the rule gives it to nobody. ``n_fractional`` units were split between arms
     by the linear programme and were given the control arm.
     """
 
@@ -99,6 +101,9 @@ def _vectors(K: int, cost, max_share, allowed, control: int):
         raise ValueError("the control arm must be allowed")
     if c[control] != 0 or np.isfinite(q[control]):
         raise ValueError("the control arm costs nothing and has no share limit, so the constraints can always be met")
+    c = np.where(ok, c, 0.0)  # an arm that is not allowed may have any cost, also an infinite one
+    if not np.isfinite(c).all():
+        raise ValueError("the cost of an allowed arm must be finite")
     return c, q, ok
 
 
@@ -108,14 +113,31 @@ def rule_arms(gains: np.ndarray, cost, budget_price: float, share_prices, allowe
     K = G.shape[1]
     c, _, ok = _vectors(K, cost, None, allowed, control)
     nu = np.zeros(K) if share_prices is None else np.asarray(share_prices, dtype=float)
+    ok = ok & np.isfinite(nu)
+    c, nu = np.where(ok, c, 0.0), np.where(ok, nu, 0.0)
     adj = G - budget_price * c - nu
+    size = np.abs(G) + np.abs(budget_price * c) + np.abs(nu)  # adj is rounded relative to these
     adj[:, ~ok] = -np.inf
-    best = adj.max(axis=1, keepdims=True)
-    tie = adj >= best - 1e-12 * (1 + np.abs(best))
+    top = adj.argmax(axis=1)[:, None]
+    best = np.take_along_axis(adj, top, axis=1)
+    tie = adj >= best - 1e-12 * (size + np.take_along_axis(size, top, axis=1))
     order = np.lexsort((np.arange(K), c, np.arange(K) != control))  # control first, then cheaper
     rank = np.empty(K, dtype=int)
     rank[order] = np.arange(K)
     return np.where(tie, rank, K).argmin(axis=1)
+
+
+def _gain_unit(gain: np.ndarray, allowed: np.ndarray) -> float:
+    """A power of two near the typical positive gain, of the arm where that is smallest.
+
+    So neither an arm with huge losses nor one with huge gains hides the
+    differences between the others. Arms with only rounding-size gains (below
+    1e-9 of the largest) are left out.
+    """
+    typical = np.array([np.median(g[g > 0]) for g in gain.T[allowed] if (g > 0).any()])
+    if not typical.size:
+        return 1.0
+    return float(2.0 ** np.round(np.log2(typical[typical >= 1e-9 * typical.max()].min())))
 
 
 def solve_assignment(
@@ -156,19 +178,30 @@ def solve_assignment(
             f"{n} units x {K} arms is too large for the exact assignment; fit the rule on a sample "
             "(the dual prices carry over) and apply it with PolicyResult.assign"
         )
-    # variables z[i, k] flattened row-major; maximise mean gain -> minimise -G/n
-    obj = -(G / n).ravel()
+    # variables z[i, k] flattened row-major; maximise total gain -> minimise -gain. HiGHS has absolute tolerances, so
+    # gains are in units in which they are about 1 and costs in units of the budget. An arm
+    # whose cost for one unit is over the whole budget is left out, unless an arm with a negative cost could pay for it
+    fits = ok.copy()
+    if rows_b and (c >= 0).all():
+        fits &= c <= n * budget_per_unit * (1 + 1e-9)
+    gain = G - G[:, [control]]
+    unit = _gain_unit(gain, fits)
+    positive = c[c > 0]
+    cost_unit = budget_per_unit or (positive.min() if positive.size else 1.0)
+    scaled = gain / unit
+    scaled = np.where(c >= 0, np.maximum(scaled, -1.0), scaled)  # a loss is never chosen, however large, unless it pays
+    obj = -np.where(fits, scaled, 0.0).ravel()
     eq = sparse.kron(sparse.identity(n, format="csr"), np.ones((1, K)), format="csr")
     ub_rows, ub_rhs = [], []
     for vec, b in rows_b:
-        ub_rows.append(sparse.csr_matrix(np.tile(vec / n, n)))
-        ub_rhs.append(b)
+        ub_rows.append(sparse.csr_matrix(np.tile(np.where(fits, vec / cost_unit, 0.0), n)))
+        ub_rhs.append(n * b / cost_unit)
     for k, share in rows_q:
         e = np.zeros(K)
-        e[k] = 1.0 / n
+        e[k] = 1.0
         ub_rows.append(sparse.csr_matrix(np.tile(e, n)))
-        ub_rhs.append(share)
-    bounds = np.tile(np.where(ok, 1.0, 0.0), n)
+        ub_rhs.append(n * share)
+    bounds = np.tile(np.where(fits, 1.0, 0.0), n)
     res = optimize.linprog(
         obj,
         A_ub=sparse.vstack(ub_rows, format="csr"),
@@ -185,11 +218,17 @@ def solve_assignment(
     arms = Z.argmax(axis=1)
     arms[frac] = control
     duals = -np.asarray(res.ineqlin.marginals, dtype=float)  # linprog minimises; prices are non-negative
-    lam = float(duals[0]) if rows_b else 0.0
+    lam = float(duals[0]) * unit / cost_unit if rows_b else 0.0
     nu = np.zeros(K)
     for j, (k, _) in enumerate(rows_q):
-        nu[k] = duals[len(rows_b) + j]
-    return _assignment(G, arms, c, K, max(lam, 0.0), np.maximum(nu, 0.0), int(frac.sum()))
+        nu[k] = duals[len(rows_b) + j] * unit
+    lam, nu = max(lam, 0.0), np.maximum(nu, 0.0)
+    out = ok & ~fits
+    if budget_per_unit == 0 and out.any():  # every arm with a cost is out: the price at which nobody would take one
+        extra = gain[:, out] - lam * c[out] - (gain - lam * c - nu)[:, fits].max(axis=1, keepdims=True)
+        lam += max(float((extra / c[out]).max()), 0.0)
+    nu[out] = np.inf
+    return _assignment(G, arms, c, K, lam, nu, int(frac.sum()))
 
 
 def _assignment(G, arms, c, K, lam, nu, n_frac) -> Assignment:
@@ -290,7 +329,9 @@ class PolicyResult(Result):
         if self.rule is not None:
             out["prices"] = {
                 "budget": self.rule.budget_price,
-                "shares": None if self.rule.share_prices is None else [float(v) for v in self.rule.share_prices],
+                "shares": None
+                if self.rule.share_prices is None
+                else [float(v) if np.isfinite(v) else None for v in self.rule.share_prices],
             }
             if self.rule.tree is not None:
                 out["tree"] = self.rule.tree.to_dict()
@@ -406,6 +447,13 @@ class DRPolicyLearner(Estimator):
         )
         by_rule = rule.codes(self.frame_)
         checks = [interference_check(self.prep_), *_constraint_checks(query, cost, share, by_rule, sol, len(G))]
+        out = np.flatnonzero(np.isinf(sol.share_prices))
+        if len(out) and query.budget_per_unit > 0:
+            names = [self.arms_[k] for k in out]
+            need = int(np.ceil(cost[out].max() / query.budget_per_unit))
+            message = f"one unit of {names} costs more than the whole budget of the {len(G)} fitting rows, so the rule "
+            message += f"never gives it, on any data; fit on at least {need} rows to consider it"
+            checks.append(Check("unaffordable_arms", "warn", names, message=message))
         checks.append(
             Check(
                 "value",
@@ -815,13 +863,14 @@ class PolicyTree(Estimator):
         cost, share, allowed = _resolve_constraints(query, self.arms_, self.control_, self.prep_.arm_code)
         if np.isfinite(share).any():
             raise NotImplementedError("PolicyTree supports budget_per_unit only; for max_share use DRPolicyLearner")
-        G = self.scores_
+        gain = self.scores_ - self.scores_[:, [self.control_]]
+        unit = _gain_unit(gain, allowed)  # the search has tolerances suited to gains of about 1
         lam = 0.0
-        _, spec = self._search(G, allowed)
+        _, spec = self._search(gain / unit, allowed)
         tree = self._tree(spec)
         codes = tree.predict(self.frame_)
-        if query.budget_per_unit is not None and cost[codes].mean() > query.budget_per_unit + 1e-12:
-            lam, spec = self._price_budget(G, cost, allowed, query.budget_per_unit)
+        if query.budget_per_unit is not None and cost[codes].mean() > query.budget_per_unit * (1 + 1e-12):
+            lam, spec = self._price_budget(gain / unit, cost / unit, allowed, query.budget_per_unit / unit)
             tree = self._tree(spec)
             codes = tree.predict(self.frame_)
         rule = PolicyRule(
@@ -840,7 +889,7 @@ class PolicyTree(Estimator):
             Check(
                 "value",
                 "not_run",
-                {"in_sample_score": float(G[np.arange(len(codes)), codes].mean())},
+                {"in_sample_score": float(self.scores_[np.arange(len(codes)), codes].mean())},
                 message="the value is not estimated on the fitting rows (it would be optimistic); "
                 "use cf.futures.evaluate_policies on held-out rows",
             )
@@ -877,7 +926,7 @@ class PolicyTree(Estimator):
             _, spec = self._search(G - mid * cost, allowed)
             codes = self._tree(spec).predict(self.frame_)
             spend = cost[codes].mean()
-            if spend <= budget + 1e-12:
+            if spend <= budget * (1 + 1e-12):
                 val = G[np.arange(n), codes].mean()
                 if val > best_val:
                     best_val, best = val, (mid, spec)

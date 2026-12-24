@@ -28,6 +28,7 @@ import numpy as np
 from ..core.base import Estimator
 from ..core.crossfit import predict_out_of_fold
 from ..core.data import CausalData
+from ..core.design import gram_inverse, is_collinear, least_squares, orthonormal, standardiser
 from ..core.graph import Graph
 from ..core.query import ATE, Query
 from ..core.random import check_random_state
@@ -119,7 +120,11 @@ class RegressionAdjustment(Estimator):
     def _fit(self, data: CausalData, graph: Graph | None) -> None:
         prep = prepare(data, graph, self.covariates)
         Z = np.column_stack([np.ones(len(prep.y)), prep.X])
-        self.coef_, self.bread_, self.rank_deficient_ = {}, {}, []
+        T = standardiser(Z)
+        self.Z_, self._Z = Z, Z @ T
+        Z = self._Z
+        self.coef_, self.bread_, self.rank_deficient_ = {}, {}, []  # in the covariates' own units
+        self._fits = {}  # the same on the columns of _Z
         for k, _ in enumerate(prep.arms):
             m = prep.t == k
             Zk = Z[m]
@@ -127,13 +132,10 @@ class RegressionAdjustment(Estimator):
                 raise ValueError(
                     f"arm {prep.arms[k]!r} has {Zk.shape[0]} units for {Zk.shape[1]} coefficients; use fewer covariates"
                 )
-            G = Zk.T @ Zk
-            if np.linalg.matrix_rank(G) < G.shape[0]:
+            if is_collinear(Zk):
                 self.rank_deficient_.append(prep.arms[k])
-            Ginv = np.linalg.pinv(G)
-            self.coef_[k] = Ginv @ Zk.T @ prep.y[m]
-            self.bread_[k] = Ginv
-        self.Z_ = Z
+            self._fits[k] = b, G = least_squares(Zk, prep.y[m]), gram_inverse(Zk)
+            self.coef_[k], self.bread_[k] = T @ b, T @ G @ T.T
         self.prep_ = prep
 
     def _default_query(self) -> Query:
@@ -143,16 +145,17 @@ class RegressionAdjustment(Estimator):
         prep = self.prep_
         query = check_query(query, prep)
         a, b = prep.arm_code(query.arm), prep.arm_code(query.reference)
-        Z, y, n = self.Z_, prep.y, len(prep.y)
+        Z, y, n = self._Z, prep.y, len(prep.y)
         pop = population_mask(prep, query, a, b)
-        m_i = Z @ (self.coef_[a] - self.coef_[b])
+        m_i = Z @ (self._fits[a][0] - self._fits[b][0])
         est = float(m_i[pop].mean())
         c = Z[pop].mean(axis=0)
         psi = np.where(pop, (m_i - est) * n / pop.sum(), 0.0)
         for k, sign in ((a, 1.0), (b, -1.0)):
             in_k = prep.t == k
-            r = y - Z @ self.coef_[k]
-            psi = psi + sign * np.where(in_k, n * r * (Z @ (self.bread_[k] @ c)), 0.0)
+            coef, bread = self._fits[k]
+            r = y - Z @ coef
+            psi = psi + sign * np.where(in_k, n * r * (Z @ (bread @ c)), 0.0)
         se = float(np.sqrt(np.mean(psi**2) / n))
         checks: list[Check | None] = list(prep.checks)
         if self.rank_deficient_:
@@ -486,6 +489,12 @@ def ipw_score(
     return est, psi
 
 
+def _design_basis(prep: Prepared) -> np.ndarray:
+    """Orthogonal columns, of size about 1, that span the constant and the covariates."""
+    U, _ = orthonormal(np.column_stack([np.ones(len(prep.X)), prep.X]))
+    return U[:, (U != 0).any(axis=0)] * np.sqrt(len(U))
+
+
 def _project_out_logistic_score(psi: np.ndarray, prep: Prepared, e: np.ndarray) -> np.ndarray:
     """Residual of ``psi`` after projecting it on the scores of a (multinomial) logistic propensity model.
 
@@ -493,8 +502,7 @@ def _project_out_logistic_score(psi: np.ndarray, prep: Prepared, e: np.ndarray) 
     logistic propensity model is this residual (Lunceford and Davidian, 2004;
     the projection form is Tsiatis, 2006, Section 4.5).
     """
-    n = len(psi)
-    Xt = np.column_stack([np.ones(n), prep.X])
+    Xt = _design_basis(prep)
     cols = [((prep.t == k).astype(float) - e[:, k])[:, None] * Xt for k in range(1, e.shape[1])]
     S = np.hstack(cols)
     beta, *_ = np.linalg.lstsq(S, psi, rcond=None)
@@ -510,7 +518,7 @@ def _overlap_logistic_adjustment(psi: np.ndarray, prep: Prepared, e: np.ndarray,
     unit's score and ``I`` the information. ``e`` is the arm's propensity.
     """
     n, y = len(psi), prep.y
-    Xt = np.column_stack([np.ones(n), prep.X])
+    Xt = _design_basis(prep)
     A = in_a.astype(float)
     B = 1.0 - A
     wa, wb = A * (1 - e), B * e
@@ -523,7 +531,7 @@ def _overlap_logistic_adjustment(psi: np.ndarray, prep: Prepared, e: np.ndarray,
     grad = d_ma - d_mb  # d theta / d beta
     info = (Xt * v[:, None]).T @ Xt / n
     S = (A - e)[:, None] * Xt  # score of the logistic likelihood
-    return psi + S @ np.linalg.solve(info, grad)
+    return psi + S @ np.linalg.lstsq(info, grad, rcond=None)[0]
 
 
 def _overlap_status(checks) -> str:

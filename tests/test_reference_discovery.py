@@ -127,6 +127,8 @@ def test_lingam_matches_the_lingam_package(ours, theirs):
     lingam = pytest.importorskip("lingam")
     for frame in _uniform_cases(6):
         names = list(frame.columns)
+        if ours == "ICALiNGAM":  # ours standardises the columns for the order, so that units do not matter
+            frame = (frame - frame.mean()) / frame.std(ddof=0)
         kw = {"random_state": 0} if ours == "ICALiNGAM" else {}
         m = {"DirectLiNGAM": DirectLiNGAM, "ICALiNGAM": ICALiNGAM}[ours](**kw).fit(cf.CausalData(frame))
         r = getattr(lingam, theirs)(**kw).fit(frame.to_numpy())

@@ -267,7 +267,8 @@ class Result:
         }
 
     def to_json(self) -> str:
-        return json.dumps(self.to_dict())
+        """:meth:`to_dict` as JSON, which has no NaN or infinity: such numbers become null."""
+        return json.dumps(_finite(self.to_dict()), allow_nan=False)
 
 
 @dataclass(frozen=True)
@@ -342,6 +343,14 @@ def _short(x: Any) -> str:
         return f"{x:.4g}"
     s = repr(x)
     return s if len(s) < 80 else s[:77] + "..."
+
+
+def _finite(x: Any) -> Any:
+    if isinstance(x, dict):
+        return {k: _finite(v) for k, v in x.items()}
+    if isinstance(x, list | tuple):
+        return [_finite(v) for v in x]
+    return None if isinstance(x, float) and not np.isfinite(x) else x
 
 
 def _jsonable(x: Any) -> Any:

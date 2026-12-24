@@ -33,13 +33,12 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from scipy import stats
-from sklearn.ensemble import HistGradientBoostingRegressor
 
 from ..core.base import Estimator
 from ..core.campaign import FactorialCampaign
 from ..core.crossfit import predict_out_of_fold
 from ..core.data import CausalData
-from ..core.design import design_matrix
+from ..core.design import HistGradientBoostingRegressor, centred, design_matrix
 from ..core.graph import Graph
 from ..core.query import CampaignEffects, Query
 from ..core.result import Assumption, Check, Diagnostics, Result, Status
@@ -352,7 +351,7 @@ class CampaignEstimator(Estimator):
             if lin:
                 rows = r == 1
                 Xc = np.zeros_like(self.Xadj_)
-                Xc[rows] = self.Xadj_[rows] - self.Xadj_[rows].mean(axis=0)
+                Xc[rows] = centred(self.Xadj_[rows])
                 cov.append(Xc)
             else:
                 cov.append(np.zeros((len(r), 0)))
@@ -374,7 +373,7 @@ class CampaignEstimator(Estimator):
             for j in range(Xc.shape[1]):
                 cols += [Xc[:, j], z * Xc[:, j]]
         X = np.column_stack(cols)
-        res = ols(self.y_, X, self.cov_type, self.groups_)
+        res = ols(self.y_, X, self.cov_type, self.groups_, self.s_)
         return {**res, "X": X, "base": base_idx, "z": z_idx}
 
     def _rollout_fit(self, itt_fit: dict, zq: float) -> RolloutFit:
@@ -384,20 +383,25 @@ class CampaignEstimator(Estimator):
         low, high = np.nan_to_num(d, nan=0.0), np.nan_to_num(d, nan=1.0)
         # contact rates per group, missing records counted as not contacted and as contacted
         fits = [itt_fit, fit(low, cells, self.cov_type), fit(high, cells, self.cov_type)]
+        for f in fits[1:]:
+            f["exact"] = np.zeros(len(y), dtype=bool)
+            for arm in self.arms_:
+                rows = self.s_ == arm
+                f["exact"][rows] = np.abs(f["resid"][rows]).max() <= 1e-12  # everyone did as assigned
         bounded = self.binary_ and not any(self.errors_.values())
         if bounded:
             # what a holdout would have done without contact: seen if not contacted, else anything from 0 to 1
             for worst in (np.where(high == 1, 1.0, y), np.where(high == 1, 0.0, y)):
                 fits.append(fit(np.where(z == 1, y, worst), cells, self.cov_type))
         theta = np.concatenate([f["beta"] for f in fits])
-        V = joint_covariance(fits, self.cov_type, self.groups_)
+        V = joint_covariance(fits, self.cov_type, self.groups_, self.s_)
         start = np.cumsum([0] + [len(f["beta"]) for f in fits])
         if bounded:  # replace each arm's (holdout, campaign) means by (holdout mean, difference)
-            T = np.eye(len(theta))
             for b in (3, 4):
-                for k in range(len(self.arms_)):
-                    T[start[b] + 2 * k + 1, start[b] + 2 * k] = -1.0
-            theta, V = T @ theta, T @ V @ T.T
+                low_, high_ = start[b] + 2 * np.arange(len(self.arms_)), start[b] + 2 * np.arange(len(self.arms_)) + 1
+                theta[high_] -= theta[low_]
+                V[high_] -= V[low_]
+                V[:, high_] -= V[:, low_]
         arms = {}
         for k, arm in enumerate(self.arms_):
             arms[arm] = ArmContact(
@@ -428,7 +432,7 @@ class CampaignEstimator(Estimator):
         g = self.groups_[rows] if self.groups_ is not None else None
         W = np.ones((len(y), 1))
         if self.Xadj_.shape[1]:
-            W = np.column_stack([W, self.Xadj_[rows] - self.Xadj_[rows].mean(axis=0)])
+            W = np.column_stack([W, centred(self.Xadj_[rows])])
         ct = "HC1" if self.cov_type == "HC2" else self.cov_type
         fs = first_stage(d, z, W, ct, g)
         out = {"first_stage_F": fs["F"], "itt_contact": float(fs["coef"][0]), "ar": None}
@@ -479,6 +483,7 @@ class CampaignEstimator(Estimator):
             info: dict[str, Any] = {"n": int(rows.sum()), "n_campaign": int((self.z_[rows] == 1).sum())}
             i0, i1 = itt_fit["base"][k], itt_fit["z"][k]
             itt, base = float(bI[i1]), float(bI[i0])  # base: holdout mean (at the arm's covariate mean, with Lin)
+            base = 0.0 if abs(base) <= 1e-12 * np.abs(self.y_).max() else base  # nobody converted, up to rounding
             Vb = VI[np.ix_([i0, i1], [i0, i1])]
             grad = np.array([-itt / base**2, 1 / base]) if base != 0 else np.zeros(2)
             info.update(

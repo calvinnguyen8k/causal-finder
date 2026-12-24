@@ -30,7 +30,7 @@ import pandas as pd
 from scipy import optimize, stats
 
 from ..core.data import CausalData
-from ..core.design import design_matrix
+from ..core.design import design_matrix, gram_inverse, is_collinear, orthonormal
 from ..core.exceptions import NotIdentified
 from ..core.graph import Graph
 from ..core.identify import identify
@@ -106,10 +106,10 @@ def robustness_value(t: float, dof: int, q: float = 1.0, alpha: float | None = N
 
 
 def _ols(y: np.ndarray, X: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
-    beta, *_ = np.linalg.lstsq(X, y, rcond=None)
-    resid = y - X @ beta
-    dof = len(y) - np.linalg.matrix_rank(X)
-    return beta, resid, dof
+    U, B = orthonormal(X)
+    coef = U.T @ y
+    rank = int((U != 0).any(axis=0).sum())
+    return B @ coef, y - U @ coef, len(y) - rank
 
 
 def _partial_r2(y: np.ndarray, full: np.ndarray, cols: Sequence[int]) -> float:
@@ -204,11 +204,15 @@ def linear_sensitivity(
     n = len(y)
     full = np.column_stack([d, np.ones(n), X])
     beta, resid, dof = _ols(y, full)
-    if np.linalg.matrix_rank(full) < full.shape[1]:
+    if is_collinear(full):
         raise ValueError("the treatment or a covariate is collinear with the others; drop it first")
+    if dof == 0:
+        raise ValueError(f"{n} rows are too few for {full.shape[1]} coefficients")
     sigma2 = float(resid @ resid) / dof
-    cov = sigma2 * np.linalg.inv(full.T @ full)
+    cov = sigma2 * gram_inverse(full)
     est, se = float(beta[0]), float(np.sqrt(cov[0, 0]))
+    if se == 0:
+        raise ValueError(f"{y_name!r} has no variation beyond the treatment and the covariates")
     t = est / se
     r2yd_x = t**2 / (t**2 + dof)
     rv = robustness_value(t, dof, q)

@@ -24,7 +24,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from ..estimation.iv import ols
+from ..estimation.iv import hc2, ols
 
 GROUPS = ("holdout", "campaign")
 Rate = tuple[float, np.ndarray]  # a value and its gradient in theta
@@ -82,28 +82,32 @@ def check_contact_errors(value: Any, arms: list) -> dict:
 
 # ---------------------------------------------------------------------- estimates and their covariance
 def fit(y: np.ndarray, X: np.ndarray, cov_type: str) -> dict:
-    out = ols(y, X, cov_type)
-    return {"X": X, "beta": out["beta"], "resid": out["resid"], "bread": out["bread"]}
+    return ols(y, X, cov_type)
 
 
-def joint_covariance(fits: list[dict], cov_type: str, groups: np.ndarray | None) -> np.ndarray:
+def joint_covariance(fits: list[dict], cov_type: str, groups: np.ndarray | None, arms: np.ndarray) -> np.ndarray:
     """Robust covariance of the stacked coefficients of least squares fits on the same rows.
 
-    Its diagonal blocks equal the covariance :func:`~causal_finder.estimation.iv.ols` gives for each fit.
+    Its diagonal blocks equal the covariance :func:`~causal_finder.estimation.iv.ols` gives for each fit. Rows
+    that a fit marks as ``"exact"`` have an error of 0, also a customer who is alone in a group.
     """
+    if groups is None and cov_type == "HC2":
+        weights, leverage = (
+            [f["U"] @ f["B"].T for f in fits],
+            [np.where(f.get("exact", False), 0.0, (f["U"] ** 2).sum(axis=1)) for f in fits],
+        )
+        return hc2(weights, [f["resid"] for f in fits], leverage, arms)
     scores = []
     codes = np.unique(np.asarray(groups), return_inverse=True)[1] if groups is not None else None
     for f in fits:
-        X, u = f["X"], f["resid"]
-        n, k = X.shape
+        U, u = f["U"], f["resid"]
+        n, k = U.shape
         if codes is not None:
             G = codes.max() + 1
-            u = u * (np.sqrt(G / (G - 1) * (n - 1) / (n - k)) if cov_type != "HC0" else 1.0)
-        elif cov_type == "HC2":
-            u = u / np.sqrt(1 - np.einsum("ij,jk,ik->i", X, f["bread"], X))
+            u = u * (np.sqrt(G / (G - 1) * (n - 1) / (n - k) if n > k else np.nan) if cov_type != "HC0" else 1.0)
         elif cov_type == "HC1":
-            u = u * np.sqrt(n / (n - k))
-        s = (X * u[:, None]) @ f["bread"]
+            u = u * np.sqrt(n / (n - k) if n > k else np.nan)
+        s = (U * u[:, None]) @ f["B"].T
         if codes is not None:
             summed = np.zeros((codes.max() + 1, k))
             np.add.at(summed, codes, s)
@@ -114,7 +118,11 @@ def joint_covariance(fits: list[dict], cov_type: str, groups: np.ndarray | None)
 
 
 def standard_error(grad: np.ndarray, V: np.ndarray) -> float:
-    return float(np.sqrt(max(grad @ V @ grad, 0.0))) if np.isfinite(grad).all() else float("nan")
+    if not np.isfinite(grad).all():
+        return float("nan")
+    used = np.flatnonzero(grad)  # V can be NaN for another arm
+    variance = grad[used] @ V[np.ix_(used, used)] @ grad[used]
+    return float(np.sqrt(np.maximum(variance, 0.0)))
 
 
 # ---------------------------------------------------------------------- one arm
@@ -171,7 +179,7 @@ def _corrected(rate: float, grad: np.ndarray, missed: float, false: float) -> Ra
 def rollout_value(tau: Rate, p1: Rate, p0: Rate, r: float) -> Rate:
     """``ITT * (1 + r * p0 / (p1 - p0))`` and its gradient; NaN unless ``p1 > p0``."""
     d = p1[0] - p0[0]
-    if not d > 0:
+    if not d > 1e-12:  # equal rates can differ by rounding
         return float("nan"), np.full_like(tau[1], np.nan)
     g = 1 + r * p0[0] / d
     return float(tau[0] * g), g * tau[1] + tau[0] * r * (p1[0] * p0[1] - p0[0] * p1[1]) / d**2
@@ -180,7 +188,7 @@ def rollout_value(tau: Rate, p1: Rate, p0: Rate, r: float) -> Rate:
 def cace_value(tau: Rate, p1: Rate, p0: Rate, r: float = 1.0) -> Rate:
     """``ITT / (p1 - p0)`` and its gradient (``r`` plays no part)."""
     d = p1[0] - p0[0]
-    if not d > 0:
+    if not d > 1e-12:  # equal rates can differ by rounding
         return float("nan"), np.full_like(tau[1], np.nan)
     return float(tau[0] / d), tau[1] / d - tau[0] * (p1[1] - p0[1]) / d**2
 
@@ -228,6 +236,8 @@ class RolloutFit:
         lo, hi = np.inf, -np.inf
         for (e1, g1), (e0, g0) in product(every(arm), every(ref) if ref is not None else zero):
             est, se = e1 - e0, standard_error(g1 - g0, self.V)
+            if np.isfinite(est) and np.isnan(se):
+                return np.nan, np.nan
             if not np.isfinite(est):
                 return -np.inf, np.inf
             lo, hi = min(lo, est - self.z * se), max(hi, est + self.z * se)
@@ -239,7 +249,7 @@ class RolloutFit:
         for a, sign in ((arm, 1.0), (ref, -1.0)):
             p1, p0 = (self.arms[a].rate_middle(self.theta, g)[0] for g in ("campaign", "holdout"))
             tau = self._tau(a)[0]
-            slope += sign * tau * (p0 / (p1 - p0) if p1 > p0 else np.nan)
+            slope += sign * tau * (p0 / (p1 - p0) if p1 - p0 > 1e-12 else np.nan)
             gap += sign * tau
         r = -gap / slope if np.isfinite(slope) and slope != 0 else float("nan")
         return float(r) if r >= 0 else float("nan")
@@ -263,7 +273,7 @@ class RolloutFit:
         c, worst = self.arms[arm], np.inf
         for p1, p0 in product(c.rate_ends(self.theta, "campaign"), c.rate_ends(self.theta, "holdout")):
             d, se = p1[0] - p0[0], standard_error(p1[1] - p0[1], self.V)
-            if not d > 0:
+            if not d > 1e-12:
                 return 0.0
             worst = min(worst, (d / se) ** 2 if se > 0 else np.inf)
         return float(worst)

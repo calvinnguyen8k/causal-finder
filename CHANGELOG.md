@@ -12,6 +12,58 @@
 - `cf.simulate.worlds.ab_test`: a simulated A/B test with exactly known effects
   on rates, counts, amounts and a ratio.
 
+### Fixed
+- Columns with very large values (a balance in a currency with large numbers, a
+  date or an account number) gave wrong results without a clear warning.
+  From about 1e8, `CampaignEstimator` with `adjust="lin"` (or `"cupac"` on such
+  an outcome) could report an effect of 0 with a standard error of 0;
+  `TwoStageLS`, `RegressionAdjustment`, `ExposureRegression`, `Granger`,
+  `ScenarioSimulator`, `linear_sensitivity` and LiNGAM pruning were affected in
+  the same way. With recent scikit-learn versions the `"linear"` models of
+  `AIPW`, `DML` and the CATE learners, and `CampaignPlan.from_history`, ignored
+  ordinary covariates next to one a million times larger. The first-stage F and
+  the Anderson-Rubin interval depended on the units of the instruments. Results
+  no longer depend on a column's units. Other results change only by rounding,
+  except that `ScenarioSimulator` draws different random numbers for the same
+  seed, and standard errors of `ExposureRegression` for unit-level designs move
+  by a few percent (their coverage in 400 simulated experiments is the same).
+- Outcomes in small units (a rate of 0.001, say) stopped the default boosting
+  models too early, because scikit-learn compares the loss with an absolute
+  tolerance. `AIPW`, `DML`, the CATE learners, CUPAC, `ConformalITE`,
+  `FittedSCM` and the policy learners now give the same answer in any unit.
+- `GES` and `Hybrid` missed or added edges next to a column in very small units.
+  `ICALiNGAM` compared coefficients across columns in different units: on 80
+  simulated graphs with units between 0.001 and 1,000 it made 4.9 edge errors
+  per graph, now 0.03, as with equal units.
+- `DRPolicyLearner` and `PolicyTree` gave wrong policies for outcomes in very
+  small units, `IPW` wrong standard errors for a covariate far from 0 (such as an
+  account number), and `Granger` spurious edges for a series far from 0.
+- `solve_assignment` (and so `DRPolicyLearner`) could overspend the budget or miss
+  the best plan when gains or costs were far from 1, or very different between
+  arms.
+  An arm that costs more for one unit than the whole budget of the fitting rows is
+  never given by the rule, and `DRPolicyLearner` warns about it.
+- `CampaignEstimator` reported a standard error of 0 for a single holdout next to
+  customers without conversions. It now uses the spread in the other arms.
+- The first-stage F of `TwoStageLS` and `CampaignEstimator` no longer calls an
+  instrument strong because of a few customers without residuals, such as a
+  level with two customers who were both treated.
+  Anderson-Rubin sets that rest on fewer than about 10 customers were too
+  narrow: with two, a 95% set held the truth in 61% of 300 simulated datasets,
+  now in 96%.
+- `Result.to_json` writes null for infinite and missing numbers, which JSON does
+  not have.
+- `SurvivalIPW` and `SurvivalAIPW` no longer depend on the time unit. Their
+  results move by less than 0.1%.
+- `CampaignEstimator` reported a relative lift or a rollout effect of about 1e14
+  when no holdout converted or both groups were contacted equally; these are now
+  NaN. With perfect compliance it could report a first-stage F of 0. `IPW` with
+  overlap weights failed next to a constant or duplicated covariate.
+- A customer who alone fixes a coefficient, such as the only holdout of an arm,
+  made HC2 standard errors NaN or arbitrary. They now use the residual spread of
+  the other customers for that one. `TwoStageLS` returns NaN if everyone was
+  treated, and leaves the effect open if the covariates fix the instrument.
+
 ## 0.4.0 (2026-12-23)
 
 Campaign tests whose holdouts were contacted anyway: what a rollout would

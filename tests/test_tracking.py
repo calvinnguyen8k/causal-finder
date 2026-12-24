@@ -9,6 +9,7 @@ import warnings
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 from estimation_worlds import confounded_binary
 
@@ -158,3 +159,14 @@ def test_benchmark_files_round_trip():
     rid2 = cf.tracking.log_benchmark({"version": "x", "n": 3, "rows": [{"a": np.float64(1.5)}]}, "toy")
     assert cf.tracking.load_benchmark(rid2, "toy") == {"version": "x", "n": 3, "rows": [{"a": 1.5}]}
     assert run_data(rid2).metrics["toy.n"] == 3
+
+
+def test_a_result_with_infinite_numbers_is_logged_as_valid_json():
+    rng = np.random.default_rng(0)
+    z = np.repeat([0, 1], 200)
+    f = pd.DataFrame({"z": z, "t": z, "y": z + rng.normal(size=400)})  # everyone complied, so F is infinite
+    r = cf.estimation.TwoStageLS("z").fit(cf.CausalData(f, treatment="t", outcome="y")).estimate()
+    rid = cf.tracking.log_result(r)
+    path = mlflow.artifacts.download_artifacts(f"runs:/{rid}/{cf.tracking.mlflow._artifact(None, 'result')}")
+    json.loads(Path(path).read_text(), parse_constant=pytest.fail)
+    assert run_data(rid).metrics["check.first_stage.F"] > 1e300

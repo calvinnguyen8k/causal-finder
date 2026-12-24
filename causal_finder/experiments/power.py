@@ -38,12 +38,11 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from scipy import optimize
-from sklearn.linear_model import LinearRegression
 
 from ..core.campaign import FactorialCampaign
 from ..core.crossfit import predict_out_of_fold
 from ..core.data import CausalData
-from ..core.design import design_matrix
+from ..core.design import LinearRegression, design_matrix
 from ..core.random import RandomState, check_random_state, spawn
 from ..core.result import Assumption, Check, Diagnostics, Status
 from ._power_math import check_alternative, z_for_power, z_power

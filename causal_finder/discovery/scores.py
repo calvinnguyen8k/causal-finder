@@ -55,6 +55,9 @@ class GaussianBIC(Score):
     def __init__(self, prep: Prepared, penalty: float = 1.0) -> None:
         super().__init__(prep)
         X = prep.X - prep.X.mean(axis=0)
+        sd = X.std(axis=0)
+        self.log_var = 2 * np.log(np.where(sd > 0, sd, 1.0))
+        X = X / np.where(sd > 0, sd, 1.0)  # so that the cutoffs below do not depend on units
         self.cov = X.T @ X / self.n
         self.penalty = penalty
 
@@ -66,7 +69,8 @@ class GaussianBIC(Score):
             spc = self.cov[np.ix_(ps, [child])]
             var = var - (spc.T @ np.linalg.solve(spp + 1e-12 * np.eye(len(ps)), spc)).item()
         var = max(var, 1e-12)
-        return -0.5 * self.n * np.log(var) - 0.5 * self.penalty * np.log(self.n) * (len(parents) + 1)
+        log_var = np.log(var) + self.log_var[child]
+        return -0.5 * self.n * log_var - 0.5 * self.penalty * np.log(self.n) * (len(parents) + 1)
 
 
 class BDeu(Score):

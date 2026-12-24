@@ -45,7 +45,7 @@ import pandas as pd
 from ..core.base import Estimator
 from ..core.crossfit import predict_out_of_fold
 from ..core.data import CausalData
-from ..core.design import design_matrix
+from ..core.design import design_matrix, unit_of
 from ..core.graph import Graph
 from ..core.query import ITE, Query
 from ..core.random import check_random_state
@@ -161,7 +161,7 @@ class ConformalITE(Estimator):
                 oof, _ = predict_out_of_fold(om, X[tr_idx], y[tr_idx], folds)
                 r = np.abs(y[tr_idx] - oof)
                 sm = make_model("boosting", "continuous", seed).fit(X[tr_idx], r)
-                floor = max(float(np.quantile(r, 0.05)), 1e-8)
+                floor = max(float(np.quantile(r, 0.05)), 1e-8 * unit_of(y[tr_idx]))
                 self.sigma_models_.append((sm, floor))
         if self.propensity_model is None:
             shares = np.bincount(t[train], minlength=K) / train.sum()

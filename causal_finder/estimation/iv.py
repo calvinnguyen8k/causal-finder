@@ -26,17 +26,56 @@ from collections.abc import Hashable, Iterable
 from dataclasses import dataclass
 
 import numpy as np
+import pandas as pd
 from scipy import optimize, stats
 
 from ..core.base import Estimator
 from ..core.data import CausalData
-from ..core.design import design_matrix
+from ..core.design import centred, design_matrix, least_squares, orthonormal, standardiser
 from ..core.graph import Graph
 from ..core.query import ATE, Query
 from ..core.result import Assumption, Check, Diagnostics, EffectResult, Result, Uncertainty
 
 
 # --------------------------------------------------------------------------- linear algebra
+def hc2(
+    weights: list[np.ndarray],
+    resid: list[np.ndarray],
+    leverage: list[np.ndarray],
+    blocks: np.ndarray | None = None,
+) -> np.ndarray:
+    """HC2 covariance of the coefficients of one or more least squares fits on the same rows.
+
+    ``weights`` holds each fit's matrix (rows x coefficients) of what a unit
+    of residual adds to each coefficient. A row with a coefficient to itself
+    (leverage 1) has no residual, and says nothing about its own variance. It
+    gets the covariance of the other rows' residuals, of its own block if
+    ``blocks`` labels them. If those residuals are all 0, as in an arm without
+    conversions, all rows count. If there are no other rows, or no residuals
+    at all, the coefficients that the row adds to are NaN, and the others are
+    not touched.
+    """
+    A, u, h = np.column_stack(weights), np.column_stack(resid), np.column_stack(leverage)
+    fit = np.repeat(np.arange(len(weights)), [w.shape[1] for w in weights])
+    own = h > 1 - 1e-10
+    S = A * np.where(own, 0.0, u / np.sqrt(np.where(own, 1.0, 1 - h)))[:, fit]
+    V = S.T @ S
+    codes = np.zeros(len(A), dtype=int) if blocks is None else pd.factorize(blocks)[0]
+    for c in np.unique(codes[own.any(axis=1)]):
+        rows = codes == c
+        free = np.where(own, 0.0, 1 - h)
+        flat = np.abs(u[rows]).max(axis=0) <= 1e-10 * np.abs(u).max(axis=0)
+        flat &= free[rows].sum(axis=0) > 0
+        used_rows = rows[:, None] | flat
+        dof = np.where(np.abs(u).max(axis=0) > 0, (free * used_rows).sum(axis=0), 0.0)
+        spread = u * used_rows / np.sqrt(np.where(dof > 0, dof, np.nan))
+        alone = (A * own[:, fit])[rows]
+        alone[np.abs(alone) < 1e-10 * np.abs(A).max(axis=0)] = 0.0  # rounding
+        used = alone.T @ alone
+        V = V + np.where(used != 0, used * (spread.T @ spread)[np.ix_(fit, fit)], 0.0)
+    return V
+
+
 def sandwich(
     X: np.ndarray,
     resid: np.ndarray,
@@ -60,30 +99,57 @@ def sandwich(
         np.add.at(scores, g_codes, X * resid[:, None])
         meat = scores.T @ scores
         if cov_type != "HC0":
-            meat *= G / (G - 1) * (n - 1) / (n - k)
+            meat *= G / (G - 1) * (n - 1) / (n - k) if n > k else np.nan
         return bread @ meat @ bread
     if cov_type == "HC2":
         if leverage is None:
             raise ValueError("HC2 needs the leverage of each row")
-        u2 = resid**2 / (1 - leverage)
-    elif cov_type in ("HC0", "HC1"):
-        u2 = resid**2
-    else:
+        return hc2([X @ bread], [resid], [leverage])
+    if cov_type not in ("HC0", "HC1"):
         raise ValueError("cov_type is 'HC0', 'HC1' or 'HC2'")
-    meat = (X * u2[:, None]).T @ X
+    meat = (X * resid[:, None] ** 2).T @ X
     if cov_type == "HC1":
-        meat *= n / (n - k)
+        meat *= n / (n - k) if n > k else np.nan
     return bread @ meat @ bread
 
 
-def ols(y: np.ndarray, X: np.ndarray, cov_type: str = "HC1", groups: np.ndarray | None = None) -> dict:
+def _centred_outcome(y: np.ndarray) -> np.ndarray:
+    """``y`` minus its mean, so that rounding is relative to its spread, not its size. Exactly 0 if constant."""
+    yc = y - y.mean()
+    return yc if np.abs(yc).max() > 8 * np.finfo(float).eps * np.abs(y).max() else np.zeros(len(y))
+
+
+def ols(
+    y: np.ndarray,
+    X: np.ndarray,
+    cov_type: str = "HC1",
+    groups: np.ndarray | None = None,
+    blocks: np.ndarray | None = None,
+) -> dict:
     """Least squares with a robust covariance; ``X`` includes the constant."""
-    bread = np.linalg.pinv(X.T @ X)
-    beta = bread @ X.T @ y
-    resid = y - X @ beta
-    lev = np.einsum("ij,jk,ik->i", X, bread, X) if cov_type == "HC2" and groups is None else None
-    cov = sandwich(X, resid, bread, cov_type, groups, lev)
-    return {"beta": beta, "cov": cov, "resid": resid, "bread": bread}
+    U, B = orthonormal(X)
+    beta = U.T @ y
+    yc = _centred_outcome(y)
+    resid = yc - U @ (U.T @ yc)
+    if np.abs(resid).max() <= 1e-12 * np.abs(yc).max():
+        resid = np.zeros(len(y))  # an exact fit, up to rounding
+    if groups is None and cov_type == "HC2":
+        cov = hc2([U @ B.T], [resid], [(U**2).sum(axis=1)], blocks)
+    else:
+        cov = B @ sandwich(U, resid, np.eye(U.shape[1]), cov_type, groups) @ B.T
+    return {"beta": B @ beta, "cov": cov, "resid": resid, "U": U, "B": B}
+
+
+def _own_part(Z: np.ndarray, W: np.ndarray) -> np.ndarray:
+    """What ``W``, with a constant, leaves of each column of ``Z``: exactly 0 if ``W`` fixes the column.
+
+    Next to ``W`` it has the same coefficients as ``Z``, also if ``Z`` nearly
+    equals a covariate, where either could be taken for the redundant one.
+    """
+    Zc = centred(Z)
+    rounding = np.maximum(1e-10 * np.abs(Zc).max(axis=0), 1e-12 * np.abs(Z).max(axis=0))
+    own = Zc - W @ least_squares(W, Zc)
+    return np.where(np.abs(own).max(axis=0) > rounding, own, 0.0)
 
 
 def tsls(
@@ -97,33 +163,96 @@ def tsls(
     """Two-stage least squares of ``y`` on endogenous ``D`` (n x p) and exogenous ``W`` (with the constant).
 
     Instruments are ``Z`` (n x m, m >= p) and ``W``. Returns the coefficients
-    (``D`` first, then ``W``), their robust covariance and the residuals.
+    (``D`` first, then ``W``), their robust covariance and the residuals. The
+    coefficient of a column of ``D`` is NaN if ``W`` fixes it, as when everyone
+    is treated, or if the instruments add nothing to ``W``.
     """
     D = D.reshape(len(y), -1)
     Z = Z.reshape(len(y), -1)
     if Z.shape[1] < D.shape[1]:
         raise ValueError("need at least as many instruments as endogenous variables")
-    X = np.column_stack([D, W])
-    Zf = np.column_stack([Z, W])
-    proj = np.linalg.pinv(Zf.T @ Zf) @ Zf.T @ X
-    Xh = Zf @ proj
-    bread = np.linalg.pinv(Xh.T @ Xh)
-    beta = bread @ Xh.T @ y
-    resid = y - X @ beta
-    cov = sandwich(Xh, resid, bread, cov_type, groups)
-    return {"beta": beta, "cov": cov, "resid": resid}
+    D = np.where(_own_part(D, W).any(axis=0), D, 0.0)
+    X = np.column_stack([W, D])  # W first: what it explains is not credited to D
+    Uz, _ = orthonormal(np.column_stack([_own_part(Z, W), W]))
+    T = standardiser(X)
+    Xs = X @ T
+    U, B = orthonormal(Uz @ (Uz.T @ Xs), standardise=False)  # a small column here means weak instruments
+    beta = B @ (U.T @ y)
+    resid = y - Xs @ beta
+    B = T @ B
+    beta, cov = T @ beta, B @ sandwich(U, resid, np.eye(U.shape[1]), cov_type, groups) @ B.T
+    k = W.shape[1]
+    unknown = k + np.flatnonzero((U[:, k:] == 0).all(axis=0))
+    beta[unknown] = cov[unknown] = cov[:, unknown] = np.nan
+    order = np.r_[k : X.shape[1], :k]
+    return {"beta": beta[order], "cov": cov[np.ix_(order, order)], "resid": resid}
 
 
 def first_stage(
     d: np.ndarray, Z: np.ndarray, W: np.ndarray, cov_type: str = "HC1", groups: np.ndarray | None = None
 ) -> dict:
-    """Coefficients of the excluded instruments on ``d`` and their robust Wald F statistic."""
+    """Coefficients of the excluded instruments on ``d`` and their robust Wald F statistic.
+
+    An instrument that ``W`` fixes gets a coefficient of 0 and does not count
+    in F. F is 0 if there are not more rows than coefficients, or not more
+    clusters than instruments.
+    """
     Z = Z.reshape(len(d), -1)
-    m = Z.shape[1]
+    Z = _own_part(Z, W)
+    own = np.flatnonzero(Z.any(axis=0))
+    coef, cov = np.zeros(Z.shape[1]), np.zeros((Z.shape[1], Z.shape[1]))
+    Z, m = Z[:, own], len(own)
+    if len(d) <= m + W.shape[1] or (groups is not None and len(np.unique(groups)) <= m):
+        coef[own] = least_squares(np.column_stack([Z, W]), d)[:m]
+        return {"coef": coef, "cov": np.full_like(cov, np.nan), "F": 0.0, "m": len(coef)}
     fit = ols(d, np.column_stack([Z, W]), cov_type, groups)
     b, V = fit["beta"][:m], fit["cov"][:m, :m]
-    wald = float(b @ np.linalg.pinv(V) @ b)
-    return {"coef": b, "cov": V, "F": wald / m, "m": m}
+    rounding = max(1e-12 * np.abs(_centred_outcome(d)).max(), 8 * np.finfo(float).eps * np.abs(d).max())
+    b = np.where(np.abs(b) * np.abs(Z).max(axis=0) > rounding, b, 0.0)
+    coef[own], cov[np.ix_(own, own)] = b, V
+    if not fit["resid"].any():  # perfect compliance: no residual, so no error
+        F = np.inf if b.any() else 0.0
+    else:
+        u2 = fit["resid"] ** 2
+        F = _Wald(fit["B"][:m], fit["U"], groups is not None)(b, V, u2.mean(), u2.max()) / max(m, 1)
+    return {"coef": coef, "cov": cov, "F": F, "m": len(coef)}
+
+
+class _Wald:
+    """``b' V^-1 b`` for coefficients ``b = B @ U.T @ y`` of an :func:`ols` fit and their robust covariance.
+
+    It is computed on contrasts that would be independent with equal errors,
+    so neither the units of ``b`` nor the reference level of a category
+    matter. A contrast that rests on fewer than about 10 customers can get far
+    too small a robust variance, because they fit themselves: two customers of
+    a level who both took the treatment have no residual. Its variance is at
+    least ``usual``, the variance with equal errors, and what the customer
+    with the most influence adds with a squared error of ``largest``. So is
+    that of a contrast without any residual, however many customers it has.
+    With ``clustered`` covariances such contrasts are left out instead.
+    """
+
+    def __init__(self, B: np.ndarray, U: np.ndarray, clustered: bool = False) -> None:
+        self.clustered = clustered
+        size = np.sqrt((B**2).sum(axis=1))
+        self.own = size > 0
+        P, S, R = np.linalg.svd(B[self.own] / size[self.own, None], full_matrices=False)
+        r = S > 1e-10 * S.max(initial=0.0)
+        self.T = (P[:, r] / S[r]).T / size[self.own]
+        rows = U @ R[r].T
+        reach = (rows**2).sum(axis=1)  # the most influence a row can have on any contrast
+        self.top, self.heavy = reach.max(), rows[reach > 0.1]
+
+    def __call__(self, b: np.ndarray, V: np.ndarray, usual: float, largest: float = 0.0) -> float:
+        w, Q = np.linalg.eigh(self.T @ V[np.ix_(self.own, self.own)] @ self.T.T)
+        empty = w <= 1e-8 * usual
+        if self.clustered:
+            w = np.where(empty, np.inf, w)
+        else:
+            influence = ((self.heavy @ Q) ** 2).max(axis=0, initial=0.0)
+            w = np.where(influence > 0.1, np.maximum(w, np.maximum(usual, influence * largest)), w)
+            w = np.where(empty, np.maximum(w, max(usual, self.top * largest)), w)
+        return float(np.sum((Q.T @ (self.T @ b[self.own])) ** 2 / np.where(w > 0, w, np.inf)))
 
 
 # --------------------------------------------------------------------------- Anderson-Rubin
@@ -185,14 +314,19 @@ def anderson_rubin(
         raise ValueError("the Anderson-Rubin set uses cov_type 'HC0' or 'HC1'")
     n = len(y)
     Z = Z.reshape(n, -1)
+    Z = _own_part(Z, W)
+    Z = Z[:, Z.any(axis=0)]  # an instrument that the covariates fix says nothing
     m = Z.shape[1]
+    fixed = not _own_part(d.reshape(n, 1), W).any()  # everyone treated, say
+    if m == 0 or fixed or n <= m + W.shape[1] or (groups is not None and len(np.unique(groups)) <= m):
+        return ARSet(float("-inf"), float("inf"), "unbounded", level)
     Zf = np.column_stack([Z, W])
     k = Zf.shape[1]
-    bread = np.linalg.pinv(Zf.T @ Zf)
-    a = (bread @ Zf.T @ y)[:m]
-    b = (bread @ Zf.T @ d)[:m]
-    uy = y - Zf @ (bread @ Zf.T @ y)
-    ud = d - Zf @ (bread @ Zf.T @ d)
+    Zf, B = orthonormal(Zf)
+    B = B[:m]
+    a, b = B @ (Zf.T @ y), B @ (Zf.T @ d)
+    uy = y - Zf @ (Zf.T @ y)
+    ud = d - Zf @ (Zf.T @ d)
 
     def meat_cov(u1, u2):
         if groups is not None:
@@ -208,19 +342,22 @@ def anderson_rubin(
             meat = (Zf * (u1 * u2)[:, None]).T @ Zf
             if cov_type == "HC1":
                 meat *= n / (n - k)
-        return (bread @ meat @ bread)[:m, :m]
+        return B @ meat @ B.T
 
     Vyy, Vdd = meat_cov(uy, uy), meat_cov(ud, ud)
     Vyd = meat_cov(uy, ud)
     Vyd = (Vyd + Vyd.T) / 2
     c = float(stats.chi2.ppf(level, m))
 
+    wald = _Wald(B, Zf, groups is not None)
+    myy, myd, mdd = uy @ uy / (n - k), uy @ ud / (n - k), ud @ ud / (n - k)
+
     def stat(b0: float) -> float:
         g = a - b0 * b
         V = Vyy - 2 * b0 * Vyd + b0**2 * Vdd
-        return float(g @ np.linalg.pinv(V) @ g)
+        return wald(g, V, myy - 2 * b0 * myd + b0**2 * mdd)
 
-    if m == 1:
+    if m == 1 and (wald.clustered or not len(wald.heavy)):
         A = float(b[0] ** 2 - c * Vdd[0, 0])
         B = float(a[0] * b[0] - c * Vyd[0, 0])
         C = float(a[0] ** 2 - c * Vyy[0, 0])
@@ -238,23 +375,28 @@ def anderson_rubin(
         lo, hi = sorted(((B - r) / A, (B + r) / A))
         return ARSet(lo, hi, "union", level)
 
-    # several instruments: no closed form, and the set can be a union of pieces. Map the whole line to
-    # (-pi/2, pi/2) with b0 = centre + scale * tan(t), centred on the minimum of the statistic and scaled
-    # by a rough standard error so that a narrow set is resolved; scan for sign changes and refine each.
+    # several instruments, or one that rests on a few customers: no closed form, and the set can be a union of
+    # pieces. Map the whole line to (-pi/2, pi/2) with b0 = centre + scale * tan(t), centred on the minimum of the
+    # statistic and scaled by a rough standard error so that a narrow set is resolved; scan for sign changes and
+    # refine each.
     j = int(np.argmax(np.abs(b) / np.sqrt(np.diag(Vdd) + 1e-300)))
     guess = a[j] / b[j] if b[j] != 0 else 0.0
     centre = float(optimize.minimize_scalar(stat, bracket=(guess - 1.0, guess + 1.0)).x)
     if not np.isfinite(centre):
         centre = 0.0
-    V0 = Vyy - 2 * centre * Vyd + centre**2 * Vdd
-    scale = float(np.sqrt(np.max(np.diag(V0)))) / max(float(np.max(np.abs(b))), 1e-300)
+    V0 = np.diag(Vyy - 2 * centre * Vyd + centre**2 * Vdd)
+    V0 = np.maximum(V0, (myy - 2 * centre * myd + centre**2 * mdd) * (B**2).sum(axis=1))
+    scale = float(np.sqrt(np.max(V0))) / max(float(np.max(np.abs(b))), 1e-300)
     if not np.isfinite(scale) or scale <= 0:
         scale = 1.0
     to_b = lambda x: centre + scale * np.tan(x)  # noqa: E731
     f = lambda x: stat(to_b(x)) - c  # noqa: E731
     t = np.linspace(-np.pi / 2, np.pi / 2, 4003)[1:-1]
+    t = np.unique(np.append(t, np.arctan((guess - centre) / scale)))  # where the set is if it is very narrow
     inside = np.array([f(x) for x in t]) <= 0
     if not inside.any():
+        if stat(guess) <= c:  # a single point: an outcome without noise
+            return ARSet(float(guess), float(guess), "bounded", level)
         return ARSet(float("nan"), float("nan"), "empty", level)
     roots = [float(to_b(optimize.brentq(f, t[i], t[i + 1]))) for i in np.flatnonzero(inside[1:] != inside[:-1])]
     if inside.all():
