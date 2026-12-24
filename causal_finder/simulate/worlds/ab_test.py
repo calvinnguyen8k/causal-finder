@@ -22,6 +22,7 @@ from scipy.special import ndtr
 from ...core.data import CausalData
 from ...core.random import check_random_state
 
+REGIONS = ("north", "south")
 METRICS = ("converted", "complained", "transactions", "fee")
 _ACTIVITY_ON_COUNT, _ACTIVITY_ON_FEE = 0.8, 0.5  # log-scale spread of transactions and of the fee per transaction
 
@@ -31,10 +32,12 @@ class ABTruth:
     """``table``: true ``control_value``, ``variant_value``, ``estimate`` (difference) and ``lift``.
 
     Indexed like :meth:`ABResult.table`, by metric and variant. The values are
-    those of the population the customers are drawn from.
+    those of the population the customers are drawn from. ``by_region`` has the
+    same for each region, with ``region`` as the first index level.
     """
 
     table: pd.DataFrame
+    by_region: pd.DataFrame
 
     def __getitem__(self, key: tuple[str, Any]) -> float:
         """The true difference between a variant and the control."""
@@ -65,13 +68,15 @@ def ab_test(
     n_branches: int | None = None,
     branch_share: float = 0.1,
     actual_shares: Mapping[Any, float] | None = None,
+    only_in: str | None = None,
     random_state: int | None = None,
 ) -> ABDataset:
     """Simulate an A/B test of one or more variants.
 
     Columns: ``variant`` (the group); the metrics ``converted`` and
     ``complained`` (0/1), ``transactions`` (a count) and ``fees`` (their total
-    fees); and ``pre_transactions``, the count before the test, as covariate.
+    fees); ``region`` (``"north"`` or ``"south"``, half of the customers each);
+    and ``pre_transactions``, the count before the test, as covariate.
 
     Parameters
     ----------
@@ -96,6 +101,8 @@ def ab_test(
     actual_shares
         The shares used, if they differ from the plan (sample ratio
         mismatch).
+    only_in : "north" or "south", optional
+        The lifts apply only to customers in this region.
     """
     shares = {"control": 0.5, "offer": 0.5} if shares is None else dict(shares)
     groups = list(shares)
@@ -113,6 +120,9 @@ def ab_test(
     if not -1 <= fee_correlation <= 1:
         raise ValueError("fee_correlation is between -1 and 1")
 
+    if only_in not in (None, *REGIONS):
+        raise ValueError("only_in is 'north' or 'south'")
+
     rng = check_random_state(random_state)
     p = np.array([used[g] for g in groups], dtype=float)
     activity = rng.standard_normal(n)
@@ -126,7 +136,9 @@ def ab_test(
         # branches in random order, cut at the shares
         cuts = np.searchsorted(np.cumsum(p)[:-1], (np.arange(n_branches) + 0.5) / n_branches, side="right")
         g = rng.permutation(cuts)[branch]
-    up = 1 + lift[g]
+    region = rng.integers(0, 2, n)
+    reached = np.array([only_in in (None, r) for r in REGIONS])  # regions where the lifts apply
+    up = 1 + lift[g] * reached[region][:, None]
 
     # each customer's rate is base * 2 Phi(activity), whose mean is the base rate
     propensity = 2 * ndtr(activity)
@@ -142,6 +154,7 @@ def ab_test(
     frame = pd.DataFrame(
         {
             "variant": np.array(groups, dtype=object)[g],
+            "region": np.array(REGIONS, dtype=object)[region],
             "converted": converted.astype(int),
             "complained": complained.astype(int),
             "transactions": count,
@@ -152,30 +165,41 @@ def ab_test(
     if n_branches is not None:
         frame["branch"] = branch
 
-    # population means; fees: E[rate * mean_fee] = exp(s f correlation)
-    per_transaction = fee * np.exp(s * f * fee_correlation)
-    control = {
+    # population means per region; fees: E[rate * mean_fee] = exp(s f correlation)
+    totals = {
         "converted": base_rate,
         "complained": complaint_rate,
         "transactions": transactions,
-        "fees": transactions * per_transaction,
-        "fees / transactions": per_transaction,
+        "fees": transactions * fee * np.exp(s * f * fee_correlation),
     }
-    rows = []
+    control = pd.DataFrame(totals, index=REGIONS)
+    parts = {}
     for k, name in enumerate(groups[1:], start=1):
-        conv, comp, tr, fe = lift[k]
-        change = {
-            "converted": conv,
-            "complained": comp,
-            "transactions": tr,
-            "fees": (1 + tr) * (1 + fe) - 1,
-            "fees / transactions": fe,
-        }
-        for m, base in control.items():
-            rows.append((m, name, base, base * (1 + change[m]), base * change[m], change[m]))
-    cols = ["metric", "variant", "control_value", "variant_value", "estimate", "lift"]
+        conv, comp, tr, fe = 1 + np.outer(lift[k], reached)
+        up_by_region = pd.DataFrame(
+            {"converted": conv, "complained": comp, "transactions": tr, "fees": tr * fe}, index=REGIONS
+        )
+        parts[name] = control * up_by_region
+    by_region = {r: _truth(control.loc[r], {v: t.loc[r] for v, t in parts.items()}) for r in REGIONS}
     return ABDataset(
         data=CausalData(frame, treatment="variant", covariates=["pre_transactions"]),
         planned_shares=shares,
-        truth=ABTruth(pd.DataFrame(rows, columns=cols).set_index(["metric", "variant"])),
+        truth=ABTruth(
+            table=_truth(control.mean(), {v: t.mean() for v, t in parts.items()}),
+            by_region=pd.concat(by_region, names=["region"]),
+        ),
     )
+
+
+def _truth(control: pd.Series, variants: Mapping[Any, pd.Series]) -> pd.DataFrame:
+    """The truth table from the means of the control and of each variant."""
+
+    def values(means: pd.Series) -> pd.Series:
+        return pd.concat([means, pd.Series({"fees / transactions": means["fees"] / means["transactions"]})])
+
+    a, rows = values(control), []
+    for name, means in variants.items():
+        b = values(means)
+        rows += [(m, name, a[m], b[m], b[m] - a[m], b[m] / a[m] - 1) for m in a.index]
+    cols = ["metric", "variant", "control_value", "variant_value", "estimate", "lift"]
+    return pd.DataFrame(rows, columns=cols).set_index(["metric", "variant"])

@@ -432,11 +432,16 @@ test = ABTest(
     group="variant", control="control",
     primary=[Metric("converted")],                  # a mean or a rate, per customer
     secondary=[Ratio("fees", "transactions")],      # total fees / total transactions
+    guardrails=[Metric("complained", better="lower", margin=0.005)],   # at most 0.5 points more complaints
+    segments=["region"],                            # known before the test; for exploration
     planned_shares=ds.planned_shares,
     adjust="lin",                                   # uses the data's covariates: here transactions before the test
 )
 res = test.fit(ds.data).estimate()
-print(res.table()[["role", "estimate", "ci_low", "ci_high", "lift"]].round(3))
+print(res.verdict())                                   # one answer per variant, with the reason
+print(res.table()[["role", "estimate", "ci_low", "ci_high", "lift", "finding"]].round(3))
+print(res.guardrails.round(4))                         # distance to the margin; positive is safe
+print(res.segments[["estimate", "ci_low", "ci_high", "finding"]].round(3))
 print(ds.truth.table[["estimate", "lift"]].round(3))   # the true effects (simulation only)
 print(res.row("converted", "offer_a"))                 # one metric, one variant
 print(res.groups)                                      # group sizes against the plan
@@ -449,14 +454,35 @@ With your own data, pass the covariates measured **before** the test:
 - **Table:** one row per metric and variant, with `control_value`,
   `variant_value`, the difference (`estimate`, `se`, `ci_low`, `ci_high`,
   `p_value`) and the relative change (`lift`, `lift_ci_low`, `lift_ci_high`).
-  P-values and intervals are per row, not yet corrected for looking at many
-  rows.
+  These are per row. `finding` allows for the number of rows, see below.
 - **Ratios:** customers were randomised, not transactions. Treating each
   transaction as independent gives errors that are too small; here each
   customer's contribution is used. The numerator and denominator are reported
   too (`role` is `component`), because a variant can move the ratio only by
   changing the denominator.
-- **Options:** `adjust` (`"lin"` or `"cupac"`), `missing="indicator"`
+- **Findings:** with 10 metrics and no effect anywhere, 40% of tests show at
+  least one "winner" at 5%. So `finding` uses `p_adjusted`: Holm over all
+  primary metrics and variants (at most 5% chance of any false finding), and
+  Benjamini-Hochberg over the secondary ones (at most 5% of the findings
+  reported are false, on average). `ci_adjusted_low` and `ci_adjusted_high` are
+  the primary metrics' joint intervals. Name **one** primary metric if you can:
+  an effect found 80% of the time alone is found 66% of the time among three.
+- **Guardrails:** what must not get worse. State the largest harm you would
+  accept as `margin` (a difference) or `relative_margin` (0.05 is 5% of the
+  control value); there is no default, because "no significant harm" passes a
+  harmful variant whenever the test is small. `holds` means the variant showed
+  that any harm is smaller than the margin, `breached` that it is larger,
+  `unclear` neither. A harmful variant passes in at most 2.5% of tests, for all
+  variants together.
+- **Segments:** the primary metrics' effects within each value of a column, and
+  a check, `segment_difference[...]`, whether they differ. Exploratory: use them
+  to plan the next test, not to pick a winner in this one.
+- **Verdict:** `"do not use"` (the group sizes do not match the plan, or the
+  groups clearly differed before the test), `"no go"` (a guardrail is breached
+  or a primary metric got worse), `"go"` (a primary metric improved, none got
+  worse, every guardrail holds) or `"cannot say"`. Checked in that order.
+  Secondary metrics and segments never decide.
+- **Options:** `better="lower"` on a metric where less is good, `adjust` (`"lin"` or `"cupac"`), `missing="indicator"`
   (pre-period gaps), `cluster` (branches or households were randomised, or the
   data have one row per transaction: then name the customer column; a `unit`
   that repeats in the `CausalData` is used by default), `planned_shares`,
@@ -474,6 +500,7 @@ With your own data, pass the covariates measured **before** the test:
     effect differs a lot between customers: it is for the customers in the test.
   - the metric is very rare: lifts and ratios are unreliable
     (`relative_error[metric]` warns).
+  - you choose the primary metric or the margin after seeing the results.
 
 **Checks:** `group_sizes`, `balance[variant]`, `clusters`, `adjustment`
 (covariates that had to be left out), `relative_error[metric]`, `denominator[ratio, variant]` and

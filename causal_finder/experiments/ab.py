@@ -14,6 +14,10 @@ of being **assigned** to the variant.
   ``(numerator - R * denominator) / mean denominator`` (the delta method; Deng,
   Knoblich and Lu, 2018).
 
+- **Findings** allow for the number of effects tested: Holm for the primary
+  metrics, Benjamini-Hochberg for secondary metrics and segments. A
+  **guardrail** must show that any harm is smaller than a stated margin.
+
 The groups hold different customers (or clusters), so their estimates are
 independent, and each effect's variance is the sum of its two groups' variances.
 """
@@ -34,22 +38,43 @@ from ..core.data import CausalData
 from ..core.design import HistGradientBoostingRegressor, design_matrix
 from ..core.graph import Graph
 from ..core.query import ABEffects, Query
-from ..core.result import Assumption, Check, Diagnostics, Result
+from ..core.result import Assumption, Check, Diagnostics, Result, Status
 from ..estimation.iv import hc2
-from ..validate.balance import balance_check, standardized_mean_differences
+from ..validate.balance import SMD_THRESHOLD, balance_check, standardized_mean_differences
+from ..validate.multiplicity import adjust
 from .cuped import fill_missing
 
 #: Relative standard error of a control mean or denominator above which ratios and lifts are not reliable.
 MAX_RELATIVE_ERROR = 0.1
 #: With fewer clusters than this in a group, cluster-robust intervals are too narrow (docs/design.md, 10.13.2).
 MIN_CLUSTERS = 20
+#: A segment column with more values than this is refused.
+MAX_SEGMENTS = 20
 
 
 @dataclass(frozen=True)
 class Metric:
-    """The mean of a numeric or 0/1 column, per customer."""
+    """The mean of a numeric or 0/1 column, per customer.
+
+    Parameters
+    ----------
+    column
+        The column to average.
+    better : "higher" or "lower"
+        Which direction is good.
+    margin, relative_margin : float, optional
+        For a guardrail, exactly one of them: the largest harm you would
+        accept, as a difference (0.002 is 0.2 points of a rate) or relative to
+        the control value (0.05 is 5%).
+    """
 
     column: Hashable
+    better: str = "higher"
+    margin: float | None = None
+    relative_margin: float | None = None
+
+    def __post_init__(self) -> None:
+        _check_metric(self)
 
     @property
     def name(self) -> str:
@@ -65,11 +90,18 @@ class Ratio:
     """Total ``numerator`` divided by total ``denominator`` in each group, for example fees per transaction.
 
     Not the average of the customers' own ratios. Customers with a zero
-    denominator stay in the data.
+    denominator stay in the data. The other settings are those of
+    :class:`Metric`.
     """
 
     numerator: Hashable
     denominator: Hashable
+    better: str = "higher"
+    margin: float | None = None
+    relative_margin: float | None = None
+
+    def __post_init__(self) -> None:
+        _check_metric(self)
 
     @property
     def name(self) -> str:
@@ -80,26 +112,94 @@ class Ratio:
         return (self.numerator, self.denominator)
 
 
+def _check_metric(m: Metric | Ratio) -> None:
+    if m.better not in ("higher", "lower"):
+        raise ValueError(f'{m.name}: better is "higher" or "lower"')
+    if m.margin is not None and m.relative_margin is not None:
+        raise ValueError(f"{m.name}: give margin or relative_margin, not both")
+    size = m.relative_margin if m.margin is None else m.margin
+    if size is not None and not (np.isfinite(size) and size > 0):
+        raise ValueError(f"{m.name}: a margin is a positive number, the largest harm you would accept")
+
+
 @dataclass(frozen=True)
 class ABResult(Result):
     """Effects of every variant on every metric, against the control.
 
     ``estimate`` is a table indexed by ``(metric, variant)``: ``role``
-    (``"primary"``, ``"secondary"``, or ``"component"`` for the numerator and
-    denominator of a ratio), the ``control_value`` and ``variant_value``,
+    (``"primary"``, ``"guardrail"``, ``"secondary"``, or ``"component"`` for
+    the numerator and denominator of a ratio), the ``control_value`` and ``variant_value``,
     the difference (``estimate``, ``se``, ``ci_low``, ``ci_high``, ``p_value``),
     and the ``lift`` with its interval: the difference relative to the size of
-    the control value. ``groups``:
-    rows (and clusters) per group, with the planned share.
+    the control value. These are per row. ``finding`` allows for the number of
+    effects tested: ``"improved"``, ``"got worse"`` or ``"unclear"`` from
+    ``p_adjusted`` (primary metrics: Holm; secondary: Benjamini-Hochberg), and
+    ``"holds"``, ``"breached"`` or ``"unclear"`` for a guardrail.
+    ``ci_adjusted_low`` and ``ci_adjusted_high`` (primary metrics) are the
+    intervals that hold together (Bonferroni).
+
+    ``guardrails``: for each guardrail and variant, the ``distance`` to the
+    margin with its interval; positive is safe. ``segments``: the primary
+    metrics' effects within each segment, exploratory. ``groups``: rows (and
+    clusters) per group, with the planned share.
     """
 
     groups: pd.DataFrame | None = None
+    guardrails: pd.DataFrame | None = None
+    segments: pd.DataFrame | None = None
 
     def table(self) -> pd.DataFrame:
         return self.estimate
 
     def row(self, metric: str, variant: Any) -> pd.Series:
         return self.estimate.loc[(metric, variant)]
+
+    def verdict(self) -> pd.DataFrame:
+        """One answer per variant, by fixed rules checked in this order (docs/design.md, 10.13.5).
+
+        - ``"do not use"``: the group sizes do not match the plan, or the
+          groups differed clearly before the test;
+        - ``"no go"``: a guardrail is breached or a primary metric got worse;
+        - ``"go"``: at least one primary metric improved, none got worse and
+          every guardrail holds;
+        - ``"cannot say"``: anything else.
+
+        Secondary metrics and segments never decide.
+        """
+        t = self.estimate
+        rows = []
+        for v in t.index.unique("variant"):
+            own = t.xs(v, level="variant")
+            primary, guard = (own.loc[own["role"] == role, "finding"] for role in ("primary", "guardrail"))
+            found = {f: list(s.index[s == f]) for s in (primary, guard) for f in s.unique() if f != "unclear"}
+            unclear = {role: list(s.index[s == "unclear"]) for role, s in (("primary", primary), ("guardrail", guard))}
+            broken = self._problems(v)
+            bad = [f"{m} got worse" for m in found.get("got worse", [])]
+            bad += [f"guardrail {m} is breached" for m in found.get("breached", [])]
+            improved = ", ".join(found.get("improved", []))
+            if broken:
+                verdict, why = "do not use", broken
+            elif bad:
+                verdict, why = "no go", bad
+            elif improved and not unclear["guardrail"]:
+                verdict = "go"
+                why = [f"{improved} improved", "every guardrail holds" if len(guard) else "no guardrails were declared"]
+            else:
+                verdict = "cannot say"
+                why = [f"{improved} improved"] if improved else ["no clear effect on " + ", ".join(unclear["primary"])]
+                why += [f"guardrail {m} is unclear" for m in unclear["guardrail"]]
+            rows.append((v, verdict, "; ".join(why)))
+        return pd.DataFrame(rows, columns=["variant", "verdict", "reason"]).set_index("variant")
+
+    def _problems(self, variant: Any) -> list[str]:
+        """Reasons not to use a variant at all. Imbalance must be both large and no accident."""
+        out = []
+        if self.diagnostics["group_sizes"].status is Status.WARN:
+            out.append("the group sizes do not match the plan")
+        balance = self.diagnostics[f"balance[{variant}]"]
+        if balance.status is Status.WARN and balance.value["max_abs_smd"] > SMD_THRESHOLD:
+            out.append("the groups differed before the test")
+        return out
 
 
 @dataclass(frozen=True)
@@ -117,7 +217,15 @@ class _Means:
             return float(m[0]), float(self.cov[idx[0], idx[0]])
         r = m[0] / m[1]
         grad = np.array([1.0, -r]) / m[1]
-        return float(r), float(grad @ self.cov[np.ix_(idx, idx)] @ grad)
+        parts = grad[:, None] * self.cov[np.ix_(idx, idx)] * grad
+        var = parts.sum()
+        return float(r), float(var) if var > 1e-12 * np.trace(parts) else 0.0  # 0 if all customers have the same ratio
+
+
+def _finding(estimate: float, p: float, better: str, alpha: float) -> str:
+    if not p <= alpha:  # also when p is missing
+        return "unclear"
+    return "improved" if (estimate > 0) == (better == "higher") else "got worse"
 
 
 class ABTest(Estimator):
@@ -132,7 +240,13 @@ class ABTest(Estimator):
     primary, secondary : Metric or Ratio objects
         The metrics the test is meant to improve, and those that help to
         understand it. For a ratio, the numerator and denominator are
-        reported too.
+        reported too. One primary metric is best: every further one makes
+        each effect harder to find.
+    guardrails : Metric or Ratio objects with a margin
+        What must not get worse by more than the margin.
+    segments : columns
+        Known before assignment, such as a region. The primary metrics'
+        effects are also estimated within each value, for exploration.
     planned_shares : mapping, optional
         ``{group: planned share}``, for the group-size check.
     adjust : None, "lin" or "cupac"
@@ -159,7 +273,9 @@ class ABTest(Estimator):
     srm_alpha : float
         P-value below which the group-size and balance checks warn.
     level : float
-        Confidence level of the intervals.
+        Confidence level of the intervals. Findings use ``1 - level`` as the
+        error rate, and guardrails half of it, divided by the number of
+        variants.
     random_state : optional
         Seeds the ``"cupac"`` folds and learner.
     """
@@ -170,6 +286,8 @@ class ABTest(Estimator):
         control: Any,
         primary: Iterable[Metric | Ratio],
         secondary: Iterable[Metric | Ratio] = (),
+        guardrails: Iterable[Metric | Ratio] = (),
+        segments: Iterable[Hashable] = (),
         planned_shares: Mapping[Any, float] | None = None,
         adjust: str | None = None,
         adjust_learner: Any = None,
@@ -184,6 +302,8 @@ class ABTest(Estimator):
         self.control = control
         self.primary = primary
         self.secondary = secondary
+        self.guardrails = guardrails
+        self.segments = segments
         self.planned_shares = planned_shares
         self.adjust = adjust
         self.adjust_learner = adjust_learner
@@ -221,6 +341,9 @@ class ABTest(Estimator):
         if self.missing == "indicator":
             data, covs = fill_missing(data, covs)
         self.X_, self.cov_names_ = design_matrix(data, covs)
+        self.data_, self.segments_ = data, list(self.segments)
+        for c in self.segments_:
+            self._check_segment(frame, c)
         self.raw_ = self._group_means(self.Y_)
         self.means_, self.dropped_ = self.raw_, []
         self.adjusted_ = self.adjust is not None and self.X_.shape[1] > 0
@@ -229,12 +352,21 @@ class ABTest(Estimator):
 
     def _metric_roles(self) -> list[tuple[Metric | Ratio, str]]:
         """Every metric with its role; a ratio brings its numerator and denominator, unless already listed."""
-        declared = [(m, role) for role in ("primary", "secondary") for m in getattr(self, role)]
+        lists = (("primary", self.primary), ("guardrail", self.guardrails), ("secondary", self.secondary))
+        declared = [(m, role) for role, metrics in lists for m in metrics]
         if not any(role == "primary" for _, role in declared):
             raise ValueError("name at least one primary metric")
-        for m, _ in declared:
+        for m, role in declared:
             if not isinstance(m, Metric | Ratio):
                 raise TypeError(f"metrics are Metric(column) or Ratio(numerator, denominator), not {m!r}")
+            has_margin = m.margin is not None or m.relative_margin is not None
+            if role == "guardrail" and not has_margin:
+                raise ValueError(
+                    f"guardrail {m.name!r} needs a margin or relative_margin, the largest harm you would accept: "
+                    "without one, a small test passes a harmful variant because it finds nothing"
+                )
+            if role != "guardrail" and has_margin:
+                raise ValueError(f"{m.name!r} has a margin, so list it under guardrails")
         names = [m.name for m, _ in declared]
         if len(set(names)) < len(names):
             raise ValueError("a metric is listed twice")
@@ -287,6 +419,16 @@ class ABTest(Estimator):
                     if not x[self.code_ == k].any():
                         raise ValueError(f"the denominator {m.denominator!r} is zero for all of group {g!r}")
         return Y
+
+    def _check_segment(self, frame: pd.DataFrame, column: Hashable) -> None:
+        if column not in frame.columns:
+            raise KeyError(f"segment {column!r} is not a column of the data")
+        if column == self.group or column in self.columns_:
+            raise ValueError(f"segment {column!r} is the group or a metric; segments are known before the test")
+        if frame[column].isna().any():
+            raise ValueError(f"segment {column!r} has missing values; give those customers a value of their own")
+        if frame[column].nunique() > MAX_SEGMENTS:
+            raise ValueError(f"segment {column!r} has more than {MAX_SEGMENTS} values; put them into fewer bands")
 
     def _cluster_codes(self, frame: pd.DataFrame) -> np.ndarray | None:
         name = self.cluster_name_
@@ -368,7 +510,8 @@ class ABTest(Estimator):
                 mean[j], weights[:, j], resid[:, j] = beta[0], D @ bread[0], y - D @ beta
                 leverage[:, j] = np.einsum("ij,jk,ik->i", D, bread, D)
                 if (y == y[0]).all() and len(y) > D.shape[1]:
-                    leverage[:, j] = 0.0  # no conversions, say: an error of 0, also next to a customer with leverage 1
+                    # no conversions, say: an error of exactly 0, also next to a customer with leverage 1
+                    leverage[:, j] = resid[:, j] = 0.0
             if self.cluster_ is None:
                 V = hc2(np.hsplit(weights, Y.shape[1]), list(resid.T), list(leverage.T))
             else:  # counts each coefficient against the clusters: exact for covariates that vary only between them
@@ -395,7 +538,7 @@ class ABTest(Estimator):
             message = f"not adjusted for {left_out}: constant within a group, or a combination of other covariates"
             checks.append(Check("adjustment", "warn", self.dropped_, message=message))
         for m, role in self.metrics_:
-            idx = tuple(self.columns_.index(c) for c in m.columns)
+            idx = self._positions(m)
             for v in range(1, len(self.groups_)):
                 rows.append({"metric": m.name, "variant": self.groups_[v], "role": role, **self._effect(idx, v)})
             checks.append(self._relative_error_check(m, idx))
@@ -403,7 +546,12 @@ class ABTest(Estimator):
                 checks += [self._denominator_check(m, v) for v in range(1, len(self.groups_))]
             if self.adjusted_:
                 checks.append(self._variance_reduction_check(m, idx))
-        table = pd.DataFrame(rows).set_index(["metric", "variant"])
+        table = self._with_findings(pd.DataFrame(rows).set_index(["metric", "variant"]))
+        guardrails = self._guardrail_table()
+        if guardrails is not None:
+            table.loc[guardrails.index, "finding"] = guardrails["finding"]
+        segments, segment_checks = self._segment_effects()
+        checks += segment_checks
 
         diag = Diagnostics()
         for c in checks:
@@ -432,6 +580,8 @@ class ABTest(Estimator):
         )
         return ABResult(
             groups=groups,
+            guardrails=guardrails,
+            segments=segments,
             query=query,
             estimate=table,
             uncertainty=None,
@@ -439,6 +589,138 @@ class ABTest(Estimator):
             assumptions=assumptions,
             provenance=self._provenance(),
         )
+
+    def _with_findings(self, table: pd.DataFrame) -> pd.DataFrame:
+        """Adjusted p-values, joint intervals of the primary metrics, and what was found."""
+        metrics = {m.name: m for m, _ in self.metrics_}
+        role, alpha = table["role"].to_numpy(), 1 - self.level
+        n_primary = int((role == "primary").sum())
+        p = np.full(len(table), np.nan)
+        for r, method in (("primary", "holm"), ("secondary", "bh")):
+            p[role == r] = adjust(table["p_value"].to_numpy()[role == r], method)
+        rows = []
+        for (name, v), r, estimate, p_adjusted in zip(table.index, role, table["estimate"], p, strict=True):
+            lo = hi = np.nan
+            finding = note = ""
+            if r in ("primary", "secondary"):
+                finding = _finding(estimate, p_adjusted, metrics[name].better, alpha)
+            if r == "primary":
+                e = self._effect(self._positions(metrics[name]), self.groups_.index(v), 1 - alpha / n_primary)
+                lo, hi = e["ci_low"], e["ci_high"]
+                if finding != "unclear" and lo <= 0 <= hi:
+                    note = "a finding by Holm's method; the adjusted interval (Bonferroni) touches zero"
+            rows.append((p_adjusted, lo, hi, finding, note))
+        cols = ["p_adjusted", "ci_adjusted_low", "ci_adjusted_high", "finding", "note"]
+        return table.join(pd.DataFrame(rows, columns=cols, index=table.index))
+
+    def _guardrail_table(self) -> pd.DataFrame | None:
+        """How far each variant is from each guardrail's margin, on the safe side if positive.
+
+        A variant passes only if every guardrail holds, so the level is
+        divided by the number of variants but not by the number of guardrails.
+        A relative margin is tested on ``variant - (1 +- margin) * control``: the
+        interval of the lift passes harmful variants too often.
+        """
+        rows = []
+        level = 1 - (1 - self.level) / (len(self.groups_) - 1)
+        for m, role in self.metrics_:
+            if role != "guardrail":
+                continue
+            idx = self._positions(m)
+            sign = 1.0 if m.better == "higher" else -1.0
+            for v in range(1, len(self.groups_)):
+                (a, va), (b, vb) = self.means_[0].value(idx), self.means_[v].value(idx)
+                if m.margin is not None:
+                    margin, weight = m.margin, 1.0
+                else:  # margin = relative_margin * |a| moves with the control value
+                    margin, weight = m.relative_margin * abs(a), 1 - sign * np.sign(a) * m.relative_margin
+                distance, var = sign * (b - a) + margin, vb + weight**2 * va
+                q = self._distribution(weight**2 * va, vb, v, self.means_[0].n_coef).ppf(0.5 + level / 2)
+                lo, hi = distance - q * np.sqrt(var), distance + q * np.sqrt(var)
+                if min(va, vb) == 0:
+                    finding = "unclear"  # no events (or no spread) in a group: its error is not known
+                else:
+                    finding = "holds" if lo > 0 else "breached" if hi < 0 else "unclear"
+                rows.append(
+                    {
+                        "metric": m.name,
+                        "variant": self.groups_[v],
+                        "margin": margin,
+                        "distance": distance,
+                        "ci_low": lo,
+                        "ci_high": hi,
+                        "level": level,
+                        "finding": finding,
+                    }
+                )
+        return pd.DataFrame(rows).set_index(["metric", "variant"]) if rows else None
+
+    def _segment_effects(self) -> tuple[pd.DataFrame | None, list[Check]]:
+        """The primary metrics' effects within each segment, and whether they differ between segments."""
+        if not self.segments_:
+            return None, []
+        primary = [m for m, role in self.metrics_ if role == "primary"]
+        params = {**self.get_params(deep=False), "secondary": (), "guardrails": (), "segments": ()}
+        params |= {"primary": primary, "planned_shares": None, "cluster": self.cluster_name_}
+        rows, left_out = [], []
+        for c in self.segments_:
+            values = self.data_[c]
+            for value in sorted(values.unique(), key=str):
+                part = ABTest(**params)
+                try:
+                    part._fit(self.data_.subset((values == value).to_numpy()), None)
+                    if part.groups_ != self.groups_:
+                        raise ValueError("a group has no customers")
+                except ValueError as error:
+                    left_out.append(f"{c} = {value}: {error}")
+                    continue
+                for m in primary:
+                    for v in range(1, len(self.groups_)):
+                        key = {"segment": str(c), "value": value, "metric": m.name, "variant": self.groups_[v]}
+                        rows.append({**key, **part._effect(part._positions(m), v)})
+        checks = []
+        if left_out:
+            checks.append(Check("segments", "warn", left_out, message="not estimated: " + "; ".join(left_out)))
+        if not rows:
+            return None, checks
+        better = {m.name: m.better for m in primary}
+        table = pd.DataFrame(rows)
+        table["p_adjusted"] = adjust(table["p_value"], "bh")
+        table["finding"] = [
+            _finding(e, p, better[m], 1 - self.level)
+            for m, e, p in zip(table["metric"], table["estimate"], table["p_adjusted"], strict=True)
+        ]
+        checks += self._segment_differences(table)
+        return table.set_index(["segment", "value", "metric", "variant"]), checks
+
+    def _segment_differences(self, table: pd.DataFrame) -> list[Check]:
+        """Cochran's Q per segment column, metric and variant: is the effect the same in every segment?"""
+        found, not_run = {}, []
+        for key, part in table.groupby(["segment", "metric", "variant"], sort=False):
+            name = f"segment_difference[{', '.join(map(str, key))}]"
+            column = next(c for c in self.segments_ if str(c) == key[0])
+            if self.cluster_ is not None and (self.data_[column].groupby(self.cluster_).nunique() > 1).any():
+                why = f"some {self.cluster_name_!r} clusters span several segments, so their effects are related"
+                not_run.append(Check(name, "not_run", None, message=why))
+                continue
+            part = part[part["se"] > 0]
+            w = 1 / part["se"] ** 2
+            q = (
+                float((w * (part["estimate"] - (w * part["estimate"]).sum() / w.sum()) ** 2).sum())
+                if len(part)
+                else 0.0
+            )
+            found[name] = float(stats.chi2.sf(q, len(part) - 1)) if len(part) > 1 else float("nan")
+        checks = []
+        for name, p in adjust(pd.Series(found, dtype=float), "bh").items():
+            differs = p <= 1 - self.level
+            message = "the effect differs between segments" if differs else "no clear difference between segments"
+            status = "warn" if differs else "pass" if np.isfinite(p) else "not_run"
+            checks.append(Check(name, status, {"p_value": found[name], "p_adjusted": p}, message=message))
+        return checks + not_run
+
+    def _positions(self, m: Metric | Ratio) -> tuple[int, ...]:
+        return tuple(self.columns_.index(c) for c in m.columns)
 
     def _distribution(self, va: float, vb: float, v: int, n_coef: int) -> Any:
         """The reference distribution of variant ``v`` against the control, given their variances.
@@ -451,10 +733,10 @@ class ABTest(Estimator):
         dof = self.size_[[0, v]] - n_coef
         return stats.t((va + vb) ** 2 / (va**2 / dof[0] + vb**2 / dof[1]))
 
-    def _effect(self, idx: tuple[int, ...], v: int) -> dict[str, float]:
+    def _effect(self, idx: tuple[int, ...], v: int, level: float | None = None) -> dict[str, float]:
         (a, va), (b, vb) = self.means_[0].value(idx), self.means_[v].value(idx)
         dist = self._distribution(va, vb, v, self.means_[0].n_coef)
-        q = dist.ppf(0.5 + self.level / 2)
+        q = dist.ppf(0.5 + (self.level if level is None else level) / 2)
         est, se = b - a, float(np.sqrt(va + vb))
         lift = lift_se = float("nan")
         if a != 0:

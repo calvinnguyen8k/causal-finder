@@ -2455,7 +2455,23 @@ result table and `validate.adjust` cover it.
   warns by chance in small ones. "Do not use" (part 2) still needs both.
 - `relative_error[metric]` is the check for rare and heavy-tailed metrics.
 - `ab_test` draws customers from a population whose means have a closed form, so
-  the truth is exact. Segments follow in part 2.
+  the truth is exact.
+
+**Part 2: findings, guardrails, segments and the verdict.** As above, with these
+details.
+
+- Findings are `"improved"`, `"got worse"` or `"unclear"`, by `better=` on the
+  metric. The parts of a ratio (`"component"`) get no finding.
+- With a confidence `level` other than 95%, every rule scales with it: findings
+  use `1 - level`, guardrails half of that divided by the number of variants.
+- A guardrail with no spread in a group, such as no complaints at all, is
+  `"unclear"`: its standard error is zero, not small.
+- Each segment is analysed as a test of its own, with the same adjustment. A
+  segment that cannot be, for example because a group has no customers there, is
+  named in the `segments` check. A column needs at most 20 values, none missing.
+- Whether the effect differs between segments is tested with Cochran's Q, per
+  metric and variant, Benjamini-Hochberg adjusted over all of them. It is not run
+  when clusters span several segments, because their effects are then related.
 
 ---
 

@@ -1,0 +1,270 @@
+"""Findings, guardrails, segments and the verdict of ``ABTest`` (docs/design.md, 10.13.3 to 10.13.5)."""
+
+import json
+import warnings
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import causal_finder as cf
+from causal_finder.experiments import ABTest, Metric, Ratio
+from causal_finder.simulate.worlds import ab_test
+from causal_finder.validate import adjust
+
+FEE = Ratio("fees", "transactions")
+CONVERTED = (Metric("converted"),)
+SAFE = Metric("complained", better="lower", margin=0.01)
+
+
+@pytest.fixture(autouse=True)
+def _quiet():
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        yield
+
+
+def run(data, primary=CONVERTED, **kw):
+    if isinstance(data, pd.DataFrame):
+        data = cf.CausalData(data, covariates=kw.pop("covariates", ()))
+    return ABTest("variant", "control", primary, **kw).fit(data).estimate()
+
+
+def verdict(res, variant="offer"):
+    return tuple(res.verdict().loc[variant])
+
+
+# --------------------------------------------------------------------------- findings
+def test_findings_use_holm_for_primary_and_bh_for_secondary():
+    ds = ab_test(
+        n=60_000,
+        shares={"control": 0.4, "a": 0.3, "b": 0.3},
+        lifts={"a": {"converted": 0.2, "complained": 0.8}, "b": {"fee": 0.1}},
+        random_state=0,
+    )
+    down = Metric("complained", better="lower")
+    res = run(ds.data, [Metric("converted"), down], secondary=[FEE, Metric("transactions")])
+    t = res.table()
+    for role, method in (("primary", "holm"), ("secondary", "bh")):
+        rows = t[t["role"] == role]
+        assert rows["p_adjusted"].to_numpy() == pytest.approx(adjust(rows["p_value"].to_numpy(), method))
+    assert t.loc[t["role"] == "component", "p_adjusted"].isna().all()
+    assert t.loc[("converted", "a"), "finding"] == "improved"
+    assert t.loc[("complained", "a"), "finding"] == "got worse"  # higher, but lower is better
+    assert t.loc[(FEE.name, "b"), "finding"] == "improved"
+    # Bonferroni: the primary intervals at 1 - 5%/4
+    wide = run(ds.data, [Metric("converted"), down], level=1 - 0.05 / 4).table()
+    primary = t.index[t["role"] == "primary"]
+    for side in ("low", "high"):
+        assert t.loc[primary, f"ci_adjusted_{side}"].to_numpy(float) == pytest.approx(wide.loc[primary, f"ci_{side}"])
+
+
+def test_a_holm_finding_beside_a_wider_interval_is_explained():
+    rng = np.random.default_rng(0)
+    f = pd.DataFrame({"variant": np.repeat(["control", "offer"], 5_000)})
+    noise = rng.normal(size=10_000)
+    offer = (f["variant"] == "offer").to_numpy()
+    noise -= np.where(offer, noise[offer].mean(), noise[~offer].mean())
+    f["strong"], f["weak"] = noise + offer, noise + offer * 2.1 * np.sqrt(2 / 5_000)  # p = 0.036
+    t = run(f, [Metric("strong"), Metric("weak")]).table()
+    weak = t.loc[("weak", "offer")]
+    assert weak["finding"] == "improved" and weak["ci_adjusted_low"] < 0
+    assert "touches zero" in weak["note"] and t.loc[("strong", "offer"), "note"] == ""
+
+
+# --------------------------------------------------------------------------- guardrails
+def test_guardrail_distance_and_level():
+    ds = ab_test(n=20_000, shares={"control": 0.4, "a": 0.3, "b": 0.3}, random_state=0)
+    res = run(ds.data, guardrails=[SAFE, Metric("transactions", relative_margin=0.05)])
+    t = res.table()
+    # absolute: the ordinary interval of the difference, at 2.5% / 2 variants per side, turned to "safe is positive"
+    own = run(ds.data, [Metric("complained")], level=0.975).table()
+    for v in ("a", "b"):
+        g, e = res.guardrails.loc[("complained", v)], own.loc[("complained", v)]
+        assert g["level"] == pytest.approx(0.975)
+        assert [g["distance"], g["ci_low"], g["ci_high"]] == pytest.approx(
+            [0.01 - e["estimate"], 0.01 - e["ci_high"], 0.01 - e["ci_low"]]
+        )
+        assert t.loc[("complained", v), "finding"] == g["finding"]
+        # relative: the test of variant - 0.95 x control
+        f = ds.data.frame
+        a, b = (f.loc[f["variant"] == x, "transactions"] for x in ("control", v))
+        g = res.guardrails.loc[("transactions", v)]
+        assert g["distance"] == pytest.approx(b.mean() - 0.95 * a.mean())
+        se = np.sqrt(b.var() / len(b) + 0.95**2 * a.var() / len(a))
+        assert (g["ci_high"] - g["ci_low"]) / 2 / se == pytest.approx(2.2414, rel=0.001)
+
+
+@pytest.mark.parametrize("better, sign", [("higher", 1), ("lower", -1)])
+def test_relative_margin_is_the_same_harm_when_the_control_is_negative(better, sign):
+    rng = np.random.default_rng(0)
+    f = pd.DataFrame({"variant": np.repeat(["control", "offer"], 20_000), "converted": rng.integers(0, 2, 40_000)})
+    f["profit"] = rng.normal(-10, 1, 40_000) - sign * 0.8 * (f["variant"] == "offer")  # 8% worse
+    for margin, finding in ((0.05, "breached"), (0.12, "holds")):
+        res = run(f, guardrails=[Metric("profit", better=better, relative_margin=margin)])
+        row = res.guardrails.loc[("profit", "offer")]
+        assert row["finding"] == finding
+        assert row["distance"] == pytest.approx(10 * margin - 0.8, abs=0.05)
+
+
+def test_guardrail_without_events_is_unclear():
+    ds = ab_test(n=2_000, random_state=0)
+    f = ds.data.frame.assign(closed=0)
+    res = run(f, guardrails=[Metric("closed", better="lower", margin=0.001)])
+    assert res.guardrails["finding"].to_list() == ["unclear"]
+
+
+@pytest.mark.slow
+def test_a_variant_at_the_margin_rarely_passes():
+    """Promised: at most 2.5% per test. A plain "no significant harm" would pass it far more often."""
+    margin, reps, n = 0.01, 2_000, 2_000
+    rng = np.random.default_rng(0)
+    f = pd.DataFrame({"variant": np.repeat(["control", "offer"], n), "converted": rng.integers(0, 2, 2 * n)})
+    passed, no_harm_found = 0, 0
+    test = ABTest("variant", "control", [Metric("converted")], guardrails=[Metric("left", "lower", margin)])
+    for _ in range(reps):
+        f["left"] = (rng.random(2 * n) < 0.05 + margin * (f["variant"] == "offer")).astype(float)
+        res = test.fit(cf.CausalData(f)).estimate()
+        passed += res.guardrails["finding"].iloc[0] == "holds"
+        no_harm_found += res.row("left", "offer")["ci_low"] <= 0
+    lo, hi = cf.validate.binomial_band(reps, level=0.025, confidence=0.999)
+    assert lo <= passed / reps <= hi
+    assert no_harm_found / reps > 0.5
+
+
+# --------------------------------------------------------------------------- segments
+def test_segments_find_an_effect_in_one_region_only():
+    ds = ab_test(n=60_000, lifts={"offer": {"converted": 0.3}}, only_in="north", random_state=0)
+    res = run(ds.data, segments=["region"], adjust="lin", planned_shares=ds.planned_shares)
+    s = res.segments.droplevel(["segment", "metric", "variant"])
+    truth = ds.truth.by_region["estimate"].xs(("converted", "offer"), level=("metric", "variant"))
+    assert ((s["estimate"] - truth).abs() < 4 * s["se"]).all()
+    assert s["finding"].to_dict() == {"north": "improved", "south": "unclear"}
+    assert res.diagnostics["segment_difference[region, converted, offer]"].status.value == "warn"
+    # each segment is the same analysis on that segment's customers
+    north = ds.data.subset((ds.data.frame["region"] == "north").to_numpy())
+    alone = run(north, adjust="lin").row("converted", "offer")
+    assert s.loc["north", "se"] == pytest.approx(alone["se"])
+    json.loads(res.to_json())  # stays serialisable
+
+
+def test_segment_truth_adds_up():
+    ds = ab_test(n=100, lifts={"offer": {"converted": 0.3, "transactions": 0.1, "fee": 0.1}}, only_in="south")
+    parts, whole = ds.truth.by_region, ds.truth.table
+    for m in ("converted", "transactions", "fees"):
+        assert parts["estimate"].xs(m, level="metric").mean() == pytest.approx(whole.loc[(m, "offer"), "estimate"])
+    assert (parts.loc["north", "estimate"] == 0).all()
+    large = ab_test(n=1_000_000, lifts={"offer": {"converted": 0.3, "transactions": 0.1, "fee": 0.1}}, only_in="south")
+    t = run(large.data, [Metric("converted"), FEE]).table()
+    assert ((t["estimate"] - large.truth.table.loc[t.index, "estimate"]).abs() < 4 * t["se"]).all()
+    with pytest.raises(ValueError, match="only_in"):
+        ab_test(n=100, only_in="west")
+
+
+@pytest.mark.slow
+def test_no_difference_between_segments_is_rarely_reported():
+    """Same effect everywhere: Cochran's Q warns in about 5% of tests."""
+    reps, warned = 1_000, 0
+    test = ABTest("variant", "control", [Metric("transactions")], segments=["region"])
+    for seed in range(reps):
+        res = test.fit(ab_test(n=1_000, random_state=seed).data).estimate()
+        warned += res.diagnostics["segment_difference[region, transactions, offer]"].status.value == "warn"
+    lo, hi = cf.validate.binomial_band(reps, level=0.05, confidence=0.999)
+    assert lo <= warned / reps <= hi
+
+
+def test_segments_that_cannot_be_estimated_are_named():
+    f = ab_test(n=4_000, random_state=0).data.frame
+    f.loc[f.index[f["variant"] == "control"][:1], "region"] = "island"  # one customer, in the control group
+    res = run(f, segments=["region"])
+    assert "region = island" in res.diagnostics["segments"].message
+    assert set(res.segments.index.get_level_values("value")) == {"north", "south"}
+
+
+def test_difference_between_segments_is_not_tested_when_branches_span_them():
+    ds = ab_test(n=8_000, n_branches=80, random_state=0)
+    res = run(ds.data, segments=["region"], cluster="branch")
+    assert res.diagnostics["segment_difference[region, converted, offer]"].status.value == "not_run"
+    f = ds.data.frame.assign(size=ds.data.frame["branch"] % 2)  # a property of the branch
+    res = run(f, segments=["size"], cluster="branch")
+    assert res.diagnostics["segment_difference[size, converted, offer]"].status.value == "pass"
+
+
+# --------------------------------------------------------------------------- the verdict
+def test_verdicts():
+    n = 100_000
+    better = ab_test(n=n, lifts={"offer": {"converted": 0.2}}, random_state=0)
+    harmful = ab_test(n=n, lifts={"offer": {"converted": 0.2, "complained": 1.0}}, random_state=0)
+    worse = ab_test(n=n, lifts={"offer": {"converted": -0.2}}, random_state=0)
+    nothing = ab_test(n=n, random_state=0)
+
+    v, why = verdict(run(better.data, guardrails=[SAFE]))
+    assert v == "go" and "every guardrail holds" in why
+    v, why = verdict(run(better.data))
+    assert v == "go" and "no guardrails were declared" in why
+    v, why = verdict(run(harmful.data, guardrails=[SAFE]))
+    assert v == "no go" and "complained is breached" in why
+    v, why = verdict(run(worse.data, guardrails=[SAFE]))
+    assert v == "no go" and "converted got worse" in why
+    v, why = verdict(run(nothing.data, guardrails=[SAFE]))
+    assert v == "cannot say" and "no clear effect on converted" in why
+    v, why = verdict(run(better.data, guardrails=[Metric("complained", "lower", margin=1e-4)]))
+    assert v == "cannot say" and "converted improved" in why and "complained is unclear" in why
+
+
+def test_one_worse_primary_metric_is_enough_for_no_go():
+    ds = ab_test(n=100_000, lifts={"offer": {"converted": 0.2, "transactions": -0.1}}, random_state=0)
+    v, why = verdict(run(ds.data, [Metric("converted"), Metric("transactions")]))
+    assert v == "no go" and "transactions got worse" in why
+    # as a secondary metric it is reported but does not decide
+    res = run(ds.data, secondary=[Metric("transactions")])
+    assert verdict(res)[0] == "go" and res.row("transactions", "offer")["finding"] == "got worse"
+
+
+def test_a_broken_test_is_not_used():
+    kw = {"lifts": {"offer": {"converted": 0.2}}, "random_state": 0}
+    ds = ab_test(n=100_000, actual_shares={"control": 0.52, "offer": 0.48}, **kw)
+    v, why = verdict(run(ds.data, planned_shares=ds.planned_shares))
+    assert v == "do not use" and "group sizes" in why
+    ds = ab_test(n=100_000, **kw)
+    assert verdict(run(ds.data, planned_shares=ds.planned_shares))[0] == "go"
+    f = ds.data.frame
+    offer = f["variant"] == "offer"
+    for shift, expected in ((0.05, "go"), (0.5, "do not use")):  # 0.05: no accident, but far too small to matter
+        res = run(f.assign(pre_transactions=f["pre_transactions"] + shift * offer), covariates=["pre_transactions"])
+        assert res.diagnostics["balance[offer]"].status.value == "warn"
+        assert verdict(res)[0] == expected
+
+
+# --------------------------------------------------------------------------- refusals
+def test_guardrails_need_a_margin_and_only_guardrails_have_one():
+    for kw in ({"margin": 0.0}, {"margin": -1}, {"margin": 0.1, "relative_margin": 0.1}, {"better": "up"}):
+        with pytest.raises(ValueError):
+            Metric("converted", **kw)
+        with pytest.raises(ValueError):
+            Ratio("fees", "transactions", **kw)
+    data = ab_test(n=200, random_state=0).data
+    with pytest.raises(ValueError, match="needs a margin"):
+        run(data, guardrails=[Metric("complained", better="lower")])
+    with pytest.raises(ValueError, match="under guardrails"):
+        run(data, secondary=[SAFE])
+
+
+def test_unsuitable_segments_are_refused():
+    f = ab_test(n=200, random_state=0).data.frame
+    f["id"], f["gap"] = range(200), f["region"].where(f["region"] == "north")
+    for column, error in (("nope", KeyError), ("converted", ValueError), ("id", ValueError), ("gap", ValueError)):
+        with pytest.raises(error, match=column):
+            run(f, segments=[column])
+
+
+@pytest.mark.parametrize("unit", [1.0, 3.0, 1e-9, 1e9])
+def test_a_guardrail_without_spread_is_unclear_in_any_unit(unit):
+    rng = np.random.default_rng(0)
+    orders = rng.poisson(3, 400) + 1.0
+    f = pd.DataFrame({"g": np.repeat(["c", "v"], 200), "y": rng.normal(size=400), "fee": 0.1 * unit, "orders": orders})
+    f["paid"] = 0.7 * unit * orders
+    guardrails = [Metric("fee", relative_margin=0.1), Ratio("paid", "orders", relative_margin=0.1)]
+    r = ABTest("g", "c", [Metric("y")], guardrails=guardrails).fit(cf.CausalData(f)).estimate()
+    assert set(r.guardrails["finding"]) == {"unclear"}
+    assert (r.guardrails["ci_low"] == r.guardrails["ci_high"]).all()

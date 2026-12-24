@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 The causal-finder authors
-"""Validation: overlap and balance diagnostics, coverage studies, sensitivity analysis and refutation tests."""
+"""Validation: overlap and balance diagnostics, coverage studies, sensitivity analysis, refutation tests and
+adjusted p-values."""
 
 from .balance import balance_check, standardized_mean_differences
 from .coverage import CoverageStudy, binomial_band, coverage_study
+from .multiplicity import adjust
 from .overlap import effective_sample_size, overlap_checks, overlap_population_check, overlap_weights
 from .refute import Refutation, data_subset, placebo_outcome, placebo_treatment, random_common_cause, refute
 from .sensitivity import (
@@ -19,6 +21,7 @@ from .sensitivity import (
 )
 
 __all__ = [
+    "adjust",
     "balance_check",
     "standardized_mean_differences",
     "effective_sample_size",
