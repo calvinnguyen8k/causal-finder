@@ -688,16 +688,18 @@ class ABTest(Estimator):
     def _spread_at(self, rate: float, column: int, g: int, other: int) -> float:
         """The variance group ``g``'s value of a 0/1 column would have if its rate were ``rate``.
 
-        Scaled from the group's own variance, or the other group's if it has
-        none, so that it allows for clusters and covariates.
+        Scaled from the group's own variance or the other group's, whichever
+        gives more, so that it allows for clusters: a few scattered events say
+        nothing about how much clusters differ when events are common.
         """
         target = np.clip(rate, 0, 1)
+        scales = []
         for k in (g, other):
             own = self.Y_[self.code_ == k, column].mean()
             if 0 < own < 1:
-                scale = self.means_[k].cov[column, column] / (own * (1 - own)) * self.size_[k] / self.size_[g]
-                return scale * target * (1 - target)
-        return target * (1 - target) / (self.size_[g] - self.means_[g].n_coef)
+                scales.append(self.means_[k].cov[column, column] / (own * (1 - own)) * self.size_[k] / self.size_[g])
+        scale = np.max(scales) if scales else 1 / (self.size_[g] - self.means_[g].n_coef)
+        return scale * target * (1 - target)
 
     def _segment_fits(self) -> list[tuple[Hashable, Any, ABTest | str]]:
         """The same analysis on each segment's customers, or why it is not possible: (column, value, test)."""

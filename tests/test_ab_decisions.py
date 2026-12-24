@@ -414,6 +414,17 @@ def test_no_events_in_one_group_with_clusters():
         assert res.guardrails["finding"].item() == finding
 
 
+def test_one_stray_event_does_not_hide_how_much_branches_differ():
+    branch = np.repeat(np.arange(60), 500)
+    f = pd.DataFrame({"variant": np.where(branch % 2, "offer", "control"), "branch": branch})
+    f["converted"] = np.arange(len(f)) // 2 % 2
+    f["event"] = (branch < 4) & (branch % 2 == 0) & (np.arange(len(f)) % 10 < 3)  # two control branches: 30%
+    for stray in (0, 1, 5):
+        f.loc[f.index[branch % 2 == 1][:: 15_000 // max(stray, 1)][:stray], "event"] = True
+        res = run(f, guardrails=[Metric("event", "lower", margin=0.01)], cluster="branch")
+        assert res.guardrails["finding"].item() == "unclear"
+
+
 def test_a_denominator_the_covariates_explain_is_not_called_unchanged():
     rng = np.random.default_rng(0)
     f = pd.DataFrame({"variant": np.repeat(["control", "offer"], 500), "before": rng.poisson(3, 1_000) + 1.0})
