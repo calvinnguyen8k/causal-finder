@@ -44,8 +44,10 @@ def design_matrix(data: CausalData, columns: Iterable[Hashable]) -> tuple[np.nda
     return np.hstack(parts), names
 
 
-#: Directions of a standardised design whose share of the largest is below this count as collinear.
-_COLLINEAR = 1e-12
+#: A column whose spread is below this share of its size is constant; the rest is rounding.
+_ROUNDING = 1e-12
+#: A direction of a standardised design below this share of the largest counts as collinear.
+_COLLINEAR = 1e-10
 
 
 def column_scale(X: np.ndarray) -> np.ndarray:
@@ -53,48 +55,62 @@ def column_scale(X: np.ndarray) -> np.ndarray:
     return 1 / np.maximum(1.0, np.sqrt(np.mean(X**2, axis=0)))
 
 
-def standardiser(X: np.ndarray) -> np.ndarray:
-    """A square ``T`` such that ``X @ T`` spans the same space with columns of comparable size.
+def centred(X: np.ndarray) -> np.ndarray:
+    """``X`` minus its column means; a constant column becomes exactly 0, not rounding noise."""
+    Xc = X - X.mean(axis=0)
+    return np.where(np.abs(Xc).max(axis=0) > _ROUNDING * np.abs(X).max(axis=0), Xc, 0.0)
 
-    The columns get a root mean square of 1. If one of them is constant, the
-    others are centred first. Least squares on ``X @ T`` is accurate where on
-    ``X`` rounding hides an ordinary column behind a balance of 1e8, or the
-    spread of a date behind its size. With ``b`` the coefficients there and
-    ``V`` their covariance, ``T @ b`` and ``T @ V @ T.T`` are those of ``X``.
+
+def standardiser(X: np.ndarray) -> np.ndarray:
+    """A square ``T`` such that ``X @ T`` spans the same space, without columns that hide the others.
+
+    Large columns get a root mean square of 1; smaller ones keep theirs. If
+    a column is constant, the others are centred first. Least squares on
+    ``X @ T`` is accurate where on ``X`` rounding hides an ordinary column
+    behind a balance of 1e8, or the spread of a date behind its size. With
+    ``b`` the coefficients there and ``V`` their covariance, ``T @ b`` and
+    ``T @ V @ T.T`` are those of ``X``.
     """
     T = np.eye(X.shape[1])
     size = np.abs(X).max(axis=0)
-    constant = np.flatnonzero((size > 0) & (np.ptp(X, axis=0) <= 1e-9 * size))
+    constant = np.flatnonzero((size > 0) & (np.ptp(X, axis=0) <= _ROUNDING * size))
     if len(constant):
         c, mean = constant[0], X.mean(axis=0)
         T[c] = -mean / mean[c]
         T[c, c] = 1.0
-    rms = np.sqrt(np.mean((X @ T) ** 2, axis=0))
-    return T / np.where(rms > 1e-12 * size, rms, np.inf)
+    Xc = X @ T
+    noise = np.abs(Xc).max(axis=0) <= _ROUNDING * size
+    return T * np.where(noise, 0.0, column_scale(Xc))
+
+
+def _axes(X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Singular values and right singular vectors of a standardised design."""
+    return np.linalg.svd(np.linalg.qr(X, mode="r"))[1:]
 
 
 def gram_inverse(X: np.ndarray) -> np.ndarray:
-    """Pseudo-inverse of ``X.T @ X`` that does not depend on the columns' units."""
+    """Pseudo-inverse of ``X.T @ X`` that does not depend on large units."""
     T = standardiser(X)
-    Xs = X @ T
-    return T @ np.linalg.pinv(Xs.T @ Xs, rcond=_COLLINEAR) @ T.T
+    s, V = _axes(X @ T)
+    keep = s > _COLLINEAR * s.max(initial=0.0)
+    A = T @ V[keep].T / s[keep]
+    return A @ A.T
 
 
 def is_collinear(X: np.ndarray) -> bool:
     """Whether a column is a combination of the others, by the cutoff of :func:`gram_inverse`."""
-    Xs = X @ standardiser(X)
-    s = np.linalg.eigvalsh(Xs.T @ Xs)
-    return bool(s[0] <= _COLLINEAR * s[-1])
+    s, _ = _axes(X @ standardiser(X))
+    return bool(s[-1] <= _COLLINEAR * s[0])
 
 
 def least_squares(X: np.ndarray, y: np.ndarray) -> np.ndarray:
-    """Coefficients of ``y`` on ``X``, whatever the columns' units."""
+    """Coefficients of ``y`` on ``X``, accurate next to columns with large units."""
     T = standardiser(X)
     return T @ np.linalg.lstsq(X @ T, y, rcond=None)[0]
 
 
 class LinearRegression(linear_model.LinearRegression):
-    """scikit-learn's least squares, made independent of the columns' units.
+    """scikit-learn's least squares, made independent of large units.
 
     Recent versions drop directions below 1e-6 of the largest (``tol``), so
     next to a balance in the millions they would ignore every ordinary column.
@@ -102,8 +118,7 @@ class LinearRegression(linear_model.LinearRegression):
 
     def fit(self, X: Any, y: Any, sample_weight: Any = None) -> LinearRegression:
         X = np.asarray(X, dtype=float)
-        sd = X.std(axis=0)
-        scale = 1 / np.where(sd > 1e-12 * np.abs(X).max(axis=0), sd, 1.0)
+        scale = column_scale(X - X.mean(axis=0))
         super().fit(X * scale, y, sample_weight)
         self.coef_ = self.coef_ * scale
         return self

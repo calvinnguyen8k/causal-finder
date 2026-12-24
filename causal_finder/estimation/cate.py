@@ -520,6 +520,7 @@ class DRLearner(_MetaLearner):
         self.cov_ = {}
         linear = isinstance(self.final_model, str) and self.final_model == "linear"
         Z = self._Z(self.V_) if linear else None
+        self.basis_ = T = standardiser(Z) if linear else None  # cov_ is that of the coefficients on Z @ basis_
         for k in self.arms_:
             phi = self._pseudo(k, self.control_)
             self.pseudo_[k] = phi
@@ -528,10 +529,9 @@ class DRLearner(_MetaLearner):
             if linear:
                 beta = self._beta(fm)
                 r = phi - Z @ beta
-                T = standardiser(Z)
                 Zs = Z @ T
                 bread = gram_inverse(Zs)
-                self.cov_[k] = T @ bread @ (Zs.T * r**2) @ Zs @ bread @ T.T
+                self.cov_[k] = bread @ (Zs.T * r**2) @ Zs @ bread
         self.linear_ = linear
 
     def _Z(self, V: np.ndarray) -> np.ndarray:
@@ -549,7 +549,7 @@ class DRLearner(_MetaLearner):
     def _se(self, ks):
         if not self.linear_:
             return None
-        Z = self._Z(self.V_)
+        Z = self._Z(self.V_) @ self.basis_
         return np.column_stack([np.sqrt(np.einsum("ij,jk,ik->i", Z, self.cov_[k], Z)) for k in ks])
 
     def _se_contrast(self, a, b):
@@ -558,7 +558,7 @@ class DRLearner(_MetaLearner):
         if self.control_ not in (a, b):
             return None  # the two arms' fits share units; their covariance is not tracked
         k = a if b == self.control_ else b
-        Z = self._Z(self.V_)
+        Z = self._Z(self.V_) @ self.basis_
         return np.sqrt(np.einsum("ij,jk,ik->i", Z, self.cov_[k], Z))
 
     def predict_interval(self, data: Any, arm: Any = None, level: float = 0.95) -> pd.DataFrame:
@@ -570,7 +570,7 @@ class DRLearner(_MetaLearner):
         if k == self.control_:
             raise ValueError("the control arm has no effect against itself")
         V, _ = self._encode_new(data)
-        Z = self._Z(V)
+        Z = self._Z(V) @ self.basis_
         est = self._predict_arm(k, V, V)
         se = np.sqrt(np.einsum("ij,jk,ik->i", Z, self.cov_[k], Z))
         z = stats.norm.ppf(0.5 + level / 2)
@@ -583,7 +583,7 @@ class DRLearner(_MetaLearner):
             raise ValueError("coefficients exist only with final_model='linear'")
         k = self.prep_.arm_code(arm)
         beta = self._beta(self.models_[k])
-        se = np.sqrt(np.diag(self.cov_[k]))
+        se = np.sqrt(np.diag(self.basis_ @ self.cov_[k] @ self.basis_.T))
         return pd.DataFrame({"coef": beta, "se": se}, index=["intercept", *self.modifier_features_])
 
     def _ate(self, query: ATE) -> Result:

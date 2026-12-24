@@ -39,7 +39,7 @@ from ..core.base import Estimator
 from ..core.campaign import FactorialCampaign
 from ..core.crossfit import predict_out_of_fold
 from ..core.data import CausalData
-from ..core.design import design_matrix
+from ..core.design import centred, design_matrix
 from ..core.graph import Graph
 from ..core.query import CampaignEffects, Query
 from ..core.result import Assumption, Check, Diagnostics, Result, Status
@@ -352,7 +352,7 @@ class CampaignEstimator(Estimator):
             if lin:
                 rows = r == 1
                 Xc = np.zeros_like(self.Xadj_)
-                Xc[rows] = self.Xadj_[rows] - self.Xadj_[rows].mean(axis=0)
+                Xc[rows] = centred(self.Xadj_[rows])
                 cov.append(Xc)
             else:
                 cov.append(np.zeros((len(r), 0)))
@@ -428,7 +428,7 @@ class CampaignEstimator(Estimator):
         g = self.groups_[rows] if self.groups_ is not None else None
         W = np.ones((len(y), 1))
         if self.Xadj_.shape[1]:
-            W = np.column_stack([W, self.Xadj_[rows] - self.Xadj_[rows].mean(axis=0)])
+            W = np.column_stack([W, centred(self.Xadj_[rows])])
         ct = "HC1" if self.cov_type == "HC2" else self.cov_type
         fs = first_stage(d, z, W, ct, g)
         out = {"first_stage_F": fs["F"], "itt_contact": float(fs["coef"][0]), "ar": None}

@@ -16,9 +16,10 @@ from causal_finder.discovery import Granger
 from causal_finder.discovery.lingam import prune
 from causal_finder.estimation import AIPW, DRLearner, RegressionAdjustment, RLearner, TwoStageLS
 from causal_finder.estimation.iv import first_stage
-from causal_finder.experiments import CampaignEstimator, CampaignPlan
+from causal_finder.experiments import CampaignEstimator, CampaignPlan, cuped
 from causal_finder.futures import ScenarioSimulator
 from causal_finder.simulate.mechanisms import Gaussian, Linear
+from causal_finder.validate import linear_sensitivity
 
 
 @pytest.fixture(autouse=True)
@@ -227,3 +228,67 @@ def test_long_data():
     X = rng.uniform(size=(1_000_000, 2)) + 3
     y = X @ [1.0, 1.0] + rng.uniform(size=len(X))
     assert prune(y, X * [1e9, 1.0], "ttest", 0.01) * [1e9, 1.0] == pytest.approx([1.0, 1.0], abs=0.01)
+
+
+# --------------------------------------------------------------------------- what the rescaling must not break
+def test_a_covariate_that_is_constant_within_an_arm_is_ignored():
+    rng = np.random.default_rng(0)
+    n = 4_000
+    f = pd.DataFrame({"arm": np.repeat(["a", "b"], n // 2), "z": rng.integers(0, 2, n), "x": rng.normal(size=n)})
+    f["group"] = np.where(f["z"] == 1, "campaign", "holdout")
+    f["y"] = f["z"] + f["x"] + rng.normal(size=n)
+    design = cf.FactorialCampaign("arm", "group")
+
+    def itt(frame, covariates):
+        est = CampaignEstimator(design, estimands=("itt",), adjust="lin")
+        t = est.fit(cf.CausalData(frame, outcome="y", covariates=covariates)).estimate().table()
+        return t[["estimate", "se"]].to_numpy().ravel()
+
+    expected = itt(f, ["x"])
+    for fixed in (0.1, 0.1e9, np.where(f["arm"] == "a", 0.1, 0.7)):
+        assert itt(f.assign(fixed=fixed), ["x", "fixed"]) == pytest.approx(expected, rel=1e-9)
+    by_group = f.assign(fixed=np.where(f["z"] == 1, 0.3, 0.1))
+    data = cf.CausalData(by_group, outcome="y", covariates=["x", "fixed"])
+    alone = cuped(data, covariates=["x"], groups="group").effect
+    assert cuped(data, groups="group").effect == pytest.approx(alone, rel=1e-9)
+
+
+def test_a_small_difference_between_two_large_covariates_still_adjusts():
+    """A total before and after a small change: the change confounds."""
+    rng = np.random.default_rng(0)
+    n = 3_000
+    total, change, z = rng.normal(size=n), rng.normal(size=n), rng.normal(size=n)
+    t = (change + z + rng.normal(size=n) > 0).astype(int)
+    y = t + 3 * change + rng.normal(size=n)
+    f = pd.DataFrame({"t": t, "y": y, "z": z, "before": total, "after": total + 1e-6 * change})
+    data = cf.CausalData(f, treatment="t", outcome="y", covariates=["before", "after"])
+    for est in (RegressionAdjustment(), TwoStageLS("z")):
+        r = est.fit(data).estimate()
+        assert "collinearity" not in r.diagnostics
+        assert abs(r.estimate - 1) < 4 * r.uncertainty.se < 0.5
+    direct = np.linalg.lstsq(np.column_stack([t, np.ones(n), total, change]), y, rcond=None)[0][0]
+    assert linear_sensitivity(data).estimate == pytest.approx(direct, rel=1e-6)
+
+
+def test_intervals_of_the_cate_far_from_zero():
+    def se(offset):
+        f = two_covariates(1.0).frame.assign(act=lambda d: np.round(d["act"], 3) + offset)
+        data = cf.CausalData(f, treatment="t", outcome="y", covariates=["balance", "act"])
+        est = DRLearner(outcome_model="linear", final_model="linear", random_state=0).fit(data)
+        return est.predict_interval(data)["se"].to_numpy()
+
+    small = se(0.0)
+    for offset in (2e7, 1e8, 1e9):
+        assert se(offset) == pytest.approx(small, rel=1e-4)
+
+
+def test_no_first_stage_is_not_rescaled_into_one():
+    data = two_covariates(1.0).frame.assign(z=0.3)
+    est = TwoStageLS("z").fit(cf.CausalData(data, treatment="t", outcome="y", covariates=["act"]))
+    assert abs(est.estimate().estimate) < 10 and est.first_["F"] == 0
+    # every holdout was contacted: assignment changed nothing
+    f = world(1.0).assign(contacted=1)
+    r = CampaignEstimator(cf.FactorialCampaign("arm", "group", "contacted")).fit(cf.CausalData(f, outcome="y"))
+    r = r.estimate()
+    assert r.arms["first_stage_F"].to_list() == [0.0]
+    assert [c.status.value for c in r.diagnostics if c.name.startswith("first_stage")] == ["warn"]

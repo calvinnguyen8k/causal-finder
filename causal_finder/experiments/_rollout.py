@@ -263,7 +263,7 @@ class RolloutFit:
         c, worst = self.arms[arm], np.inf
         for p1, p0 in product(c.rate_ends(self.theta, "campaign"), c.rate_ends(self.theta, "holdout")):
             d, se = p1[0] - p0[0], standard_error(p1[1] - p0[1], self.V)
-            if not d > 0:
+            if not d > 1e-12:
                 return 0.0
             worst = min(worst, (d / se) ** 2 if se > 0 else np.inf)
         return float(worst)

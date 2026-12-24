@@ -30,7 +30,7 @@ from scipy import optimize, stats
 
 from ..core.base import Estimator
 from ..core.data import CausalData
-from ..core.design import design_matrix, gram_inverse, standardiser
+from ..core.design import design_matrix, gram_inverse, least_squares, standardiser
 from ..core.graph import Graph
 from ..core.query import ATE, Query
 from ..core.result import Assumption, Check, Diagnostics, EffectResult, Result, Uncertainty
@@ -124,8 +124,11 @@ def first_stage(
     """Coefficients of the excluded instruments on ``d`` and their robust Wald F statistic."""
     Z = Z.reshape(len(d), -1)
     m = Z.shape[1]
+    own = np.abs(Z - W @ least_squares(W, Z)).max(axis=0) > 1e-10 * np.abs(Z).max(axis=0)
+    Z = np.where(own, Z, 0.0)  # an instrument that the covariates fix has no strength of its own
     fit = ols(d, np.column_stack([Z, W]), cov_type, groups)
     b, V = fit["beta"][:m], fit["cov"][:m, :m]
+    b = np.where(np.abs(b) * np.abs(Z).max(axis=0) > 1e-12 * np.abs(d).max(), b, 0.0)  # else no effect but rounding
     return {"coef": b, "cov": V, "F": _wald(b, V) / m, "m": m}
 
 

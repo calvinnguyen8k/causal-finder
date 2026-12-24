@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 
 from ..core.data import CausalData
-from ..core.design import least_squares
+from ..core.design import centred, least_squares
 
 
 @dataclass(frozen=True)
@@ -119,7 +119,7 @@ def cuped(
     Xw, yw = X.astype(float).copy(), y.copy()
     for lv in pd.unique(g):
         rows = g == lv
-        Xw[rows] -= X[rows].mean(axis=0)
+        Xw[rows] = centred(X[rows])
         yw[rows] -= y[rows].mean()
     theta = least_squares(Xw, yw)
     adjusted = y - (X - X.mean(axis=0)) @ theta
