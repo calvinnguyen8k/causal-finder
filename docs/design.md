@@ -2484,13 +2484,18 @@ details.
   True/False column. Zeros alone could also be an amount, whose spread nobody
   knows, so then the guardrail is `"unclear"`, as for every amount or ratio
   without spread in a group.
-- A finding on a 0/1 metric has to pass two tests: with each group's own spread,
-  and with the spread if both groups had the same rate. Each alone fails for rare
-  events with an uneven split, one on low counts and the other on high ones: up to
-  3.7 and 4.1 times the promised false findings in 216 cases computed exactly
-  (rates of 0.05% to 99.9%, 500 to 20,000 customers, splits from 50/50 to 95/5).
-  Both together gave at most 1.04 times. With equal groups it changes nothing.
-- `relative_error[metric]` looks at every group, not only the control.
+- A finding has to pass two tests: Welch's, with each group's own spread, and
+  Student's, with equal spread. Each alone fails for rare events with an uneven
+  split, one on low counts and the other on high ones. For 0/1 metrics each gave up
+  to 3.7 and 4.1 times the promised false findings in 108 cases at two levels,
+  computed exactly (rates of 0.05% to 99.9%, 500 to 20,000 customers, splits from
+  50/50 to 95/5); both together at most 1.07 times. For amounts and ratios with
+  about 5 active customers in the smaller group, Welch's test alone gave false
+  findings in 14% and 20% of 4,000 simulated tests, both together in 0.2% and 6%.
+  With equal groups it changes nothing; with uneven ones it costs power if the
+  smaller group has the smaller spread.
+- `relative_error[metric]` looks at every group, not only the control. If it warns
+  for a primary metric, the reason of a "go" or "no go" says so.
 - Intervals and tests use Student's t with Welch's degrees of freedom for
   customers too, not only for clusters. In a large test it makes no difference;
   in small segments the normal distribution gave false findings.

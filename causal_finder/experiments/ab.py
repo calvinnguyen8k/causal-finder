@@ -174,6 +174,7 @@ class ABResult(Result):
             found = {f: list(s.index[s == f]) for s in (primary, guard) for f in s.unique() if f != "unclear"}
             unclear = {role: list(s.index[s == "unclear"]) for role, s in (("primary", primary), ("guardrail", guard))}
             broken = self._problems(v)
+            rare = [m for m in primary.index if self.diagnostics[f"relative_error[{m}]"].status is Status.WARN]
             bad = [f"{m} got worse" for m in found.get("got worse", [])]
             bad += [f"guardrail {m} is breached" for m in found.get("breached", [])]
             improved = ", ".join(found.get("improved", []))
@@ -188,6 +189,8 @@ class ABResult(Result):
                 verdict = "cannot say"
                 why = [f"{improved} improved"] if improved else ["no clear effect on " + ", ".join(unclear["primary"])]
                 why += [f"guardrail {m} is unclear" for m in unclear["guardrail"]]
+            if rare and verdict in ("go", "no go"):
+                why = [*why, f"{', '.join(rare)} rests on few events or customers, see the relative_error check"]
             rows.append((v, verdict, "; ".join(why)))
         return pd.DataFrame(rows, columns=["variant", "verdict", "reason"]).set_index("variant")
 
@@ -196,7 +199,9 @@ class ABResult(Result):
         out = []
         if self.diagnostics["group_sizes"].status is Status.WARN:
             out.append("the group sizes do not match the plan")
-        balance = self.diagnostics[f"balance[{variant}]"]
+        # By position: pandas may show a group's name differently in the index, such as 1 as 1.0.
+        balance = [c for c in self.diagnostics if c.name.startswith("balance[")]
+        balance = balance[self.estimate.index.unique("variant").get_loc(variant)]
         if balance.status is Status.WARN and balance.value["clear_smd"] > SMD_THRESHOLD:
             out.append("the groups differed before the test")
         return out
@@ -533,7 +538,7 @@ class ABTest(Estimator):
                 leverage[:, j] = np.einsum("ij,jk,ik->i", D, bread, D)
                 if (y == y[0]).all():  # no conversions, say: exactly 0, also next to a customer with leverage 1
                     leverage[:, j] = resid[:, j] = 0.0
-                elif (resid[:, j] ** 2).sum() <= 1e-18 * ((y - y.mean()) ** 2).sum():
+                elif np.sqrt((resid[:, j] ** 2).mean()) <= max(1e-9 * y.std(), 1e-14 * np.abs(y).max()):
                     resid[:, j] = np.nan  # the covariates explain it exactly: what is left is rounding, not an error
             if self.cluster_ is None:
                 V = hc2(np.hsplit(weights, Y.shape[1]), list(resid.T), list(leverage.T))
@@ -648,6 +653,7 @@ class ABTest(Estimator):
         for a 0/1 metric each group gets at least the spread it would have if the
         harm were exactly the margin, given the other group's rate. This keeps
         the promised level for rare events, for "holds" and "breached" alike.
+        Other metrics have to pass with equal spread too, as findings do.
         """
         rows = []
         level = 1 - (1 - self.level) / (len(self.groups_) - 1)
@@ -664,13 +670,19 @@ class ABTest(Estimator):
                     margin, weight = m.relative_margin * abs(a), 1 - sign * (-1 if a < 0 else 1) * m.relative_margin
                 distance = sign * (b - a) + margin
                 known = min(self.means_[g].value(idx)[1] for g in (0, v)) > 0
+                spreads = [(va, vb), self._equal_spread(va, vb, v)]
                 if m.columns[0] in self.yes_no_ and isinstance(m, Metric):
                     known = True
                     control_rate = b + sign * margin if m.margin is not None else b / max(weight, 1e-12)
-                    va = np.maximum(va, self._spread_at(control_rate, idx[0], 0, v))
-                    vb = np.maximum(vb, self._spread_at(a - sign * margin, idx[0], v, 0))
-                va *= weight**2
-                half = stats.t(self._dof(va, vb, v)).ppf(0.5 + level / 2) * np.sqrt(va + vb)
+                    at_margin = (
+                        self._spread_at(control_rate, idx[0], 0, v),
+                        self._spread_at(a - sign * margin, idx[0], v, 0),
+                    )
+                    spreads = [np.maximum((va, vb), at_margin)]
+                half = 0.0
+                for x, y in spreads:
+                    x = weight**2 * x
+                    half = np.maximum(half, stats.t(self._dof(x, y, v)).ppf(0.5 + level / 2) * np.sqrt(x + y))
                 lo, hi = distance - half, distance + half
                 # Without spread in a group, its error is not known: too little to call anything safe.
                 finding = "holds" if lo > 0 and known else "breached" if hi < 0 and va + vb > 0 else "unclear"
@@ -746,7 +758,7 @@ class ABTest(Estimator):
                 for v in range(1, len(self.groups_)):
                     key = {"segment": str(c), "value": value, "metric": m.name, "variant": self.groups_[v]}
                     _, va, _, vb = part._compare(idx, v)
-                    var = np.maximum(va + vb, sum(part._variances_if_equal(idx, v) or (0.0,)))
+                    var = np.maximum(va + vb, sum(part._equal_spread(va, vb, v)))
                     rows.append({**key, **part._effect(idx, v), "dof": part._dof(va, vb, v), "var": var})
             for problem in own:
                 weak.setdefault(problem, []).append(f"{c} = {value}")
@@ -815,7 +827,7 @@ class ABTest(Estimator):
         """
         (a, va), (b, vb) = ((means or self.means_)[g].value(idx) for g in (0, v))
         if va == vb == 0:
-            if abs(b - a) <= 1e-9 * max(abs(a), abs(b)):
+            if abs(b - a) <= 1e-6 * max(abs(a), abs(b)):
                 return a, 0.0, a, 0.0  # the same constant, up to rounding
             n, m = self.size_[0], self.size_[v]
             return a, (b - a) ** 2 * m / (n + m) ** 2, b, (b - a) ** 2 * n / (n + m) ** 2
@@ -839,8 +851,8 @@ class ABTest(Estimator):
         q = dist.ppf(0.5 + (self.level if level is None else level) / 2)
         est, se = b - a, float(np.sqrt(va + vb))
         p = float(2 * dist.sf(abs(est) / se)) if se > 0 else float("nan")
-        same = self._variances_if_equal(idx, v)
-        if se > 0 and same is not None:
+        if se > 0:
+            same = self._equal_spread(va, vb, v)
             p = np.maximum(p, float(2 * stats.t(self._dof(*same, v)).sf(abs(est) / np.sqrt(sum(same)))))
         lift = lift_se = float("nan")
         if a != 0:
@@ -858,17 +870,16 @@ class ABTest(Estimator):
             "lift_ci_high": lift + q * lift_se,
         }
 
-    def _variances_if_equal(self, idx: tuple[int, ...], v: int) -> tuple[float, float] | None:
-        """For a 0/1 metric, the two groups' variances if both had the rate of all their customers together.
+    def _equal_spread(self, va: float, vb: float, v: int) -> tuple[float, float]:
+        """The two variances if every customer had the same spread, as in Student's t test.
 
-        A small group that shows few events by luck has too small a variance
-        of its own, and one that shows more than its share is judged too
-        strictly by this one. So a finding has to pass both.
+        By luck a small group can show few events or active customers. Its own
+        variance is then too small. This one is too small if it shows more than
+        its share. So a finding has to pass with both.
         """
-        if len(idx) > 1 or self.columns_[idx[0]] not in self.yes_no_:
-            return None
-        rate = self.Y_[np.isin(self.code_, (0, v)), idx[0]].mean()
-        return self._spread_at(rate, idx[0], 0, v), self._spread_at(rate, idx[0], v, 0)
+        n, m = self.size_[0], self.size_[v]
+        spread = (n**2 * va + m**2 * vb) / (n + m)
+        return spread / n, spread / m
 
     # ------------------------------------------------------------------ checks
     def _group_size_check(self) -> Check:

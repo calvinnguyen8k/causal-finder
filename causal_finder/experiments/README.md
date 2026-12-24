@@ -454,9 +454,10 @@ With your own data, pass the covariates measured **before** the test:
 - **Table:** one row per metric and variant, with `control_value`,
   `variant_value`, the difference (`estimate`, `se`, `ci_low`, `ci_high`,
   `p_value`) and the relative change (`lift`, `lift_ci_low`, `lift_ci_high`).
-  These are per row. `finding` allows for the number of rows, see below. For a
-  rare yes/no metric and groups of very different sizes, `p_value` can be larger
-  than the interval suggests: the interval alone would give false findings.
+  These are per row. `finding` allows for the number of rows, see below. With
+  groups of very different sizes, `p_value` can be larger than the interval
+  suggests: for metrics that rest on few customers, the interval alone would
+  give false findings.
 - **Ratios:** customers were randomised, not transactions. Treating each
   transaction as independent gives errors that are too small; here each
   customer's contribution is used. The numerator and denominator are reported

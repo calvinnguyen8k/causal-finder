@@ -117,7 +117,7 @@ def test_relative_margin_is_the_same_harm_when_the_control_is_negative(better, s
 
 @pytest.mark.parametrize("rate, sizes", [(0.03, (900, 100)), (0.05, (100, 900)), (0.01, (900, 100))])
 def test_a_rare_event_with_the_same_rate_is_rarely_a_finding(rate, sizes):
-    """Promised: 2.5% per direction. The groups' own spread alone fails the first two, that of equal rates the last."""
+    """Promised: 2.5% per direction. The groups' own spread alone fails the first two, equal spread the last."""
     f = pd.DataFrame({"variant": np.repeat(["control", "offer"], sizes)})
     test = ABTest("variant", "control", [Metric("event")])
     found = {"improved": 0.0, "got worse": 0.0, "unclear": 0.0}
@@ -128,6 +128,22 @@ def test_a_rare_event_with_the_same_rate_is_rarely_a_finding(rate, sizes):
             finding = test.fit(cf.CausalData(f, covariates=[])).estimate().table()["finding"].item()
             found[finding] += likely[0][i] * likely[1][j]
     assert found["improved"] <= 0.026 and found["got worse"] <= 0.026
+
+
+@pytest.mark.slow
+def test_amounts_from_few_active_customers_are_rarely_a_finding():
+    """No effect, 5% of the customers active, a 95/5 split: each group's own spread alone gives 14% and 20%."""
+    rng, reps, n = np.random.default_rng(0), 1_500, 2_000
+    f = pd.DataFrame({"variant": np.repeat(["control", "offer"], [1_900, 100])})
+    test = ABTest("variant", "control", [Metric("fees")], secondary=[FEE])
+    found = np.zeros(2)
+    for _ in range(reps):
+        f["transactions"] = rng.poisson(3, n) * (rng.random(n) < 0.05)
+        f["fees"] = np.where(f["transactions"] > 0, rng.gamma(f["transactions"] + 1e-9), 0.0)
+        if f["transactions"][1_900:].any():
+            t = test.fit(cf.CausalData(f, covariates=[])).estimate().table()
+            found += t.loc[["fees", FEE.name], "p_value"].to_numpy() < 0.05
+    assert found[0] / reps < 0.03 and found[1] / reps < 0.08
 
 
 def test_a_guardrail_without_events_holds_only_in_a_large_test():
@@ -532,6 +548,35 @@ def test_generators_are_refused(name):
     """The second fit would find them empty, and a guardrail would silently be gone."""
     with pytest.raises(TypeError, match=name):
         run(rare(1, 1), **{name: (m for m in [SAFE])})
+
+
+def test_a_nearly_constant_ratio_is_no_finding():
+    rng = np.random.default_rng(0)
+    f = pd.DataFrame({"variant": np.repeat(["control", "offer"], 1_000), "amount": rng.normal(1e5, 1e4, 2_000)})
+    f["fee"] = (0.02 * f["amount"]).round(2)  # 2% for everyone, rounded to cents
+    assert run(f, [Ratio("fee", "amount")]).row("fee / amount", "offer")["finding"] == "unclear"
+
+
+@pytest.mark.parametrize("size", [0.0, 1e9, 1e12])
+def test_an_exact_fit_is_no_finding_for_large_values(size):
+    rng = np.random.default_rng(1)
+    f = pd.DataFrame({"variant": np.repeat(["control", "offer"], 1_000), "before": size + rng.normal(0, 100, 2_000)})
+    f["balance"] = f["before"] * 1.0
+    res = run(f, [Metric("balance")], covariates=["before"], adjust="lin")
+    assert res.row("balance", "offer")["finding"] == "unclear"
+
+
+def test_the_verdict_says_when_it_rests_on_few_events():
+    v, why = verdict(run(rare(2, 20), [Metric("event")]))
+    assert v == "go" and "event rests on few events" in why
+
+
+def test_group_names_of_mixed_types():
+    f = ab_test(n=4_000, shares={"control": 0.4, "a": 0.3, "b": 0.3}, random_state=0).data.frame
+    f["variant"] = pd.Series([{"control": 0, "a": 1, "b": 2.5}[x] for x in f["variant"]], index=f.index, dtype=object)
+    res = ABTest("variant", 0, CONVERTED).fit(cf.CausalData(f, covariates=["pre_transactions"])).estimate()
+    assert len(res.verdict()) == 2
+    json.loads(res.to_json())
 
 
 def test_dates_as_group_names():
