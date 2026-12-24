@@ -40,3 +40,20 @@ def design_matrix(data: CausalData, columns: Iterable[Hashable]) -> tuple[np.nda
     if not parts:
         return np.zeros((len(frame), 0)), []
     return np.hstack(parts), names
+
+
+def column_scale(X: np.ndarray) -> np.ndarray:
+    """Factors that bring large columns down to a root mean square of 1; smaller columns keep theirs."""
+    return 1 / np.maximum(1.0, np.sqrt(np.mean(X**2, axis=0)))
+
+
+def gram_inverse(X: np.ndarray) -> np.ndarray:
+    """Pseudo-inverse of ``X.T @ X`` that does not depend on large units.
+
+    ``pinv`` treats directions below about 1e-15 of the largest as empty.
+    Next to a balance of 1e8 (its square is 1e16) that is the constant, so
+    the columns are scaled first.
+    """
+    scale = column_scale(X)
+    Xs = X * scale
+    return np.linalg.pinv(Xs.T @ Xs) * np.outer(scale, scale)

@@ -28,6 +28,7 @@ import numpy as np
 from ..core.base import Estimator
 from ..core.crossfit import predict_out_of_fold
 from ..core.data import CausalData
+from ..core.design import column_scale, gram_inverse
 from ..core.graph import Graph
 from ..core.query import ATE, Query
 from ..core.random import check_random_state
@@ -127,10 +128,10 @@ class RegressionAdjustment(Estimator):
                 raise ValueError(
                     f"arm {prep.arms[k]!r} has {Zk.shape[0]} units for {Zk.shape[1]} coefficients; use fewer covariates"
                 )
-            G = Zk.T @ Zk
-            if np.linalg.matrix_rank(G) < G.shape[0]:
+            Zs = Zk * column_scale(Zk)
+            if np.linalg.matrix_rank(Zs.T @ Zs) < Zs.shape[1]:
                 self.rank_deficient_.append(prep.arms[k])
-            Ginv = np.linalg.pinv(G)
+            Ginv = gram_inverse(Zk)
             self.coef_[k] = Ginv @ Zk.T @ prep.y[m]
             self.bread_[k] = Ginv
         self.Z_ = Z

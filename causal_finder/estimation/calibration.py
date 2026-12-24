@@ -27,6 +27,7 @@ import pandas as pd
 from scipy import stats
 
 from ..core.data import CausalData
+from ..core.design import gram_inverse
 from ..core.graph import Graph
 from ..core.random import check_random_state
 from ..core.result import Check, Result, check_no_leakage
@@ -92,7 +93,7 @@ def cate_calibration(
     # best linear predictor with heteroskedasticity-robust errors
     sc = scores - scores.mean()
     Z = np.column_stack([np.ones(len(sc)), sc])
-    bread = np.linalg.pinv(Z.T @ Z)
+    bread = gram_inverse(Z)
     beta = bread @ Z.T @ phi
     r = phi - Z @ beta
     cov = bread @ (Z.T * r**2) @ Z @ bread

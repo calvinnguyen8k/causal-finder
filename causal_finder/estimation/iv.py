@@ -30,7 +30,7 @@ from scipy import optimize, stats
 
 from ..core.base import Estimator
 from ..core.data import CausalData
-from ..core.design import design_matrix
+from ..core.design import design_matrix, gram_inverse
 from ..core.graph import Graph
 from ..core.query import ATE, Query
 from ..core.result import Assumption, Check, Diagnostics, EffectResult, Result, Uncertainty
@@ -78,7 +78,7 @@ def sandwich(
 
 def ols(y: np.ndarray, X: np.ndarray, cov_type: str = "HC1", groups: np.ndarray | None = None) -> dict:
     """Least squares with a robust covariance; ``X`` includes the constant."""
-    bread = np.linalg.pinv(X.T @ X)
+    bread = gram_inverse(X)
     beta = bread @ X.T @ y
     resid = y - X @ beta
     lev = np.einsum("ij,jk,ik->i", X, bread, X) if cov_type == "HC2" and groups is None else None
@@ -105,9 +105,9 @@ def tsls(
         raise ValueError("need at least as many instruments as endogenous variables")
     X = np.column_stack([D, W])
     Zf = np.column_stack([Z, W])
-    proj = np.linalg.pinv(Zf.T @ Zf) @ Zf.T @ X
+    proj = gram_inverse(Zf) @ Zf.T @ X
     Xh = Zf @ proj
-    bread = np.linalg.pinv(Xh.T @ Xh)
+    bread = gram_inverse(Xh)
     beta = bread @ Xh.T @ y
     resid = y - X @ beta
     cov = sandwich(Xh, resid, bread, cov_type, groups)
@@ -188,7 +188,7 @@ def anderson_rubin(
     m = Z.shape[1]
     Zf = np.column_stack([Z, W])
     k = Zf.shape[1]
-    bread = np.linalg.pinv(Zf.T @ Zf)
+    bread = gram_inverse(Zf)
     a = (bread @ Zf.T @ y)[:m]
     b = (bread @ Zf.T @ d)[:m]
     uy = y - Zf @ (bread @ Zf.T @ y)

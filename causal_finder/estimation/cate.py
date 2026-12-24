@@ -34,6 +34,7 @@ from sklearn.base import clone
 from ..core.base import Estimator
 from ..core.crossfit import predict_out_of_fold
 from ..core.data import CausalData
+from ..core.design import gram_inverse
 from ..core.graph import Graph
 from ..core.query import ATE, CATE, Query, Uplift
 from ..core.random import check_random_state
@@ -529,7 +530,7 @@ class DRLearner(_MetaLearner):
             if linear:
                 beta = self._beta(fm)
                 r = phi - Z @ beta
-                bread = np.linalg.pinv(Z.T @ Z)
+                bread = gram_inverse(Z)
                 self.cov_[k] = bread @ (Z.T * r**2) @ Z @ bread
         self.linear_ = linear
 

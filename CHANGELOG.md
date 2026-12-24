@@ -12,6 +12,15 @@
 - `cf.simulate.worlds.ab_test`: a simulated A/B test with exactly known effects
   on rates, counts, amounts and a ratio.
 
+### Fixed
+- Covariates with very large values (above about 1e7, such as balances in a
+  currency with large numbers) gave wrong results without a clear warning.
+  `CampaignEstimator` with `adjust="lin"` (or `"cupac"` on such an outcome)
+  could report an effect of 0 with a standard error of 0; `TwoStageLS`,
+  `RegressionAdjustment` and the linear final model of the CATE learners lost
+  the adjustment or their standard errors. Results now do not depend on a
+  covariate's units. Other results change only by rounding.
+
 ## 0.4.0 (2026-12-23)
 
 Campaign tests whose holdouts were contacted anyway: what a rollout would
