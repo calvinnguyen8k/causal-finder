@@ -357,6 +357,9 @@ class ABTest(Estimator):
         if self.missing == "indicator":
             data, covs = fill_missing(data, covs)
         self.X_, self.cov_names_ = design_matrix(data, covs)
+        for name, x in zip(self.cov_names_, self.X_.T, strict=True):
+            if not np.isfinite(x).all():
+                raise ValueError(f"covariate {name!r} has infinite values")
         self.data_, self.segments_ = data, list(self.segments)
         if len({str(c) for c in self.segments_}) < len(self.segments_):
             raise ValueError("a segment is listed twice")

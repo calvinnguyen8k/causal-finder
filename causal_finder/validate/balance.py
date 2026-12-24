@@ -46,8 +46,8 @@ def standardized_mean_differences(
 
 def balance_check(smd: pd.Series, name: str = "balance", weighted: bool = True) -> Check:
     """Warn when any absolute standardised mean difference exceeds :data:`SMD_THRESHOLD`."""
-    if smd.empty:
-        return Check(name, "not_run", None, message="no covariates to check")
+    if smd.isna().all():  # also when there is no column
+        return Check(name, "not_run", None, message="no covariates to check, or an arm without units")
     worst = smd.abs().idxmax()
     value = float(smd.abs().max())
     what = "after weighting" if weighted else "between arms"

@@ -516,7 +516,15 @@ def test_standardised_differences_of_constant_and_empty_groups():
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         empty = cf.validate.standardized_mean_differences(X, ["split", "same", "x"], np.zeros(6, bool), first)
-    assert empty.isna().all()  # not "balanced"
+    assert empty.isna().all()
+    assert cf.validate.balance_check(empty).status.value == "not_run"  # not "balanced"
+
+
+def test_infinite_covariates_are_refused():
+    f = ab_test(n=200, random_state=0).data.frame.astype({"pre_transactions": float})
+    f.loc[f.index[0], "pre_transactions"] = np.inf
+    with pytest.raises(ValueError, match="pre_transactions"):
+        run(f, covariates=["pre_transactions"])
 
 
 @pytest.mark.parametrize("name", ["primary", "secondary", "guardrails", "segments"])
