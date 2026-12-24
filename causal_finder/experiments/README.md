@@ -113,7 +113,7 @@ res = CampaignEstimator(design, adjust="lin").fit(data).estimate()
 `who_contaminated[arm]` (contaminated holdouts differ from clean ones),
 `first_stage[arm]`, `holdout_balance[arm]`, `sample_ratio[arm]` (holdout
 share differs from plan), `contamination_gap`, `cace_interaction`,
-`arm_overlap`, `timing`, `clusters` (with `cluster=`: fewer than 20 in a group).
+`arm_overlap`, `timing`, `clusters` (with `cluster=`: fewer than 20 in a group, or fewer than 20 equal ones would tell as much).
 
 ```python
 print(res.diagnostics.warnings())        # the checks that warned
@@ -551,8 +551,9 @@ With your own data, pass the covariates measured **before** the test:
   - customers without activity were left out: those who transacted are a
     selected group. Give them zeros. Missing metric values raise an error.
   - you look at the results every day and stop when they look good.
-  - a group has few clusters: intervals are too narrow (`clusters` warns below
-    20 in a group).
+  - a group has few clusters, or one far larger than the others: intervals are
+    very wide or somewhat too narrow (`clusters` warns below 20 equal ones in a
+    group).
   - you read an adjusted interval as one for all future customers although the
     effect differs a lot between customers: it is for the customers in the test.
   - the metric is very rare: lifts and ratios are unreliable

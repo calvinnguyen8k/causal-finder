@@ -89,9 +89,14 @@
   branches as clusters, 95% intervals of the comparison rows held the truth in
   about 63% of tests, and balanced groups could be called "do not use". If whole
   clusters were assigned, the planned holdout share may be of clusters or of
-  customers. A new
-  `clusters` check warns below 20 in a group, and one cluster in a group is an
-  error.
+  customers, and a holdout group with clearly smaller clusters is a mismatch. A
+  new `clusters` check warns below 20 in a group, and one cluster in a group is
+  an error.
+- Clusters of very unequal size count as fewer, in `CampaignEstimator`, `ABTest`
+  and `TwoStageLS`. With one branch of 1,000 customers next to 24 of 20 in each
+  group, 95% intervals of the ITT held the truth in 43% of 300 simulated tests,
+  now in at least 97%. `TwoStageLS` uses the Anderson-Rubin set by default if few
+  clusters decide and the instrument has more than two values.
 - With `cluster=`, covariates are counted against the clusters by the share of
   their variance between clusters, unless assignment varied mostly within them.
   The others are counted against the rows. Rows with a missing cluster are an
@@ -107,7 +112,8 @@
   clusters: with 20 clusters and three instruments a 95% set held the truth in
   75% of simulated datasets, now in 95%; with 2 of 62 clusters at one value of a
   binary instrument, the Wald interval in 66%, now in 99%. A new `clusters` check
-  warns if fewer than 20 clusters decide the estimate. A treatment in very small units no longer makes the set unbounded.
+  warns if fewer than 20 clusters decide the estimate. A
+  treatment in very small units no longer makes the set unbounded.
 - `power(method="simulate")` counts a campaign effect as found when the estimator's
   own interval excludes zero, and `small_cells` warns when a group has fewer than
   50 customers: the formula, a z-test, is too optimistic there.

@@ -10,8 +10,8 @@ from scipy import stats
 import causal_finder as cf
 from causal_finder.core.campaign import FactorialCampaign
 from causal_finder.estimation import TwoStageLS, Wald
-from causal_finder.estimation.iv import anderson_rubin
-from causal_finder.experiments import CampaignEstimator, CampaignPlan, power
+from causal_finder.estimation.iv import anderson_rubin, cluster_factors
+from causal_finder.experiments import ABTest, CampaignEstimator, CampaignPlan, Metric, Ratio, power
 
 DESIGN = FactorialCampaign("arm", "z", contacted="d", holdout=0, campaign=1, planned_holdout_share=0.5)
 
@@ -102,12 +102,17 @@ def test_only_the_arms_a_row_compares_widen_it():
 
 def test_the_sample_ratio_respects_clusters():
     f = branches(np.random.default_rng(2), 10)
-    f = f[(f["z"] == 1) | (f.groupby("branch").cumcount() < 12)]  # holdout branches are smaller, by chance
+    size = np.where(np.arange(40) % 4 < 2, 20, 2)  # some branches are smaller
+    size[[0, 4, 8]] = 2  # and by chance more of the holdouts'
+    f = f[f.groupby("branch").cumcount() < size[f["branch"]]]
     plain, clustered = fit(f), fit(f, cluster="branch")
     assert plain.diagnostics["sample_ratio[a]"].status == "warn"
     assert clustered.diagnostics["sample_ratio[a]"].status == "pass"
     f.loc[f.index[f["branch"] == 1][0], "z"] = 0  # one customer on the wrong side does not undo the clusters
     assert fit(f, cluster="branch").diagnostics["sample_ratio[a]"].status == "pass"
+    lost = branches(np.random.default_rng(2), 100)  # most customers of the holdout branches are missing
+    lost = lost[(lost["z"] == 1) | (lost.groupby("branch").cumcount() < 8)]
+    assert fit(lost, cluster="branch").diagnostics["sample_ratio[a]"].status == "warn"
     # 20 large branches of 200 hold exactly the planned fifth of the customers
     size = np.r_[np.full(20, 225), np.full(180, 100)]
     f = pd.DataFrame({"branch": np.repeat(np.arange(200), size), "arm": "a"})
@@ -120,7 +125,8 @@ def test_the_sample_ratio_respects_clusters():
         res = CampaignEstimator(design, estimands=("itt",), cluster="branch").fit(data).estimate()
         return res.diagnostics["sample_ratio[a]"].status
 
-    assert ratio(0.2) == ratio(0.1) == "pass"  # of customers, or of branches
+    assert ratio(0.2) == "pass"
+    assert ratio(0.1) == "warn"  # the right number of branches, but that they are all large is no chance
     assert ratio(0.5) == "warn"
 
 
@@ -129,10 +135,8 @@ def test_few_clusters_are_named():
     f = branches(g, 6)
     f["y"] += 3.0 * f["z"]
     res = fit(f, cluster="branch")
-    assert res.diagnostics["clusters"].status == "warn" and res.diagnostics["clusters"].value == {
-        "fewest": 6,
-        "most": 6,
-    }
+    assert res.diagnostics["clusters"].status == "warn"
+    assert res.diagnostics["clusters"].value == pytest.approx({"fewest": 6, "most": 6, "effective": 6})
     v = res.verdict()
     assert (
         v.loc["campaign effect (a)", "verdict"] == "adds" and "few clusters" in v.loc["campaign effect (a)", "reason"]
@@ -357,7 +361,7 @@ def test_covariates_of_clusters_cost_nothing_if_the_instrument_varies_within_the
     f["arm"] = "a"
     data = cf.CausalData(f, outcome="y", covariates=["store"])
     row = CampaignEstimator(DESIGN, adjust="lin", cluster="store").fit(data).estimate()
-    assert row.dof["campaign effect (a), ITT"] == 29
+    assert row.dof["campaign effect (a), ITT"] == pytest.approx(29, rel=0.05)  # not every store has as many holdouts
     # an instrument that varies between clusters is charged for w
     f["z"] = (c % 2).astype(int)
     f["d"] = (g.random(len(c)) < 0.1 + 0.8 * f["z"]).astype(int)
@@ -505,3 +509,78 @@ def test_covariates_need_rows_in_the_clusters():
     data = cf.CausalData(f, outcome="y", covariates=names)
     with pytest.raises(ValueError, match="too few to adjust"):
         CampaignEstimator(DESIGN, adjust="lin", cluster="branch").fit(data)
+
+
+def one_big(g, sides, rest=19, big=400):
+    """Whole branches on each side: one of ``big`` customers and ``rest`` of 20. Contact adds 0.5."""
+    size = np.tile(np.r_[big, np.full(rest, 20)], sides)
+    c = np.repeat(np.arange(len(size)), size)
+    f = pd.DataFrame({"branch": c, "side": c // (rest + 1)}).assign(z=lambda f: f["side"] % 2)
+    f["arm"] = np.where(f["side"] < 2, "a", "b")
+    f["d"] = np.where(f["z"] == 1, g.random(len(c)) < 0.9, g.random(len(c)) < 0.1).astype(int)
+    f["y"] = 0.5 * f["d"] + 0.5 * g.normal(size=len(size))[c] + g.normal(size=len(c))
+    return f
+
+
+def test_one_very_large_cluster_in_the_campaign():
+    reps, hits = 100, 0
+    for s in range(reps):
+        f = one_big(np.random.default_rng(s), 4)
+        res = CampaignEstimator(DESIGN, cluster="branch").fit(cf.CausalData(f, outcome="y")).estimate()
+        t = res.table().loc[["campaign effect (a), ITT", "campaign effect (a), CACE", "model effect (b - a), ITT"]]
+        hits += (t["ci_low"] <= [0.4, 0.5, 0.0]) & ([0.4, 0.5, 0.0] <= t["ci_high"])
+    assert hits.min() / reps >= 0.95 - 3 * np.sqrt(0.95 * 0.05 / reps)  # the ITT's was 0.76
+    assert res.diagnostics["clusters"].status == "warn"
+    assert res.diagnostics["clusters"].value["effective"] < 4
+
+
+@pytest.mark.parametrize("binary", [True, False])
+def test_one_very_large_cluster_and_an_instrument(binary):
+    reps, hits = 200, np.zeros(2)
+    for s in range(reps):
+        g = np.random.default_rng(s)
+        f = one_big(g, 2)
+        if not binary:
+            f["z"] = g.normal(size=40)[f["branch"]]
+            f["d"] = f["z"] + g.normal(size=len(f))
+            f["y"] = 0.5 * f["d"] + 0.5 * g.normal(size=40)[f["branch"]] + g.normal(size=len(f))
+        est = TwoStageLS("z", cluster="branch").fit(cf.CausalData(f, treatment="d", outcome="y"))
+        res = est.estimate()
+        lo, hi = res.ci(0.95)
+        hits += lo <= 0.5 <= hi, est.anderson_rubin().contains(0.5)
+    assert hits.min() / reps >= 0.95 - 3 * np.sqrt(0.95 * 0.05 / reps)  # were 0.83 and 0.76 if binary
+    assert res.diagnostics["clusters"].status == "warn"
+
+
+@pytest.mark.parametrize("adjust", [None, "lin"])
+def test_one_very_large_cluster_in_an_ab_test(adjust):
+    reps, hits = 200, 0
+    for s in range(reps):
+        g = np.random.default_rng(s)
+        f = one_big(g, 2)
+        f = f.assign(
+            group=np.where(f["z"] == 1, "new", "old"), orders=1 + g.poisson(2, len(f)), x=g.normal(size=len(f))
+        )
+        f["y"] += 3 - 0.5 * f["d"]
+        f["fees"] = f["y"] * f["orders"]
+        metrics = [Metric("y"), Ratio("fees", "orders")]
+        data = cf.CausalData(f, covariates=["x"] if adjust else [])
+        res = ABTest("group", "old", metrics, cluster="branch", adjust=adjust).fit(data).estimate()
+        t = res.table()
+        hits += ((t["ci_low"] <= 0) & (0 <= t["ci_high"])).to_numpy()
+    assert hits.min() / reps >= 0.95 - 3 * np.sqrt(0.95 * 0.05 / reps)  # was 0.73
+    assert res.diagnostics["clusters"].status == "warn"
+
+
+def test_equal_clusters_keep_the_usual_error():
+    f = branches(np.random.default_rng(25), 30)
+    codes = pd.factorize(f["branch"])[0]
+    factor, dof = cluster_factors(codes)
+    assert dof == pytest.approx(119) and factor == pytest.approx(np.full(len(f), 120 / 119))
+
+
+def test_planner_warns_about_small_groups_for_yes_no_outcomes():
+    plan = CampaignPlan({"a": 48}, outcome="binary", baseline=0.5, effect=0.0, holdout_share=0.5)
+    assert power(plan).diagnostics["small_cells"].status == "warn"
+    large = CampaignPlan({"a": 480}, outcome="binary", baseline=0.5, effect=0.0, holdout_share=0.5)
+    assert power(large).diagnostics["small_cells"].status == "pass"

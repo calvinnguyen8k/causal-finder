@@ -39,7 +39,7 @@ from ..core.design import HistGradientBoostingRegressor, design_matrix
 from ..core.graph import Graph
 from ..core.query import ABEffects, Query
 from ..core.result import Assumption, Check, Diagnostics, Result, Status, _jsonable
-from ..estimation.iv import hc2
+from ..estimation.iv import cluster_factors, hc2
 from ..validate.balance import SMD_THRESHOLD, balance_check, standardized_mean_differences
 from ..validate.multiplicity import adjust
 from .cuped import fill_missing
@@ -493,6 +493,13 @@ class ABTest(Estimator):
         if size.min() < 2:
             raise ValueError(f"group {self.groups_[int(size.argmin())]!r} has fewer than 2 {unit}")
         self.size_ = size  # randomised units per group
+        self.worth_ = size  # how many units of equal size would do as well
+        if codes is not None:
+            self.factors_, free = np.empty(len(codes)), np.empty(len(size))
+            for g in range(len(size)):
+                rows = self.code_ == g
+                self.factors_[rows], free[g] = cluster_factors(pd.factorize(codes[rows])[0])
+            self.worth_ = free + 1
         return codes
 
     def _adjusters(self, data: CausalData) -> list[np.ndarray]:
@@ -564,8 +571,9 @@ class ABTest(Estimator):
                 V = hc2(np.hsplit(weights, Y.shape[1]), list(resid.T), list(leverage.T))
             else:  # counts each coefficient against the clusters: exact for covariates that vary only between them
                 k = np.array([D.shape[1] for D in designs])
+                more = np.sqrt(self.factors_[rows, None] * (self.size_[g] - 1) / (self.size_[g] - k))
                 scores = np.zeros((self.cluster_.max() + 1, Y.shape[1]))
-                np.add.at(scores, self.cluster_[rows], weights * resid * np.sqrt(self.size_[g] / (self.size_[g] - k)))
+                np.add.at(scores, self.cluster_[rows], weights * resid * more)
                 V = scores.T @ scores
             out.append(_Means(mean, V, max(D.shape[1] for D in designs)))
         return out
@@ -742,8 +750,8 @@ class ABTest(Estimator):
         spread = (rates * (1 - rates)).sum()
         if spread == 0:
             return target * (1 - target) / (self.size_[g] - self.means_[g].n_coef)
-        observed = sum(self.means_[k].cov[column, column] * self.size_[k] for k in (g, other))
-        return observed / spread * target * (1 - target) / self.size_[g]
+        observed = sum(self.means_[k].cov[column, column] * self.worth_[k] for k in (g, other))
+        return observed / spread * target * (1 - target) / self.worth_[g]
 
     def _segment_fits(self) -> list[tuple[Hashable, Any, ABTest | str]]:
         """The same analysis on each segment's customers, or why it is not possible: (column, value, test)."""
@@ -773,8 +781,10 @@ class ABTest(Estimator):
                 left_out.append(f"{c} = {value}: {part}")
                 continue
             own = []
-            if self.cluster_ is not None and part.size_.min() < MIN_CLUSTERS:
-                own.append(f"fewer than {MIN_CLUSTERS} clusters in a group, so intervals are somewhat too narrow")
+            if self.cluster_ is not None and round(part.worth_.min(), 6) < MIN_CLUSTERS:
+                own.append(
+                    f"fewer than {MIN_CLUSTERS} (equal) clusters in a group, so intervals are somewhat too narrow"
+                )
             own += [  # the segment's own column is constant in it
                 f"not adjusted for {name}"
                 for name in part.dropped_
@@ -864,21 +874,27 @@ class ABTest(Estimator):
             rounding = 1e-12 if len(idx) == 1 else 1e-6  # as in _Means.value
             if abs(b - a) <= rounding * max(abs(a), abs(b)):
                 return a, 0.0, a, 0.0  # the same constant
-            n, m = self.size_[0], self.size_[v]
+            n, m = self.worth_[0], self.worth_[v]
             return a, (b - a) ** 2 * m / (n + m) ** 2, b, (b - a) ** 2 * n / (n + m) ** 2
-        ratio = self.size_[v] / self.size_[0]
+        ratio = self.worth_[v] / self.worth_[0]
         return a, vb * ratio if va == 0 else va, b, va / ratio if vb == 0 else vb
 
     def _dof(self, va: float, vb: float, v: int, n_coef: int | None = None) -> float:
         """Welch's degrees of freedom for variant ``v`` against the control, given their variances.
 
         They count what was randomised, customers or clusters, so that a
-        small group counts as such.
+        small group counts as such, and clusters of unequal size as fewer.
         """
         if va + vb == 0:
             return np.inf
-        dof = self.size_[[0, v]] - (self.means_[0].n_coef if n_coef is None else n_coef)
+        dof = self._free(v, n_coef)
         return (va + vb) ** 2 / (va**2 / dof[0] + vb**2 / dof[1])
+
+    def _free(self, v: int, n_coef: int | None) -> np.ndarray:
+        """Degrees of freedom of the control group and of variant ``v``."""
+        size, worth = self.size_[[0, v]], self.worth_[[0, v]]
+        free = size - (self.means_[0].n_coef if n_coef is None else n_coef)
+        return free if self.cluster_ is None else free * (worth - 1) / (size - 1)
 
     def _effect(self, idx: tuple[int, ...], v: int, level: float | None = None) -> dict[str, float]:
         a, va, b, vb = self._compare(idx, v)
@@ -918,9 +934,9 @@ class ABTest(Estimator):
         variance is then too small. This one is too small if it shows more than
         its share. So a finding has to pass with both.
         """
-        n, m = self.size_[0], self.size_[v]
+        n, m = self.worth_[0], self.worth_[v]
         spread = (n**2 * va + m**2 * vb) / (n + m)
-        return spread / n, spread / m, n + m - 2 * (self.means_[0].n_coef if n_coef is None else n_coef)
+        return spread / n, spread / m, self._free(v, n_coef).sum()
 
     # ------------------------------------------------------------------ checks
     def _group_size_check(self) -> Check:
@@ -967,13 +983,15 @@ class ABTest(Estimator):
         )
 
     def _cluster_check(self) -> Check:
-        few = self.size_.min() < MIN_CLUSTERS
+        worth = self.worth_.min()
+        few = round(worth, 6) < MIN_CLUSTERS
         return Check(
             "clusters",
             "warn" if few else "pass",
             {str(g): int(k) for g, k in zip(self.groups_, self.size_, strict=True)},
             threshold=MIN_CLUSTERS,
             message=f"{self.size_.min()} to {self.size_.max()} clusters per group"
+            + (f"; their sizes differ, so a group is worth about {worth:.0f}" if worth < 0.9 * self.size_.min() else "")
             + ("; with so few in a group, intervals are somewhat too narrow" if few else ""),
         )
 

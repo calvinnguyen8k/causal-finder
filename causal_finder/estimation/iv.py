@@ -273,6 +273,42 @@ def cluster_codes(frame: pd.DataFrame, cluster: Hashable) -> np.ndarray:
     return pd.factorize(frame[cluster])[0]
 
 
+def cluster_factors(codes: np.ndarray) -> tuple[np.ndarray, float]:
+    """What corrects the squared residuals of each row for one group's mean, and the degrees of freedom.
+
+    A large cluster pulls the mean towards itself, so its residual is too
+    small. With a cluster's share ``p`` of the rows and ``S = sum(p**2)``, the
+    factor ``1 / (1 - 2 p + S)`` makes the clustered variance unbiased if
+    clusters are independent and equally variable. ``1 / S`` is the number of
+    equal clusters that would do as well. With equal clusters the factor is
+    ``G / (G - 1)`` and the degrees of freedom are ``G - 1``.
+    """
+    p = np.bincount(codes) / len(codes)
+    S = (p**2).sum()
+    return (1 / (1 - 2 * p + S))[codes], max(1 / S - 1, 1.0)
+
+
+def _side_scale(Z: np.ndarray, codes: np.ndarray, used: float) -> tuple[np.ndarray, float] | None:
+    """For one instrument with two values: :func:`cluster_factors` of each side as a scale of the residuals.
+
+    ``used`` coefficients, the constant included, are charged to each side's
+    clusters; without clusters left the degrees of freedom are 0. ``None`` for
+    other instruments.
+    """
+    sides = _sides(Z)
+    if sides is None:
+        return None
+    scale, dof = np.empty(len(codes)), np.inf
+    for side in sides:
+        k = len(np.unique(codes[side]))
+        if k <= used:
+            return np.ones(len(codes)), 0.0
+        factor, free = cluster_factors(codes[side])
+        left = (k - used) / (k - 1)
+        scale[side], dof = np.sqrt(factor / left), min(dof, free * left)
+    return scale, dof
+
+
 def _effective_clusters(x: np.ndarray, codes: np.ndarray) -> float:
     """How many equally important clusters decide a coefficient, given its regressor ``x``.
 
@@ -399,11 +435,7 @@ def anderson_rubin(
     if groups is not None:
         codes = np.unique(np.asarray(groups), return_inverse=True)[1]
         G = int(codes.max()) + 1
-        dof = G - 1
-        sides = _sides(Z)
-        if sides is not None:
-            per_side = np.array([len(np.unique(codes[s])) for s in sides])
-            dof = per_side.min() - 1
+        given = Z
     Z = Z.reshape(n, -1)
     Z = _own_part(Z, W)
     Z = Z[:, Z.any(axis=0)]  # an instrument that the covariates fix says nothing
@@ -411,7 +443,8 @@ def anderson_rubin(
     fixed = not _own_part(d.reshape(n, 1), W).any()  # everyone treated, say
     if groups is not None:
         used = 1 + (between_clusters(W, codes) if between_share(Z, codes) > 0.5 else 0.0)
-        dof = dof + 1 - used
+        side = _side_scale(given, codes, used)
+        dof = G - used if side is None else side[1]
     if m == 0 or fixed or n <= m + W.shape[1] or not dof >= m:
         return ARSet(float("-inf"), float("inf"), "unbounded", level)
     Zf = np.column_stack([Z, W])
@@ -435,12 +468,12 @@ def anderson_rubin(
         # the covariates that the clusters are not charged for take from the rows
         rest = orthonormal(W)[0].any(axis=0).sum() - used
         rows = np.sqrt((n - 1) / (n - 1 - rest))
-        if sides is None:
+        if side is None:
             free = dof + 1  # the clusters less what the covariates take
             u = [np.sqrt(G / free) * (v - W @ least_squares(W, v)) for v in (y, d)]
             c = free * c / (dof + c)  # the same test, for a covariance that is not centred on the estimate
         else:
-            u = np.array([uy, ud]) * (np.sqrt(per_side / (per_side - used)) @ np.array(sides, dtype=float))
+            u = np.array([uy, ud]) * side[0]
         scores = np.zeros((2, G, m))
         for s, v in zip(scores, u, strict=True):
             np.add.at(s, codes, rows * (Zf @ B.T) * v[:, None])
@@ -546,14 +579,17 @@ class TwoStageLS(Estimator):
         about 3 if a binary instrument has 3 clusters at one value and 60 at
         the other. Covariates that vary only between clusters are counted
         against them, if the instrument does so too. The ``clusters`` check
-        warns below 20.
+        warns below 20. A large cluster pulls the fit towards itself: with a
+        binary instrument the interval makes up for that, and is then wider
+        than the usual clustered standard error in ``se`` says.
     weak_f : float
         First-stage F below which the instrument is called weak and the
         interval is the Anderson-Rubin set (default 10, the Staiger-Stock
         rule of thumb; it is a warning level, not a guarantee).
     interval : "auto", "wald" or "anderson-rubin"
         Which interval the result carries. ``"auto"`` uses Anderson-Rubin
-        when the instrument is weak.
+        when the instrument is weak, and for an instrument with more than two
+        values when few clusters decide (the ``clusters`` check warns).
     """
 
     _allow_covariates = True
@@ -608,13 +644,22 @@ class TwoStageLS(Estimator):
         self.groups_ = cluster_codes(frame, self.cluster) if self.cluster is not None else None
         self.fit_ = tsls(self.y_, self.d_, Z, self.W_, self.cov_type, self.groups_)
         self.first_ = first_stage(self.d_, Z, self.W_, self.cov_type, self.groups_)
+        self.reach_ = 1.0  # how much wider the interval is than its standard error says
         if self.groups_ is not None:
             own = _own_part(Z, self.W_)
             decides = own @ least_squares(own, self.d_)  # what the estimate is computed from
             G, taken = self.groups_.max() + 1, 0.0
             if between_share(decides, self.groups_) > 0.5:
                 taken = between_clusters(self.W_, self.groups_)
-            self.clusters_ = _effective_clusters(decides, self.groups_) - taken
+            worth = min(_effective_clusters(decides, self.groups_), cluster_factors(self.groups_)[1] + 1)
+            self.clusters_ = worth - taken
+            # clusters of unequal size: the interval of a binary instrument corrects each side's residuals by cluster
+            side = _side_scale(Z, self.groups_, 1.0 + taken) if self.cov_type == "HC1" else None
+            self.dof_ = self.clusters_ - 1
+            if side is not None and side[1] > 0:
+                self.dof_ = max(self.dof_, 1.0)
+                fair = tsls(self.y_, self.d_, Z, self.W_, "HC1", self.groups_, scale=side[0])["cov"][0, 0]
+                self.reach_ = float(np.sqrt(max(1.0, fair / self.fit_["cov"][0, 0])))
             if taken and self.cov_type == "HC1":  # CR1 counts coefficients against rows
                 factor = (G - 1) / (G - 1 - taken) if G - 1 > taken else np.nan
                 self.fit_["cov"] = self.fit_["cov"] * factor
@@ -657,7 +702,11 @@ class TwoStageLS(Estimator):
         est = coef * delta
         F = self.first_["F"]
         weak = F < self.weak_f
-        use_ar = self.interval == "anderson-rubin" or (self.interval == "auto" and weak)
+        # with few or very unequal clusters, only the interval of a binary instrument is corrected for them
+        few = self.groups_ is not None and round(self.clusters_, 6) < MIN_CLUSTERS
+        use_ar = self.interval == "anderson-rubin" or (
+            self.interval == "auto" and (weak or (few and _sides(self.Z_) is None))
+        )
         checks = [
             Check(
                 "first_stage",
@@ -686,7 +735,6 @@ class TwoStageLS(Estimator):
             )
         )
         if self.groups_ is not None:
-            few = self.clusters_ < MIN_CLUSTERS
             checks.append(
                 Check(
                     "clusters",
@@ -701,7 +749,7 @@ class TwoStageLS(Estimator):
             interval = partial(self._ar_interval, delta)
             unc = Uncertainty(se=abs(delta) * se, kind="anderson-rubin", estimate=est, interval=interval)
         elif self.groups_ is not None:
-            interval = partial(_t_interval, est, abs(delta) * se, self.clusters_ - 1)
+            interval = partial(_t_interval, est, abs(delta) * se * self.reach_, self.dof_)
             unc = Uncertainty(se=abs(delta) * se, kind="analytic", estimate=est, interval=interval)
         else:
             unc = Uncertainty(se=abs(delta) * se, kind="analytic", estimate=est)

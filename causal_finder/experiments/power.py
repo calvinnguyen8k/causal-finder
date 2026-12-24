@@ -851,22 +851,24 @@ def power(
 
 def _small_cells(plan: CampaignPlan) -> Check:
     fewest = min(n * min(h := plan.get("holdout_share", a), 1 - h) for a, n in plan.arms.items())
+    few = Check(
+        "small_cells",
+        "warn" if fewest < 50 else "pass",
+        fewest,
+        50,
+        f"the smallest group has {fewest:.0f} customers"
+        + ("; the estimator's t test needs more than this formula says, use method='simulate'" if fewest < 50 else ""),
+    )
     if plan.outcome != "binary":
-        bad = fewest < 50
-        return Check(
-            "small_cells",
-            "warn" if bad else "pass",
-            fewest,
-            50,
-            f"the smallest group has {fewest:.0f} customers"
-            + ("; the estimator's t test needs more than this formula says, use method='simulate'" if bad else ""),
-        )
+        return few
     smallest = float("inf")
     for a, n in plan.arms.items():
         h, mu0 = plan.get("holdout_share", a), plan.get("baseline", a)
         mu1 = min(max(mu0 + plan.itt(a), 0.0), 1.0)
         cells = [n * h * mu0, n * h * (1 - mu0), n * (1 - h) * mu1, n * (1 - h) * (1 - mu1)]
         smallest = min(smallest, *cells)
+    if smallest >= 10 and fewest < 50:
+        return few
     bad = smallest < 10
     return Check(
         "small_cells",

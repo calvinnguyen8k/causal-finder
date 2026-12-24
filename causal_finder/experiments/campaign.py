@@ -42,7 +42,16 @@ from ..core.design import HistGradientBoostingRegressor, centred, design_matrix,
 from ..core.graph import Graph
 from ..core.query import CampaignEffects, Query
 from ..core.result import Assumption, Check, Diagnostics, Result, Status
-from ..estimation.iv import anderson_rubin, between_clusters, between_share, cluster_codes, first_stage, ols, tsls
+from ..estimation.iv import (
+    anderson_rubin,
+    between_clusters,
+    between_share,
+    cluster_codes,
+    cluster_factors,
+    first_stage,
+    ols,
+    tsls,
+)
 from ..validate.balance import SMD_THRESHOLD, balance_check, standardized_mean_differences
 from ._power_math import check_alternative, z_for_power
 from ._rollout import (
@@ -240,8 +249,8 @@ class CampaignEstimator(Estimator):
         the size of the campaign group.
     cluster : column, optional
         Cluster-robust errors (for example by customer across waves). The
-        degrees of freedom then count clusters, and the ``clusters`` check
-        warns below 20 in a group.
+        degrees of freedom then count clusters, unequal ones as fewer, and
+        the ``clusters`` check warns below 20 in a group.
     contamination_threshold, non_delivery_threshold : float
         Rates above which the contamination and non-delivery checks warn.
     weak_f : float
@@ -351,6 +360,7 @@ class CampaignEstimator(Estimator):
         self.groups_ = cluster_codes(frame, self.cluster) if self.cluster is not None else None
         cells = [(arm, g, (self.s_ == arm) & (self.z_ == g)) for arm in self.arms_ for g in (0, 1)]
         self.units_ = {(a, g): int(c.sum()) for a, g, c in cells}
+        self.free_ = {cell: k - 1 for cell, k in self.units_.items()}
         if self.groups_ is not None:
             self.units_ = {(a, g): len(np.unique(self.groups_[c])) for a, g, c in cells}
             for (arm, g), k in self.units_.items():
@@ -362,7 +372,8 @@ class CampaignEstimator(Estimator):
         # the slopes that take degrees of freedom from each group, if it has its own (the Lin adjustment)
         cells = [cell for cell in cells if cell[2].any()]
         self.slopes_ = {(a, g): float(orthonormal(centred(self.Xadj_[c]))[0].any(axis=0).sum()) for a, g, c in cells}
-        self.absorbed_ = {}  # with clusters: what makes up for the residuals that the other slopes absorb
+        # with clusters: what corrects the squared residuals, and what makes up for those that the other slopes absorb
+        self.factors_, self.absorbed_ = {}, {}
         if self.groups_ is not None:
             for arm, g, c in cells:
                 rows = self.s_ == arm
@@ -373,6 +384,7 @@ class CampaignEstimator(Estimator):
                     raise ValueError(f"a group of arm {arm!r} has {c.sum()} rows, too few to adjust for the covariates")
                 self.absorbed_[arm, g] = free / (free - others) if others else 1.0
                 self.slopes_[arm, g] = q
+                self.factors_[arm, g], self.free_[arm, g] = cluster_factors(pd.factorize(self.groups_[c])[0])
                 if q and k - 1 - q < 1e-6:
                     raise ValueError(
                         f"a group of arm {arm!r} has {k} clusters, too few to adjust for {q:.3g} covariates that vary "
@@ -428,10 +440,15 @@ class CampaignEstimator(Estimator):
         ``slopes``: each group also has its own slopes, the Lin adjustment. A
         group with no more customers than coefficients then has no residuals:
         it borrows the other group's spread (see ``hc2``) and does not count.
-        With clusters, only covariates that vary between them count.
+        With clusters, only covariates that vary between them count, and
+        clusters of unequal size count as fewer.
         """
         slopes = slopes or self.groups_ is not None
-        dof = [k - 1 - self.slopes_[cell] * slopes for cell, k in self.units_.items() if cell[0] in arms]
+        dof = [
+            self.free_[cell] * (1 - self.slopes_[cell] * slopes / (k - 1))
+            for cell, k in self.units_.items()
+            if cell[0] in arms and k > 1
+        ]
         return min((d for d in dof if d > 0), default=np.nan)
 
     def _scale(self, slopes: bool) -> np.ndarray | None:
@@ -440,8 +457,8 @@ class CampaignEstimator(Estimator):
             return None
         out = np.empty(len(self.y_))
         for (arm, g), k in self.units_.items():
-            factor = k / (k - 1 - self.slopes_[arm, g]) * self.absorbed_[arm, g] if slopes else k / (k - 1)
-            out[(self.s_ == arm) & (self.z_ == g)] = np.sqrt(factor)
+            more = (k - 1) / (k - 1 - self.slopes_[arm, g]) * self.absorbed_[arm, g] if slopes else 1.0
+            out[(self.s_ == arm) & (self.z_ == g)] = np.sqrt(self.factors_[arm, g] * more)
         return out
 
     def _reach(self, *arms: Any) -> float:
@@ -761,14 +778,17 @@ class CampaignEstimator(Estimator):
         checks += self._overlap_and_timing_checks()
         if self.groups_ is not None:
             fewest, most = min(self.units_.values()), max(self.units_.values())
+            worth = min(self.free_.values()) + 1  # equal clusters that would do as well as the group's
+            few = round(worth, 6) < MIN_CLUSTERS
             checks.append(
                 Check(
                     "clusters",
-                    "warn" if fewest < MIN_CLUSTERS else "pass",
-                    {"fewest": fewest, "most": most},
+                    "warn" if few else "pass",
+                    {"fewest": fewest, "most": most, "effective": worth},
                     threshold=MIN_CLUSTERS,
                     message=f"{fewest} to {most} clusters per group"
-                    + ("; with so few in a group, intervals can be too narrow" if fewest < MIN_CLUSTERS else ""),
+                    + (f"; their sizes differ, so a group is worth about {worth:.0f}" if worth < 0.9 * fewest else "")
+                    + ("; with so few in a group, intervals can be too narrow" if few else ""),
                 )
             )
 
@@ -1041,9 +1061,14 @@ class CampaignEstimator(Estimator):
                 size = size[size > 0]
                 chance = (len(size) - 1) / (n - 1)  # the share between clusters if customers were assigned one by one
                 if between_share(z.astype(float), self.groups_[rows]) > (1 + chance) / 2:
-                    # assigned as a whole, up to a few mistakes: a share of clusters or of customers can be meant
+                    # assigned as a whole, up to a few mistakes: a share of clusters or of customers can be meant. If of
+                    # clusters, both groups' clusters have similar sizes, unless customers are missing from one
+                    is_held = held > size / 2
                     gap = abs(k - share * n) / np.sqrt(share * (1 - share) * (size.astype(float) ** 2).sum())
-                    exact = stats.binomtest(int((held > size / 2).sum()), len(size), share).pvalue
+                    exact = stats.binomtest(int(is_held.sum()), len(size), share).pvalue
+                    if is_held.any() and not is_held.all():
+                        alike = stats.mannwhitneyu(size[is_held], size[~is_held], method="asymptotic").pvalue
+                        exact = min(1.0, 2 * min(exact, alike))
                     p, how = float(max(exact, 2 * stats.norm.sf(gap))), "by cluster"
             bad = p < self.srm_alpha
             out.append(
