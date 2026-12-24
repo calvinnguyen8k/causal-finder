@@ -253,6 +253,25 @@ def test_no_difference_between_segments_is_rarely_reported():
     assert lo <= warned / reps <= hi
 
 
+def test_a_segment_without_events_is_named_in_the_comparison():
+    rng = np.random.default_rng(0)
+    f = pd.DataFrame({"variant": np.tile(["control", "offer"], 3_000), "s": np.repeat(["x", "y", "z"], 2_000)})
+    f["event"] = (rng.random(6_000) < 0.25) & (f["variant"] == "offer") & (f["s"] != "z")
+    for values, status in ((("x", "y", "z"), "pass"), (("x", "z"), "not_run")):
+        check = run(f[f["s"].isin(values)], [Metric("event")], segments=["s"])
+        check = check.diagnostics["segment_difference[s, event, offer]"]
+        assert check.status.value == status and "not known: z" in check.message
+
+
+def test_a_clear_effect_in_a_tiny_group_is_found():
+    rng = np.random.default_rng(0)
+    y = np.r_[rng.normal(size=5_000), 1.9, 2.0, 2.1]
+    f = pd.DataFrame({"variant": ["control"] * 5_000 + ["offer"] * 3, "y": y})
+    row = run(f, [Metric("y")]).row("y", "offer")
+    p = [stats.ttest_ind(y[5_000:], y[:5_000], equal_var=equal).pvalue for equal in (False, True)]
+    assert row["p_value"] == pytest.approx(max(p), rel=0.01) and row["finding"] == "improved"
+
+
 def test_segments_that_cannot_be_estimated_are_named():
     f = ab_test(n=4_000, random_state=0).data.frame
     f.loc[f.index[f["variant"] == "control"][:1], "region"] = "island"  # one customer, in the control group
@@ -618,6 +637,14 @@ def test_the_verdict_names_a_guardrail_that_is_hard_to_judge():
     f.loc[f.index[:40], "refund"] = 5.0
     v, why = verdict(run(f, guardrails=[Metric("refund", "lower", margin=1.0)]))
     assert v == "go" and "refund rests on few" in why
+
+
+def test_the_verdict_says_when_there_are_few_clusters():
+    f = pd.DataFrame({"branch": np.repeat(np.arange(6), 1_000)})
+    f["variant"] = np.where(f["branch"] % 2, "offer", "control")
+    f["converted"] = np.random.default_rng(0).random(len(f)) < np.where(f["branch"] % 2, 0.5, 0.3)
+    v, why = verdict(run(f, cluster="branch"))
+    assert v == "go" and "few clusters" in why
 
 
 def test_group_names_of_mixed_types():

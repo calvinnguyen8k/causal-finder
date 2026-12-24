@@ -199,6 +199,8 @@ class ABResult(Result):
             if verdict in ("go", "no go"):
                 why = [*why, *(f"{m} rests on few events or customers, see the relative_error check" for m in rare)]
                 why += [f"{m} may have moved through its denominator, see the denominator check" for m in moved]
+                if any(c.name == "clusters" and c.status is Status.WARN for c in self.diagnostics):
+                    why.append("there are few clusters, see the clusters check")
             rows.append((v, verdict, "; ".join(why)))
         return pd.DataFrame(rows, columns=["variant", "verdict", "reason"]).set_index("variant")
 
@@ -685,7 +687,7 @@ class ABTest(Estimator):
                     margin, weight = m.relative_margin * abs(a), 1 - sign * (-1 if a < 0 else 1) * m.relative_margin
                 distance = sign * (b - a) + margin
                 known = min(self.means_[g].value(idx)[1] for g in (0, v)) > 0
-                spreads = [(va, vb), self._equal_spread(va, vb, v)]
+                spreads = [(va, vb, None), self._equal_spread(va, vb, v)]
                 if m.columns[0] in self.yes_no_ and isinstance(m, Metric):
                     known = True
                     control_rate = b + sign * margin if m.margin is not None else b / max(weight, 1e-12)
@@ -693,11 +695,12 @@ class ABTest(Estimator):
                         self._spread_at(control_rate, idx[0], 0, v),
                         self._spread_at(a - sign * margin, idx[0], v, 0),
                     )
-                    spreads = [np.maximum((va, vb), at_margin)]
+                    spreads = [(*np.maximum((va, vb), at_margin), None)]
                 half = 0.0
-                for x, y in spreads:
+                for x, y, dof in spreads:
                     x = weight**2 * x
-                    half = np.maximum(half, stats.t(self._dof(x, y, v)).ppf(0.5 + level / 2) * np.sqrt(x + y))
+                    q = stats.t(dof or self._dof(x, y, v)).ppf(0.5 + level / 2)
+                    half = np.maximum(half, q * np.sqrt(x + y))
                 lo, hi = distance - half, distance + half
                 # Without spread in a group, its error is not known: too little to call anything safe.
                 finding = "holds" if lo > 0 and known else "breached" if hi < 0 and va + vb > 0 else "unclear"
@@ -773,7 +776,7 @@ class ABTest(Estimator):
                 for v in range(1, len(self.groups_)):
                     key = {"segment": str(c), "value": value, "metric": m.name, "variant": self.groups_[v]}
                     _, va, _, vb = part._compare(idx, v)
-                    var = np.maximum(va + vb, sum(part._equal_spread(va, vb, v)))
+                    var = np.maximum(va + vb, sum(part._equal_spread(va, vb, v)[:2]))
                     rows.append({**key, **part._effect(idx, v), "dof": part._dof(va, vb, v), "var": var})
             for problem in own:
                 weak.setdefault(problem, []).append(f"{c} = {value}")
@@ -802,7 +805,7 @@ class ABTest(Estimator):
         Cochran's Q, with Welch's (1951) correction for standard errors that
         are themselves estimated, which matters in small segments.
         """
-        found, not_run = {}, []
+        found, not_run, without = {}, [], {}
         for key, part in table.groupby(["segment", "metric", "variant"], sort=False):
             name = f"segment_difference[{', '.join(map(str, key))}]"
             column = next(c for c in self.segments_ if str(c) == key[0])
@@ -810,9 +813,13 @@ class ABTest(Estimator):
                 why = f"some {self.cluster_name_!r} clusters span several segments, so their effects are related"
                 not_run.append(Check(name, "not_run", None, message=why))
                 continue
-            part, k = part[part["var"] > 0], int((part["var"] > 0).sum())
+            empty = part.loc[~(part["var"] > 0), "value"]
+            if len(empty):
+                without[name] = f"; not compared, because the error there is not known: {', '.join(map(str, empty))}"
+            part, k = part[part["var"] > 0], len(part) - len(empty)
             if k < 2:
-                found[name] = float("nan")
+                why = "fewer than two segments to compare" + without.get(name, "")
+                not_run.append(Check(name, "not_run", None, message=why))
                 continue
             w = 1 / part["var"]
             q = float((w * (part["estimate"] - (w * part["estimate"]).sum() / w.sum()) ** 2).sum())
@@ -823,7 +830,8 @@ class ABTest(Estimator):
         for name, p in adjust(pd.Series(found, dtype=float), "bh").items():
             differs = p <= 1 - self.level
             message = "the effect differs between segments" if differs else "no clear difference between segments"
-            status = "warn" if differs else "pass" if np.isfinite(p) else "not_run"
+            message += without.get(name, "")
+            status = "warn" if differs else "pass"
             checks.append(Check(name, status, {"p_value": found[name], "p_adjusted": p}, message=message))
         return checks + not_run
 
@@ -885,13 +893,11 @@ class ABTest(Estimator):
         """The larger p-value of Welch's t test and Student's, which assumes equal spread."""
         if not va + vb > 0:
             return float("nan")
-        tests = ((va, vb), self._equal_spread(va, vb, v))
-        return max(
-            float(2 * stats.t(self._dof(x, y, v, n_coef)).sf(abs(difference) / np.sqrt(x + y))) for x, y in tests
-        )
+        tests = ((va, vb, self._dof(va, vb, v, n_coef)), self._equal_spread(va, vb, v, n_coef))
+        return max(float(2 * stats.t(dof).sf(abs(difference) / np.sqrt(x + y))) for x, y, dof in tests)
 
-    def _equal_spread(self, va: float, vb: float, v: int) -> tuple[float, float]:
-        """The two variances if every customer had the same spread, as in Student's t test.
+    def _equal_spread(self, va: float, vb: float, v: int, n_coef: int | None = None) -> tuple[float, float, float]:
+        """The two variances and the degrees of freedom if every customer had the same spread: Student's t test.
 
         By luck a small group can show few events or active customers. Its own
         variance is then too small. This one is too small if it shows more than
@@ -899,7 +905,7 @@ class ABTest(Estimator):
         """
         n, m = self.size_[0], self.size_[v]
         spread = (n**2 * va + m**2 * vb) / (n + m)
-        return spread / n, spread / m
+        return spread / n, spread / m, n + m - 2 * (self.means_[0].n_coef if n_coef is None else n_coef)
 
     # ------------------------------------------------------------------ checks
     def _group_size_check(self) -> Check:
