@@ -24,7 +24,7 @@ independent, and each effect's variance is the sum of its two groups' variances.
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Iterable, Mapping
+from collections.abc import Hashable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -38,7 +38,7 @@ from ..core.data import CausalData
 from ..core.design import HistGradientBoostingRegressor, design_matrix
 from ..core.graph import Graph
 from ..core.query import ABEffects, Query
-from ..core.result import Assumption, Check, Diagnostics, Result, Status
+from ..core.result import Assumption, Check, Diagnostics, Result, Status, _jsonable
 from ..estimation.iv import hc2
 from ..validate.balance import SMD_THRESHOLD, balance_check, standardized_mean_differences
 from ..validate.multiplicity import adjust
@@ -197,8 +197,15 @@ class ABResult(Result):
         if self.diagnostics["group_sizes"].status is Status.WARN:
             out.append("the group sizes do not match the plan")
         balance = self.diagnostics[f"balance[{variant}]"]
-        if balance.status is Status.WARN and balance.value["max_abs_smd"] > SMD_THRESHOLD:
+        if balance.status is Status.WARN and balance.value["clear_smd"] > SMD_THRESHOLD:
             out.append("the groups differed before the test")
+        return out
+
+    def to_dict(self) -> dict:
+        out = super().to_dict()
+        for name, table in (("groups", self.groups), ("guardrails", self.guardrails), ("segments", self.segments)):
+            out[name] = _jsonable(table)
+        out["verdict"] = _jsonable(self.verdict())
         return out
 
 
@@ -219,7 +226,7 @@ class _Means:
         grad = np.array([1.0, -r]) / m[1]
         parts = grad[:, None] * self.cov[np.ix_(idx, idx)] * grad
         var = parts.sum()
-        return float(r), float(var) if var > 1e-12 * np.trace(parts) else 0.0  # 0 if all customers have the same ratio
+        return float(r), 0.0 if var <= 1e-12 * np.trace(parts) else float(var)  # 0 if all have the same ratio
 
 
 def _finding(estimate: float, p: float, better: str, alpha: float) -> str:
@@ -268,8 +275,8 @@ class ABTest(Estimator):
         missing flag. ``None`` raises. Missing metric values always raise.
     cluster : column, optional
         What was randomised, if it was not the row: a branch, a household, or
-        the customer when rows are transactions. Gives cluster-robust errors
-        and a t distribution. Default: the data's ``unit``, if it repeats.
+        the customer when rows are transactions. Gives cluster-robust errors.
+        Default: the data's ``unit``, if it repeats.
     srm_alpha : float
         P-value below which the group-size and balance checks warn.
     level : float
@@ -320,6 +327,9 @@ class ABTest(Estimator):
             raise ValueError("adjust is None, 'lin' or 'cupac'")
         if self.missing not in (None, "indicator"):
             raise ValueError("missing is None or 'indicator'")
+        for name in ("primary", "secondary", "guardrails", "segments"):
+            if isinstance(getattr(self, name), Iterator):  # it would be empty at the next fit
+                raise TypeError(f"{name} must be a list or tuple, not a generator or other iterator")
         self.metrics_ = self._metric_roles()
         self.columns_ = list(dict.fromkeys(c for m, _ in self.metrics_ for c in m.columns))
         frame = data.frame
@@ -509,9 +519,10 @@ class ABTest(Estimator):
                 beta = bread @ (D.T @ y)
                 mean[j], weights[:, j], resid[:, j] = beta[0], D @ bread[0], y - D @ beta
                 leverage[:, j] = np.einsum("ij,jk,ik->i", D, bread, D)
-                if (y == y[0]).all() and len(y) > D.shape[1]:
-                    # no conversions, say: an error of exactly 0, also next to a customer with leverage 1
+                if (y == y[0]).all():  # no conversions, say: exactly 0, also next to a customer with leverage 1
                     leverage[:, j] = resid[:, j] = 0.0
+                elif (resid[:, j] ** 2).sum() <= 1e-18 * ((y - y.mean()) ** 2).sum():
+                    resid[:, j] = np.nan  # the covariates explain it exactly: what is left is rounding, not an error
             if self.cluster_ is None:
                 V = hc2(np.hsplit(weights, Y.shape[1]), list(resid.T), list(leverage.T))
             else:  # counts each coefficient against the clusters: exact for covariates that vary only between them
@@ -629,18 +640,17 @@ class ABTest(Estimator):
             idx = self._positions(m)
             sign = 1.0 if m.better == "higher" else -1.0
             for v in range(1, len(self.groups_)):
-                (a, va), (b, vb) = self.means_[0].value(idx), self.means_[v].value(idx)
+                a, va, b, vb = self._compare(idx, v)
                 if m.margin is not None:
                     margin, weight = m.margin, 1.0
                 else:  # margin = relative_margin * |a| moves with the control value
                     margin, weight = m.relative_margin * abs(a), 1 - sign * np.sign(a) * m.relative_margin
                 distance, var = sign * (b - a) + margin, vb + weight**2 * va
-                q = self._distribution(weight**2 * va, vb, v, self.means_[0].n_coef).ppf(0.5 + level / 2)
+                q = stats.t(self._dof(weight**2 * va, vb, v)).ppf(0.5 + level / 2)
                 lo, hi = distance - q * np.sqrt(var), distance + q * np.sqrt(var)
-                if min(va, vb) == 0:
-                    finding = "unclear"  # no events (or no spread) in a group: its error is not known
-                else:
-                    finding = "holds" if lo > 0 else "breached" if hi < 0 else "unclear"
+                # A group without spread, such as no events, has no error of its own: too little to call anything safe.
+                own_error = min(self.means_[g].value(idx)[1] for g in (0, v)) > 0
+                finding = "holds" if lo > 0 and own_error else "breached" if hi < 0 and va + vb > 0 else "unclear"
                 rows.append(
                     {
                         "metric": m.name,
@@ -662,7 +672,7 @@ class ABTest(Estimator):
         primary = [m for m, role in self.metrics_ if role == "primary"]
         params = {**self.get_params(deep=False), "secondary": (), "guardrails": (), "segments": ()}
         params |= {"primary": primary, "planned_shares": None, "cluster": self.cluster_name_}
-        rows, left_out = [], []
+        rows, left_out, weak = [], [], {}
         for c in self.segments_:
             values = self.data_[c]
             for value in sorted(values.unique(), key=str):
@@ -674,13 +684,27 @@ class ABTest(Estimator):
                 except ValueError as error:
                     left_out.append(f"{c} = {value}: {error}")
                     continue
+                own = []
+                if self.cluster_ is not None and part.size_.min() < MIN_CLUSTERS:
+                    own.append(f"fewer than {MIN_CLUSTERS} clusters in a group, so intervals are somewhat too narrow")
+                own += [f"not adjusted for {name}" for name in part.dropped_ if name not in self.dropped_]
                 for m in primary:
+                    idx = part._positions(m)
+                    if part._relative_error_check(m, idx).status is Status.WARN:
+                        own.append(f"{m.name} is too rare or too spread out for a reliable lift or ratio")
                     for v in range(1, len(self.groups_)):
                         key = {"segment": str(c), "value": value, "metric": m.name, "variant": self.groups_[v]}
-                        rows.append({**key, **part._effect(part._positions(m), v)})
+                        _, va, _, vb = part._compare(idx, v)
+                        rows.append({**key, **part._effect(idx, v), "dof": part._dof(va, vb, v)})
+                for problem in own:
+                    weak.setdefault(problem, []).append(f"{c} = {value}")
         checks = []
-        if left_out:
-            checks.append(Check("segments", "warn", left_out, message="not estimated: " + "; ".join(left_out)))
+        if left_out or weak:
+            message = [f"{problem}: {', '.join(where)}" for problem, where in weak.items()]
+            if left_out:
+                message.insert(0, "not estimated: " + "; ".join(left_out))
+            value = {"not_estimated": left_out, **weak}
+            checks.append(Check("segments", "warn", value, message="; ".join(message)))
         if not rows:
             return None, checks
         better = {m.name: m.better for m in primary}
@@ -691,10 +715,14 @@ class ABTest(Estimator):
             for m, e, p in zip(table["metric"], table["estimate"], table["p_adjusted"], strict=True)
         ]
         checks += self._segment_differences(table)
-        return table.set_index(["segment", "value", "metric", "variant"]), checks
+        return table.drop(columns="dof").set_index(["segment", "value", "metric", "variant"]), checks
 
     def _segment_differences(self, table: pd.DataFrame) -> list[Check]:
-        """Cochran's Q per segment column, metric and variant: is the effect the same in every segment?"""
+        """Per segment column, metric and variant: is the effect the same in every segment?
+
+        Cochran's Q, with Welch's (1951) correction for standard errors that
+        are themselves estimated, which matters in small segments.
+        """
         found, not_run = {}, []
         for key, part in table.groupby(["segment", "metric", "variant"], sort=False):
             name = f"segment_difference[{', '.join(map(str, key))}]"
@@ -703,14 +731,15 @@ class ABTest(Estimator):
                 why = f"some {self.cluster_name_!r} clusters span several segments, so their effects are related"
                 not_run.append(Check(name, "not_run", None, message=why))
                 continue
-            part = part[part["se"] > 0]
+            part, k = part[part["se"] > 0], int((part["se"] > 0).sum())
+            if k < 2:
+                found[name] = float("nan")
+                continue
             w = 1 / part["se"] ** 2
-            q = (
-                float((w * (part["estimate"] - (w * part["estimate"]).sum() / w.sum()) ** 2).sum())
-                if len(part)
-                else 0.0
-            )
-            found[name] = float(stats.chi2.sf(q, len(part) - 1)) if len(part) > 1 else float("nan")
+            q = float((w * (part["estimate"] - (w * part["estimate"]).sum() / w.sum()) ** 2).sum())
+            extra = float(((1 - w / w.sum()) ** 2 / part["dof"]).sum())
+            f = q / (k - 1) / (1 + 2 * (k - 2) / (k**2 - 1) * extra)
+            found[name] = float(stats.f.sf(f, k - 1, (k**2 - 1) / (3 * extra)))
         checks = []
         for name, p in adjust(pd.Series(found, dtype=float), "bh").items():
             differs = p <= 1 - self.level
@@ -722,20 +751,31 @@ class ABTest(Estimator):
     def _positions(self, m: Metric | Ratio) -> tuple[int, ...]:
         return tuple(self.columns_.index(c) for c in m.columns)
 
-    def _distribution(self, va: float, vb: float, v: int, n_coef: int) -> Any:
-        """The reference distribution of variant ``v`` against the control, given their variances.
+    def _compare(self, idx: tuple[int, ...], v: int) -> tuple[float, float, float, float]:
+        """Value and variance of a metric in the control and in variant ``v``.
 
-        With clusters, Student's t with Welch's degrees of freedom, so that a
-        group with few clusters counts as such.
+        A group without any spread, such as no events, has a variance of 0,
+        but that does not mean its rate is known exactly: it gets the other
+        group's spread.
         """
-        if self.cluster_ is None or va + vb == 0:
-            return stats.norm
-        dof = self.size_[[0, v]] - n_coef
-        return stats.t((va + vb) ** 2 / (va**2 / dof[0] + vb**2 / dof[1]))
+        (a, va), (b, vb) = self.means_[0].value(idx), self.means_[v].value(idx)
+        ratio = self.size_[v] / self.size_[0]
+        return a, vb * ratio if va == 0 else va, b, va / ratio if vb == 0 else vb
+
+    def _dof(self, va: float, vb: float, v: int, n_coef: int | None = None) -> float:
+        """Welch's degrees of freedom for variant ``v`` against the control, given their variances.
+
+        They count what was randomised, customers or clusters, so that a
+        small group counts as such.
+        """
+        if va + vb == 0:
+            return np.inf
+        dof = self.size_[[0, v]] - (self.means_[0].n_coef if n_coef is None else n_coef)
+        return (va + vb) ** 2 / (va**2 / dof[0] + vb**2 / dof[1])
 
     def _effect(self, idx: tuple[int, ...], v: int, level: float | None = None) -> dict[str, float]:
-        (a, va), (b, vb) = self.means_[0].value(idx), self.means_[v].value(idx)
-        dist = self._distribution(va, vb, v, self.means_[0].n_coef)
+        a, va, b, vb = self._compare(idx, v)
+        dist = stats.t(self._dof(va, vb, v))
         q = dist.ppf(0.5 + (self.level if level is None else level) / 2)
         est, se = b - a, float(np.sqrt(va + vb))
         lift = lift_se = float("nan")
@@ -784,10 +824,12 @@ class ABTest(Estimator):
         for j in range(self.X_.shape[1]):
             va, vb = base.cov[j, j], own.cov[j, j]
             t = abs(own.mean[j] - base.mean[j]) / np.sqrt(va + vb) if va + vb > 0 else 0.0
-            p_values.append(2 * self._distribution(va, vb, v, 1).sf(t))
-        p = min(1.0, len(p_values) * float(min(p_values)))  # Bonferroni over the covariates
+            p_values.append(2 * stats.t(self._dof(va, vb, v, n_coef=1)).sf(t))
+        p_values = np.array(p_values) * len(p_values)  # Bonferroni over the covariates
+        p = min(1.0, float(p_values.min()))
         bad = p < self.srm_alpha
         value = {**balance_check(smd, name, weighted=False).value, "p_value": p}
+        value["clear_smd"] = float(smd.abs()[p_values < self.srm_alpha].max()) if bad else 0.0  # no accident
         return Check(
             name,
             "warn" if bad else "pass",
@@ -815,7 +857,7 @@ class ABTest(Estimator):
         if isinstance(m, Ratio):
             errors += [np.sqrt(g.cov[idx[1], idx[1]]) / g.mean[idx[1]] for g in self.means_]
         worst = float(max(errors))
-        bad = worst > MAX_RELATIVE_ERROR
+        bad = not worst <= MAX_RELATIVE_ERROR  # also when it is not known
         return Check(
             f"relative_error[{m.name}]",
             "warn" if bad else "pass",

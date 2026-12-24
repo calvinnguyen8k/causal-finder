@@ -2464,12 +2464,23 @@ details.
   metric. The parts of a ratio (`"component"`) get no finding.
 - With a confidence `level` other than 95%, every rule scales with it: findings
   use `1 - level`, guardrails half of that divided by the number of variants.
-- A guardrail with no spread in a group, such as no complaints at all, is
-  `"unclear"`: its standard error is zero, not small.
+- A group without any spread, such as no complaints at all, has a standard error
+  of zero, but its rate is not known exactly. It gets the other group's spread,
+  so 4 events against none in 1,000 customers each is no finding (Fisher's exact
+  test: p = 0.12). A guardrail can then be `"breached"` or `"unclear"`, never
+  `"holds"`.
+- Intervals and tests use Student's t with Welch's degrees of freedom for
+  customers too, not only for clusters. In a large test it makes no difference;
+  in small segments the normal distribution gave false findings.
+- "Do not use" for imbalance needs one covariate that is both clearly and largely
+  different.
 - Each segment is analysed as a test of its own, with the same adjustment. A
   segment that cannot be, for example because a group has no customers there, is
   named in the `segments` check. A column needs at most 20 values, none missing.
-- Whether the effect differs between segments is tested with Cochran's Q, per
+  The check also names segments with few clusters, dropped covariates or a
+  metric too rare for a lift.
+- Whether the effect differs between segments is tested with Cochran's Q and
+  Welch's (1951) correction for small segments, per
   metric and variant, Benjamini-Hochberg adjusted over all of them. It is not run
   when clusters span several segments, because their effects are then related.
 

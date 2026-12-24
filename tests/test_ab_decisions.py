@@ -6,6 +6,7 @@ import warnings
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.linear_model import LinearRegression
 
 import causal_finder as cf
 from causal_finder.experiments import ABTest, Metric, Ratio
@@ -190,6 +191,38 @@ def test_difference_between_segments_is_not_tested_when_branches_span_them():
     assert res.diagnostics["segment_difference[size, converted, offer]"].status.value == "pass"
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("per_group, clusters", [(5, None), (10, None), (100, 5)])
+def test_small_segments_keep_the_promised_error_rates(per_group, clusters):
+    """No effect anywhere: false findings and false differences in at most about 5% of tests."""
+    rng, reps, k = np.random.default_rng(0), 400, 4 if clusters else 20
+    n = 2 * k * per_group
+    f = pd.DataFrame({"variant": np.tile(["control", "offer"], n // 2), "part": np.arange(n) // 2 % k})
+    f["branch"] = np.arange(n) % (2 * k * clusters) if clusters else np.arange(n)
+    test = ABTest("variant", "control", [Metric("y")], segments=["part"], cluster="branch" if clusters else None)
+    found = differs = 0
+    for _ in range(reps):
+        f["y"] = rng.normal(size=n) + 0.5 * rng.normal(size=n)[f["branch"]]
+        res = test.fit(cf.CausalData(f, covariates=[])).estimate()
+        found += (res.segments["finding"] != "unclear").any()
+        differs += res.diagnostics["segment_difference[part, y, offer]"].status.value == "warn"
+    hi = cf.validate.binomial_band(reps, level=0.05, confidence=0.999)[1]
+    assert found / reps <= hi and differs / reps <= hi
+
+
+def test_weak_segments_are_named():
+    ds = ab_test(n=5_000, n_branches=50, random_state=0)
+    f = ds.data.frame.assign(district=ds.data.frame["branch"] // 13)
+    f["only"] = np.where(f["district"] == 3, 0.0, f["pre_transactions"])
+    res = run(f, segments=["district"], cluster="branch", covariates=["only"], adjust="lin")
+    assert res.diagnostics["clusters"].status.value == "pass"
+    weak = res.diagnostics["segments"].value
+    assert weak["not_estimated"] == []
+    assert weak["not adjusted for only"] == ["district = 3"]
+    few = next(where for problem, where in weak.items() if "clusters" in problem)
+    assert few == [f"district = {d}" for d in range(4)]
+
+
 # --------------------------------------------------------------------------- the verdict
 def test_verdicts():
     n = 100_000
@@ -268,3 +301,79 @@ def test_a_guardrail_without_spread_is_unclear_in_any_unit(unit):
     r = ABTest("g", "c", [Metric("y")], guardrails=guardrails).fit(cf.CausalData(f)).estimate()
     assert set(r.guardrails["finding"]) == {"unclear"}
     assert (r.guardrails["ci_low"] == r.guardrails["ci_high"]).all()
+
+
+def rare(control, offer, n=1_000, name="event"):
+    """``control`` and ``offer`` customers with an event, out of ``n`` each."""
+    event = np.r_[np.arange(n) < control, np.arange(n) < offer].astype(float)
+    f = pd.DataFrame({"variant": np.repeat(["control", "offer"], n), name: event})
+    return f.assign(converted=np.random.default_rng(0).integers(0, 2, 2 * n))
+
+
+def test_no_events_in_one_group():
+    crashed = Metric("event", better="lower", margin=0.001)
+    # clear harm is a breach, although the control had none; a clean variant is not proven safe
+    res = run(rare(0, 500, n=10_000), guardrails=[crashed])
+    assert res.guardrails["finding"].item() == "breached" and verdict(res)[0] == "no go"
+    assert run(rare(0, 1, n=10_000), guardrails=[crashed]).guardrails["finding"].item() == "unclear"
+    assert run(rare(0, 0, n=10_000), guardrails=[crashed]).guardrails["finding"].item() == "unclear"
+    # a handful of events against none is no finding (Fisher's exact test: p = 0.12), many are
+    for a, b, finding in ((0, 4, "unclear"), (4, 0, "unclear"), (0, 40, "improved"), (40, 0, "got worse")):
+        assert run(rare(a, b), [Metric("event")]).table()["finding"].item() == finding
+
+
+@pytest.mark.parametrize("adjust_by", ["lin", "cupac"])
+def test_a_metric_the_covariates_explain_exactly_decides_nothing(adjust_by):
+    f = rare(1, 1)
+    f["same"] = f["event"]
+    kw = {"covariates": ["same"], "adjust": adjust_by, "guardrails": [Metric("event", "lower", margin=0.001)]}
+    if adjust_by == "cupac":
+        kw["adjust_learner"] = LinearRegression()
+    assert run(f, **kw).guardrails["finding"].item() == "unclear"
+    del kw["guardrails"]
+    assert run(f, [Metric("event")], **kw).table()["finding"].item() == "unclear"
+
+
+def test_an_unknown_error_of_a_ratio_stays_unknown():
+    f = rare(1, 1, n=50, name="fees").assign(orders=1.0)
+    f["orders"] += np.random.default_rng(1).integers(0, 3, len(f))
+    f["alone"] = 0.0
+    f.loc[[0, 50, 51, 52], "alone"] = 1.0  # customer 0: the only one in the control with fees
+    t = run(f, [Ratio("fees", "orders")], covariates=["alone"], adjust="lin").table()
+    row = t.loc[("fees / orders", "offer")]
+    assert row["finding"] == "unclear" and np.isnan(row["p_value"])
+
+
+def test_balance_needs_one_covariate_that_is_both_clear_and_large():
+    rng = np.random.default_rng(3)
+    branch = np.repeat(np.arange(40), 500)
+    offer = branch % 2 == 1
+    f = pd.DataFrame({"variant": np.where(offer, "offer", "control"), "branch": branch})
+    f["converted"] = rng.integers(0, 2, len(f))
+    level = rng.normal(size=40)
+    level += np.where(np.arange(40) % 2 == 1, 0.3 - level[1::2].mean(), -level[::2].mean())
+    noise = rng.normal(size=len(f))
+    noise -= pd.Series(noise).groupby(branch).transform("mean").to_numpy()
+    f["large"], f["clear"] = level[branch], noise + 0.03 * offer + 1e-3 * level[branch]
+    res = run(f, cluster="branch", covariates=["large", "clear"])
+    balance = res.diagnostics["balance[offer]"]
+    assert balance.status.value == "warn" and balance.value["max_abs_smd"] > 0.1
+    assert verdict(res)[0] != "do not use"
+    res = run(f.assign(clear=f["clear"] + 0.5 * offer), cluster="branch", covariates=["large", "clear"])
+    assert verdict(res)[0] == "do not use"
+
+
+@pytest.mark.parametrize("name", ["primary", "secondary", "guardrails", "segments"])
+def test_generators_are_refused(name):
+    """The second fit would find them empty, and a guardrail would silently be gone."""
+    with pytest.raises(TypeError, match=name):
+        run(rare(1, 1), **{name: (m for m in [SAFE])})
+
+
+def test_the_saved_record_holds_the_decision():
+    ds = ab_test(n=4_000, random_state=0)
+    res = run(ds.data, guardrails=[SAFE], segments=["region"])
+    saved = json.loads(res.to_json())
+    assert "cannot say" in str(saved["verdict"])
+    assert "distance" in saved["guardrails"] and "rows" in saved["groups"]
+    assert len(saved["segments"]["estimate"]) == 2
