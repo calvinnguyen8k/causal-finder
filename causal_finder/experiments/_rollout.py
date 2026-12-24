@@ -195,15 +195,21 @@ def cace_value(tau: Rate, p1: Rate, p0: Rate, r: float = 1.0) -> Rate:
 
 # ---------------------------------------------------------------------- one arm, or one arm minus the reference
 class RolloutFit:
-    """All arms' numbers with their covariance; answers for one arm, or for one arm minus another."""
+    """All arms' numbers with their covariance; answers for one arm, or for one arm minus another.
 
-    def __init__(self, theta: np.ndarray, V: np.ndarray, arms: dict[Any, ArmContact], z: float) -> None:
-        self.theta, self.V, self.arms, self.z = theta, V, arms, z
+    ``quantile(*arms)``: how many standard errors an interval for these arms reaches.
+    """
+
+    def __init__(self, theta: np.ndarray, V: np.ndarray, arms: dict[Any, ArmContact], quantile: Callable) -> None:
+        self.theta, self.V, self.arms, self.quantile = theta, V, arms, quantile
 
     def _tau(self, arm: Any) -> Rate:
         grad = np.zeros_like(self.theta)
         grad[self.arms[arm].itt] = 1.0
         return float(self.theta[self.arms[arm].itt]), grad
+
+    def _z(self, arm: Any, ref: Any) -> float:
+        return self.quantile(*(a for a in (arm, ref) if a is not None))
 
     def point(self, value: Callable, arm: Any, ref: Any = None) -> tuple[float, float]:
         """Estimate and standard error at response 1 and the middle of the record ranges."""
@@ -233,14 +239,14 @@ class RolloutFit:
             return [value(self._tau(a), p1, p0, r) for p1, p0, r in ends]
 
         zero = [(0.0, np.zeros_like(self.theta))]
-        lo, hi = np.inf, -np.inf
+        lo, hi, z = np.inf, -np.inf, self._z(arm, ref)
         for (e1, g1), (e0, g0) in product(every(arm), every(ref) if ref is not None else zero):
             est, se = e1 - e0, standard_error(g1 - g0, self.V)
             if np.isfinite(est) and np.isnan(se):
                 return np.nan, np.nan
             if not np.isfinite(est):
                 return -np.inf, np.inf
-            lo, hi = min(lo, est - self.z * se), max(hi, est + self.z * se)
+            lo, hi = min(lo, est - z * se), max(hi, est + z * se)
         return float(lo), float(hi)
 
     def break_even(self, arm: Any, ref: Any) -> float:
@@ -265,7 +271,7 @@ class RolloutFit:
             grad[a[end]] = 1.0
             if b is not None:
                 grad[b[1 - end]] = -1.0
-            limits.append(float(grad @ self.theta) + side * self.z * standard_error(grad, self.V))
+            limits.append(float(grad @ self.theta) + side * self._z(arm, ref) * standard_error(grad, self.V))
         return limits[0], limits[1]
 
     def first_stage_F(self, arm: Any) -> float:
@@ -282,11 +288,12 @@ class RolloutFit:
         est, se = self.point(rollout_value, arm, ref)
         lo, hi = self.envelope(rollout_value, arm, ref)
         free = self.no_assumption_bounds(arm, ref)
+        half = self._z(arm, ref) * se
         return {
             "estimate": est,
             "se": se,
-            "ci_low_at_1": est - self.z * se,
-            "ci_high_at_1": est + self.z * se,
+            "ci_low_at_1": est - half,
+            "ci_high_at_1": est + half,
             "ci_low": lo,
             "ci_high": hi,
             "break_even": self.break_even(arm, ref) if ref is not None else float("nan"),

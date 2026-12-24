@@ -36,6 +36,8 @@ from ..core.graph import Graph
 from ..core.query import ATE, Query
 from ..core.result import Assumption, Check, Diagnostics, EffectResult, Result, Uncertainty
 
+MIN_CLUSTERS = 40  # below this, cluster-robust intervals can be too narrow
+
 
 # --------------------------------------------------------------------------- linear algebra
 def hc2(
@@ -133,11 +135,14 @@ def ols(
     resid = yc - U @ (U.T @ yc)
     if np.abs(resid).max() <= 1e-12 * np.abs(yc).max():
         resid = np.zeros(len(y))  # an exact fit, up to rounding
+    return {"beta": B @ beta, "cov": _robust(U, B, resid, cov_type, groups, blocks), "resid": resid, "U": U, "B": B}
+
+
+def _robust(U, B, resid, cov_type, groups, blocks) -> np.ndarray:
+    """Robust covariance of ``B @ U.T @ y``, for orthonormal ``U``."""
     if groups is None and cov_type == "HC2":
-        cov = hc2([U @ B.T], [resid], [(U**2).sum(axis=1)], blocks)
-    else:
-        cov = B @ sandwich(U, resid, np.eye(U.shape[1]), cov_type, groups) @ B.T
-    return {"beta": B @ beta, "cov": cov, "resid": resid, "U": U, "B": B}
+        return hc2([U @ B.T], [resid], [(U**2).sum(axis=1)], blocks)
+    return B @ sandwich(U, resid, np.eye(U.shape[1]), cov_type, groups) @ B.T
 
 
 def _own_part(Z: np.ndarray, W: np.ndarray) -> np.ndarray:
@@ -159,13 +164,16 @@ def tsls(
     W: np.ndarray,
     cov_type: str = "HC1",
     groups: np.ndarray | None = None,
+    blocks: np.ndarray | None = None,
 ) -> dict:
     """Two-stage least squares of ``y`` on endogenous ``D`` (n x p) and exogenous ``W`` (with the constant).
 
     Instruments are ``Z`` (n x m, m >= p) and ``W``. Returns the coefficients
     (``D`` first, then ``W``), their robust covariance and the residuals. The
     coefficient of a column of ``D`` is NaN if ``W`` fixes it, as when everyone
-    is treated, or if the instruments add nothing to ``W``.
+    is treated, or if the instruments add nothing to ``W``. ``"HC2"`` takes
+    the leverage in the second stage, which with one binary instrument gives
+    the delta method's error of the ratio; ``blocks`` as in :func:`hc2`.
     """
     D = D.reshape(len(y), -1)
     Z = Z.reshape(len(y), -1)
@@ -180,7 +188,7 @@ def tsls(
     beta = B @ (U.T @ y)
     resid = y - Xs @ beta
     B = T @ B
-    beta, cov = T @ beta, B @ sandwich(U, resid, np.eye(U.shape[1]), cov_type, groups) @ B.T
+    beta, cov = T @ beta, _robust(U, B, resid, cov_type, groups, blocks)
     k = W.shape[1]
     unknown = k + np.flatnonzero((U[:, k:] == 0).all(axis=0))
     beta[unknown] = cov[unknown] = cov[:, unknown] = np.nan
@@ -300,25 +308,35 @@ def anderson_rubin(
     level: float = 0.95,
     cov_type: str = "HC1",
     groups: np.ndarray | None = None,
+    dof: float = np.inf,
 ) -> ARSet:
     """Robust Anderson-Rubin confidence set for the coefficient on one endogenous ``d``.
 
     For each candidate ``b0``, regress ``y - b0 d`` on the instruments and
     ``W`` and test that the instruments' coefficients are zero with a robust
-    Wald test (chi-squared with ``m`` degrees of freedom). The set of ``b0``
-    not rejected has the stated coverage whatever the instrument's strength.
+    Wald test: chi-squared with ``m`` degrees of freedom, or, with ``dof``,
+    Hotelling's distribution, which allows for an estimated covariance. The
+    set of ``b0`` not rejected has the stated coverage whatever the
+    instrument's strength. With ``groups``, the covariance comes from the
+    clusters' residuals under the tested ``b0`` (so ``"HC0"`` and ``"HC1"``
+    are the same) and ``dof`` from their number: residuals of the regression
+    itself are too small when a few clusters decide the fit.
     The test statistic is a ratio of quadratics in ``b0``: the set is solved
     exactly for one instrument and by root finding for several.
     """
-    if cov_type not in ("HC0", "HC1"):
-        raise ValueError("the Anderson-Rubin set uses cov_type 'HC0' or 'HC1'")
+    if cov_type not in ("HC0", "HC1", "HC2"):
+        raise ValueError("cov_type is 'HC0', 'HC1' or 'HC2'")
     n = len(y)
+    if groups is not None:
+        codes = np.unique(np.asarray(groups), return_inverse=True)[1]
+        G = int(codes.max()) + 1
+        dof = G - 1
     Z = Z.reshape(n, -1)
     Z = _own_part(Z, W)
     Z = Z[:, Z.any(axis=0)]  # an instrument that the covariates fix says nothing
     m = Z.shape[1]
     fixed = not _own_part(d.reshape(n, 1), W).any()  # everyone treated, say
-    if m == 0 or fixed or n <= m + W.shape[1] or (groups is not None and len(np.unique(groups)) <= m):
+    if m == 0 or fixed or n <= m + W.shape[1] or not dof >= m:
         return ARSet(float("-inf"), float("inf"), "unbounded", level)
     Zf = np.column_stack([Z, W])
     k = Zf.shape[1]
@@ -329,25 +347,29 @@ def anderson_rubin(
     ud = d - Zf @ (Zf.T @ d)
 
     def meat_cov(u1, u2):
-        if groups is not None:
-            codes = np.unique(np.asarray(groups), return_inverse=True)[1]
-            G = int(codes.max()) + 1
-            s1, s2 = np.zeros((G, k)), np.zeros((G, k))
-            np.add.at(s1, codes, Zf * u1[:, None])
-            np.add.at(s2, codes, Zf * u2[:, None])
-            meat = s1.T @ s2
-            if cov_type != "HC0":
-                meat *= G / (G - 1) * (n - 1) / (n - k)
-        else:
-            meat = (Zf * (u1 * u2)[:, None]).T @ Zf
-            if cov_type == "HC1":
-                meat *= n / (n - k)
+        meat = (Zf * (u1 * u2)[:, None]).T @ Zf
+        if cov_type == "HC1":
+            meat *= n / (n - k)
         return B @ meat @ B.T
 
-    Vyy, Vdd = meat_cov(uy, uy), meat_cov(ud, ud)
-    Vyd = meat_cov(uy, ud)
+    c = float(
+        stats.chi2.ppf(level, m) if np.isinf(dof) else m * dof / (dof - m + 1) * stats.f.ppf(level, m, dof - m + 1)
+    )
+    if groups is not None:
+        scores = np.zeros((2, G, m))
+        for s, v in zip(scores, (y, d), strict=True):
+            np.add.at(s, codes, (Zf @ B.T) * (v - W @ least_squares(W, v))[:, None])
+        Vyy, Vdd, Vyd = scores[0].T @ scores[0], scores[1].T @ scores[1], scores[0].T @ scores[1]
+        c = G * c / (G - 1 + c)  # the same test, for a covariance that is not centred on the estimate
+    elif cov_type == "HC2":
+        leverage = (Zf**2).sum(axis=1)
+        resid = [np.where(np.abs(u).max() > 1e-12 * np.abs(v).max(), u, 0.0) for u, v in ((uy, y), (ud, d))]
+        V = hc2([Zf @ B.T] * 2, resid, [np.where(u.any(), leverage, 0.0) for u in resid])
+        Vyy, Vdd, Vyd = V[:m, :m], V[m:, m:], V[:m, m:]
+    else:
+        Vyy, Vdd = meat_cov(uy, uy), meat_cov(ud, ud)
+        Vyd = meat_cov(uy, ud)
     Vyd = (Vyd + Vyd.T) / 2
-    c = float(stats.chi2.ppf(level, m))
 
     wald = _Wald(B, Zf, groups is not None)
     myy, myd, mdd = uy @ uy / (n - k), uy @ ud / (n - k), ud @ ud / (n - k)
@@ -361,7 +383,7 @@ def anderson_rubin(
         A = float(b[0] ** 2 - c * Vdd[0, 0])
         B = float(a[0] * b[0] - c * Vyd[0, 0])
         C = float(a[0] ** 2 - c * Vyy[0, 0])
-        if abs(A) < 1e-15 * max(1.0, b[0] ** 2):
+        if abs(A) <= 1e-15 * b[0] ** 2:
             return ARSet(float("-inf"), float("inf"), "unbounded", level)
         disc = B * B - A * C
         if A > 0:
@@ -428,7 +450,9 @@ class TwoStageLS(Estimator):
         drops the small-sample correction).
     cluster : column, optional
         Cluster identifier, for example the customer when one appears in
-        several waves.
+        several waves. Intervals then use the t distribution with the number
+        of clusters minus 1 degrees of freedom, and the ``clusters`` check
+        warns below 40.
     weak_f : float
         First-stage F below which the instrument is called weak and the
         interval is the Anderson-Rubin set (default 10, the Staiger-Stock
@@ -551,6 +575,18 @@ class TwoStageLS(Estimator):
                 + (f" (outside [{ar95.lo * delta:.4g}, {ar95.hi * delta:.4g}])" if ar95.shape == "union" else ""),
             )
         )
+        if self.groups_ is not None:
+            G = len(np.unique(self.groups_))
+            checks.append(
+                Check(
+                    "clusters",
+                    "warn" if G < MIN_CLUSTERS else "pass",
+                    G,
+                    threshold=MIN_CLUSTERS,
+                    message=f"{G} clusters"
+                    + ("; with so few, intervals can be too narrow" if G < MIN_CLUSTERS else ""),
+                )
+            )
         if use_ar:
 
             def interval(level, _d=delta):
@@ -558,6 +594,14 @@ class TwoStageLS(Estimator):
                 return (min(lo_, hi_), max(lo_, hi_)) if np.isfinite(lo_) else (lo_, hi_)
 
             unc = Uncertainty(se=abs(delta) * se, kind="anderson-rubin", estimate=est, interval=interval)
+        elif self.groups_ is not None:
+            dof = len(np.unique(self.groups_)) - 1
+
+            def interval(level):
+                half = stats.t.ppf(0.5 + level / 2, dof) * abs(delta) * se
+                return est - half, est + half
+
+            unc = Uncertainty(se=abs(delta) * se, kind="analytic", estimate=est, interval=interval)
         else:
             unc = Uncertainty(se=abs(delta) * se, kind="analytic", estimate=est)
         diag = Diagnostics()

@@ -77,6 +77,25 @@
   made HC2 standard errors NaN or arbitrary. They now use the residual spread of
   the other customers for that one. `TwoStageLS` returns NaN if everyone was
   treated, and leaves the effect open if the covariates fix the instrument.
+- `CampaignEstimator` intervals were too narrow with few holdouts or few
+  clusters. With one holdout per arm, the 95% interval of the model effect's
+  CACE held the truth in 8% of 300 simulated tests, and with two, the ITT's in
+  71%. The CACE now uses HC2 errors like the ITT, and all intervals the t
+  distribution with the size of the smallest group. With 200 or more customers
+  in every group, intervals change by less than 1%.
+- With `cluster=`, the rows that compare arms (selection difference, campaign
+  groups, per-protocol, as-treated) and the balance, sample ratio and
+  contamination gap checks of `CampaignEstimator` ignored the clusters: with
+  branches as clusters, 95% intervals of the comparison rows held the truth in
+  about 63% of tests, and balanced groups could be called "do not use". A new
+  `clusters` check warns below 20 in a group, and one cluster in a group is an
+  error.
+- Anderson-Rubin sets and Wald intervals of `TwoStageLS` were too narrow with few
+  clusters: with 20 clusters and three instruments a 95% set held the truth in
+  75% to 83% of simulated datasets, now in 95%. A new `clusters` check warns below
+  40. A treatment in very small units no longer makes the set unbounded.
+- `who_contaminated` no longer calls a chance difference between a few contacted
+  holdouts and the others a sign that contact was not random.
 
 ## 0.4.0 (2026-12-23)
 

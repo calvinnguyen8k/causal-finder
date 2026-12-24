@@ -105,13 +105,15 @@ res = CampaignEstimator(design, adjust="lin").fit(data).estimate()
     interval switches to the Anderson-Rubin set, which can be unbounded.
   - the rule arm was not random: the model effect is then only about the
     rule's population.
+  - outcomes are rare and a group is small: with only a few conversions among
+    the holdouts, no interval from their spread can be trusted.
 
 **Checks** in `res.diagnostics` (each warns when the problem is present):
 `contamination[arm]` (holdouts contacted), `non_delivery[arm]`,
 `who_contaminated[arm]` (contaminated holdouts differ from clean ones),
 `first_stage[arm]`, `holdout_balance[arm]`, `sample_ratio[arm]` (holdout
 share differs from plan), `contamination_gap`, `cace_interaction`,
-`arm_overlap`, `timing`.
+`arm_overlap`, `timing`, `clusters` (with `cluster=`: fewer than 20 in a group).
 
 ```python
 print(res.diagnostics.warnings())        # the checks that warned

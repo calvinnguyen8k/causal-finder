@@ -275,7 +275,7 @@ def test_errors():
             frame["d"].to_numpy(),
             frame[["z0"]].to_numpy(),
             np.ones((len(frame), 1)),
-            cov_type="HC2",
+            cov_type="HC3",
         )
 
 
