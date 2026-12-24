@@ -941,3 +941,18 @@ def test_rlearner_with_boosting_in_other_units():
 
     for unit in (1.5, 3.0, 1e-3):
         assert effects(unit) == pytest.approx(effects(1.0), rel=1e-6)
+
+
+def test_one_holdout_does_not_pay_for_leaks_in_another_arm():
+    rng = np.random.default_rng(0)
+    a = pd.DataFrame({"arm": "a", "group": ["holdout"] + ["campaign"] * 199})
+    a["contacted"] = (a.group == "campaign").astype(int)
+    b = pd.DataFrame({"arm": "b", "group": np.where(rng.random(400) < 0.5, "holdout", "campaign")})
+    b["contacted"] = ((b.group == "campaign") ^ (rng.random(400) < 0.3)).astype(int)
+    f = pd.concat([a, b], ignore_index=True)
+    f["y"] = 5 * f.contacted + 0.3 * rng.normal(size=len(f))
+    est = CampaignEstimator(cf.FactorialCampaign("arm", "group", "contacted"), estimands=("itt", "rollout"))
+    r = est.fit(cf.CausalData(f, outcome="y")).estimate()
+    alone = est.fit(cf.CausalData(f[f.arm == "a"], outcome="y")).estimate()
+    name = "campaign effect (a), rollout"
+    assert r.row(name)["se"] == pytest.approx(alone.row(name)["se"], rel=1e-6)

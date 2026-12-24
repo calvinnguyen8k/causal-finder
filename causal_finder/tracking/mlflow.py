@@ -29,6 +29,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from ..core.result import _finite, _jsonable
+
 __all__ = ["log_result", "load_result", "log_coverage_study", "load_coverage_study", "log_benchmark", "load_benchmark"]
 
 ARTIFACT_DIR = "causal_finder"
@@ -54,7 +56,7 @@ def _flat_numbers(prefix: str, value: Any, out: dict[str, float]) -> None:
     if isinstance(value, bool):
         out[prefix] = float(value)
     elif isinstance(value, int | float):
-        if math.isfinite(value):
+        if not math.isnan(value):  # MLflow stores an infinite metric, such as F with perfect compliance
             out[prefix] = float(value)
     elif isinstance(value, Mapping):
         for k, v in value.items():
@@ -166,7 +168,7 @@ def log_result(
                 "causal_finder.version": (prov.get("versions") or {}).get("causal_finder", ""),
             }
         )
-        mlflow.log_dict(record, _artifact(key, "result"))
+        mlflow.log_dict(_finite(record), _artifact(key, "result"))
         return rid
 
 
@@ -256,6 +258,4 @@ def load_benchmark(run_id: str, name: str) -> dict:
 
 
 def _default(x: Any) -> Any:
-    from ..core.result import _jsonable
-
     return _jsonable(x)
