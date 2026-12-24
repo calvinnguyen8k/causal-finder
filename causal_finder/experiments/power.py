@@ -850,8 +850,17 @@ def power(
 
 
 def _small_cells(plan: CampaignPlan) -> Check:
+    fewest = min(n * min(h := plan.get("holdout_share", a), 1 - h) for a, n in plan.arms.items())
     if plan.outcome != "binary":
-        return Check("small_cells", Status.NOT_RUN, message="continuous outcome")
+        bad = fewest < 50
+        return Check(
+            "small_cells",
+            "warn" if bad else "pass",
+            fewest,
+            50,
+            f"the smallest group has {fewest:.0f} customers"
+            + ("; the estimator's t test needs more than this formula says, use method='simulate'" if bad else ""),
+        )
     smallest = float("inf")
     for a, n in plan.arms.items():
         h, mu0 = plan.get("holdout_share", a), plan.get("baseline", a)
@@ -970,20 +979,25 @@ def _simulate_power(
     qs = _quantities(plan)
     w = {a: n / plan.total for a, n in plan.arms.items()}
     hits = np.zeros(len(qs))
+    level = 1 - alpha if alternative == "two-sided" else 1 - 2 * alpha
     for rng in rngs:
         data, design = simulate_plan(plan, rng)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            tab = CampaignEstimator(design, estimands=("itt",), adjust=adjust).fit(data).estimate().table()
+            est = CampaignEstimator(design, estimands=("itt",), adjust=adjust, level=level)
+            tab = est.fit(data).estimate().table()
+        tab["reach"] = (tab["ci_high"] - tab["estimate"]) / tab["se"]  # the standard errors that count as clear
         for j, q in enumerate(qs):
             if q.kind == "pooled":
                 rows = [tab.loc[f"campaign effect ({a}), ITT"] for a in plan.arms]
                 est = sum(w[a] * r["estimate"] for a, r in zip(plan.arms, rows, strict=True))
                 se = math.sqrt(sum(w[a] ** 2 * r["se"] ** 2 for a, r in zip(plan.arms, rows, strict=True)))
+                reach = max(r["reach"] for r in rows)
             else:
                 r = tab.loc[q.name]
-                est, se = r["estimate"], r["se"]
-            hits[j] += _rejects(est / se, alpha, alternative)
+                est, se, reach = r["estimate"], r["se"], r["reach"]
+            above, below = est > reach * se, est < -reach * se
+            hits[j] += {"larger": above, "smaller": below, "two-sided": above or below}[alternative]
     return _rejection_rates(pd.Series(hits / n_sims, index=[q.name for q in qs]), n_sims)
 
 
@@ -1032,12 +1046,3 @@ def _simulate_rollout_power(plan, alpha, alternative, rngs, adjust, response) ->
 
 def _rejection_rates(p: pd.Series, n_sims: int) -> pd.DataFrame:
     return pd.DataFrame({"power": p, "power_se": np.sqrt(p * (1 - p) / n_sims)}).rename_axis("quantity")
-
-
-def _rejects(x: float, alpha: float, alternative: str) -> bool:
-    from scipy import stats
-
-    if alternative == "two-sided":
-        return abs(x) > stats.norm.ppf(1 - alpha / 2)
-    z = stats.norm.ppf(1 - alpha)
-    return x > z if alternative == "larger" else x < -z

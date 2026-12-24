@@ -107,7 +107,7 @@ def rollout_fit(tests: dict[str, np.ndarray], response=(0.0, 2.0), contact_error
 
 
 @cache
-def t95(dof: int) -> float:
+def t95(dof: float) -> float:
     return float(stats.t.ppf(0.975, dof))
 
 
@@ -115,6 +115,12 @@ def _difference(a: np.ndarray, b: np.ndarray) -> tuple[float, float]:
     """Difference in outcome rates between two sets of customers (counts ``[outcome]``) and its variance."""
     (n1, n0), (p1, p0) = (a.sum(), b.sum()), (a[1] / a.sum(), b[1] / b.sum())
     return p1 - p0, p1 * (1 - p1) / (n1 - 1) + p0 * (1 - p0) / (n0 - 1)
+
+
+def _welch_dof(a: np.ndarray, b: np.ndarray) -> float:
+    sizes = np.array([a.sum(), b.sum()])
+    v = np.array([a.prod(), b.prod()]) / sizes**2 / (sizes - 1)
+    return float(v.sum() ** 2 / (v**2 / (sizes - 1)).sum()) if v.any() else np.inf
 
 
 def read(tests: dict[str, np.ndarray], response=(0.0, 2.0), contact_errors=None) -> dict[str, tuple]:
@@ -126,7 +132,7 @@ def read(tests: dict[str, np.ndarray], response=(0.0, 2.0), contact_errors=None)
         "rollout_at_1": (det["estimate"], det["ci_low_at_1"], det["ci_high_at_1"]),
     }
     est, se = f.point(cace_value, "model", "rule")
-    z = f.quantile("model", "rule")
+    z = f.reach("model", "rule")
     out["cace"] = (est, est - z * se, est + z * se)
     m, r = tests["model"], tests["rule"]
     pairs = {
@@ -138,8 +144,10 @@ def read(tests: dict[str, np.ndarray], response=(0.0, 2.0), contact_errors=None)
         (e1, v1), (e0, v0) = one(m), one(r)
         h = z * np.sqrt(v1 + v0)
         out[name] = (e1 - e0, e1 - e0 - h, e1 - e0 + h)
-    e, v = _difference(m[1].sum(0), r[1].sum(0))
-    out["campaign_groups"] = (e, e - z * np.sqrt(v), e + z * np.sqrt(v))
+    a, b = m[1].sum(0), r[1].sum(0)
+    e, v = _difference(a, b)
+    h = t95(_welch_dof(a, b)) * np.sqrt(v)
+    out["campaign_groups"] = (e, e - h, e + h)
     out["weak"] = det["first_stage_F"] < WEAK_F
     return out
 

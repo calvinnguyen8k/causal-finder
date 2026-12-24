@@ -1674,7 +1674,9 @@ mean `μ_a0` and ITT `τ_a`:
   both by shrinking the ITT, and the CACE's MDE is the ITT's divided by `κ_a`.
 - Power: two-sided Wald test with the unpooled variance under the
   alternative, `Φ(|τ|/SE − z) + Φ(−|τ|/SE − z)`, `z = z_{1−α/2}`. This is the
-  test `CampaignEstimator` runs (HC2 errors are unpooled). One-sided via
+  test `CampaignEstimator` runs (HC2 errors are unpooled), except that the
+  estimator uses the t distribution, which matters below about 50 customers in a
+  group: `small_cells` warns there. One-sided via
   `alternative=`. MDE and sample size are found by root-finding, because the
   binary variance depends on the effect.
 - `method="simulate"` instead draws the four cells (with contamination and

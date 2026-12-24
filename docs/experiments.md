@@ -106,13 +106,14 @@ clusters (`cluster=`, for example a customer in several waves) span arms; with
 independent arms it equals the two arms' errors combined.
 
 **Small groups.** Intervals use the t distribution with the customers of the
-smallest group a row compares, minus the fitted coefficients, as degrees of
+smallest group a row compares, minus its fitted coefficients, as degrees of
 freedom, or its clusters minus 1. From about 200 per group this is the normal
 interval. In 300 simulated tests each with 2, 5 or 10 holdouts, or 5, 10 or 25
 clusters, per group, 95% intervals of the ITT, CACE and model effect held the
-truth in 94% to 100%. A single holdout gets the campaign group's spread: that is
-an assumption, not something its data show. The `clusters` check warns below 20
-clusters in a group.
+truth in 94% to 100%. A holdout group too small for an error of its own (one
+customer, or with `adjust="lin"` no more customers than fitted coefficients)
+gets the campaign group's spread: that is an assumption, not something its data
+show. The `clusters` check warns below 20 clusters in a group.
 
 ## When holdouts were contacted: which number decides
 
@@ -204,10 +205,12 @@ solved exactly; for several, the whole line is scanned (mapped to a finite
 interval around the estimate) and each boundary refined by root finding.
 With `cluster`, the Wald interval uses the t distribution and the
 Anderson-Rubin set Hotelling's, with the number of clusters minus 1 degrees of
-freedom, and the set's covariance comes from the residuals under the tested
-effect. In 400 simulated datasets each, with 1 or 3 instruments that vary mostly
-between clusters, 95% sets held the truth in 95% to 97% with 10 to 100 clusters.
-The `clusters` check warns below 40.
+freedom. With one binary instrument, the clusters at its rarer value count: 3
+holdout branches next to 60 others are 3, not 63. In 400 simulated datasets each,
+with 1 or 3 instruments that vary mostly between clusters, 95% sets held the
+truth in 95% to 97% with 10 to 100 clusters; with a binary instrument and 3, 5 or
+20 clusters on one side, 95% to 97% of 300. The `clusters` check warns below 40, or
+20 at the rarer value of a binary instrument.
 
 Assumptions: the instrument is as good as random given the covariates;
 exclusion; monotonicity (for the complier reading); relevance (the only one

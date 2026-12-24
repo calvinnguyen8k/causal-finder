@@ -476,7 +476,7 @@ print(est.anderson_rubin(0.95))               # ARSet: valid however weak the in
 - **Fails when:** exclusion is violated (no check can see it), or the
   instrument is weak (Wald intervals under-cover; the Anderson-Rubin set
   stays valid but can be unbounded). With `cluster`, the `clusters` check warns
-  below 40 clusters.
+  below 40 clusters, or 20 at the rarer value of a binary instrument.
 
 ### Wald
 

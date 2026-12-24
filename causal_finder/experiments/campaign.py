@@ -398,18 +398,23 @@ class CampaignEstimator(Estimator):
         res = ols(self.y_, X, self.cov_type, self.groups_, self.s_)
         return {**res, "X": X, "base": base_idx, "z": z_idx}
 
-    def _dof(self, *arms: Any) -> float:
+    def _dof(self, *arms: Any, slopes: bool = False) -> float:
         """Degrees of freedom of a comparison within or between ``arms``: those of the smallest group.
 
-        A group with no more customers than coefficients has no residuals. It
-        borrows the other group's spread (see ``hc2``), and does not count.
+        ``slopes``: each group also has its own slopes, the Lin adjustment. A
+        group with no more customers than coefficients then has no residuals:
+        it borrows the other group's spread (see ``hc2``) and does not count.
         """
-        used = 1 + (self.Xadj_.shape[1] if self.groups_ is None else 0)
+        used = 1 + (self.Xadj_.shape[1] if slopes and self.groups_ is None else 0)
         dof = [k - used for (arm, _), k in self.units_.items() if arm in arms and k > used]
         return min(dof, default=np.nan)
 
-    def _quantile(self, *arms: Any) -> float:
-        return float(stats.t.ppf(0.5 + self.level / 2, self._dof(*arms)))
+    def _reach(self, *arms: Any) -> float:
+        """How many standard errors an interval that needs both the ITT and the contact rates reaches."""
+        return self._t(min(self._dof(*arms), self._dof(*arms, slopes=True)))
+
+    def _t(self, dof: float) -> float:
+        return float(stats.t.ppf(0.5 + self.level / 2, dof))
 
     def _rollout_fit(self, itt_fit: dict) -> RolloutFit:
         """The ITTs, contact rates and (yes/no outcomes) no-assumption bounds of all arms, jointly."""
@@ -446,7 +451,7 @@ class CampaignEstimator(Estimator):
                 response=self.response_[arm],
                 free=(start[3] + 2 * k + 1, start[4] + 2 * k + 1) if bounded else None,
             )
-        return RolloutFit(theta, V, arms, self._quantile)
+        return RolloutFit(theta, V, arms, self._reach)
 
     def _stacked_cace(self) -> dict:
         """Two-stage least squares for all arms at once: per arm, contact instrumented by assignment."""
@@ -484,8 +489,8 @@ class CampaignEstimator(Estimator):
         per_arm: dict[Any, dict] = {}
         cace_on, rollout_on = "cace" in tuple(self.estimands), "rollout" in tuple(self.estimands)
 
-        def add(arms, name, est, se, estimand, causal, note="", ci=None):
-            half = self._quantile(*arms) * se
+        def add(name, est, se, dof, estimand, causal, note="", ci=None):
+            half = self._t(dof) * se
             lo, hi = ci if ci is not None else (est - half, est + half)
             rows_out.append(
                 {
@@ -500,6 +505,7 @@ class CampaignEstimator(Estimator):
                 }
             )
 
+        both = np.nan  # rows that bring their own interval: it needs the ITT and the contact rates
         for arm in self.arms_:
             rows = self.s_ == arm
             n_c = int((self.z_[rows] == 1).sum())
@@ -530,30 +536,31 @@ class CampaignEstimator(Estimator):
             )
             if raw_fit is not None:
                 checks.append(self._variance_reduction_check(arm, info["se"], raw_fit, k))
+            itt_dof = self._dof(arm, slopes=True)
             add(
-                [arm],
                 f"campaign effect ({arm}), ITT",
                 info["itt"],
                 info["se"],
+                itt_dof,
                 "ITT",
                 True,
                 "campaign as executed, contamination and non-delivery included",
             )
             if self.binary_:
                 add(
-                    [arm],
                     f"relative lift ({arm}), ITT",
                     info["lift"],
                     info["lift_se"],
+                    itt_dof,
                     "ITT",
                     True,
                     "ITT / holdout rate (delta method)",
                 )
             add(
-                [arm],
                 f"incremental total ({arm}), ITT",
                 info["itt"] * info["n_campaign"],
                 info["se"] * info["n_campaign"],
+                itt_dof,
                 "ITT",
                 True,
                 "ITT x customers in the campaign group",
@@ -575,9 +582,7 @@ class CampaignEstimator(Estimator):
                 est, se = leak.point(cace_value, arm)
                 info.update(cace=est, cace_se=se, first_stage_F=leak.first_stage_F(arm))
                 note = "effect of contact on compliers; the interval covers the missing or doubtful contact records"
-                add(
-                    [arm], f"campaign effect ({arm}), CACE", est, se, "CACE", True, note, leak.envelope(cace_value, arm)
-                )
+                add(f"campaign effect ({arm}), CACE", est, se, both, "CACE", True, note, leak.envelope(cace_value, arm))
                 weak = info["first_stage_F"] < self.weak_f
                 checks.append(
                     Check(
@@ -602,7 +607,16 @@ class CampaignEstimator(Estimator):
                     note = f"weak first stage (F = {info['first_stage_F']:.1f}); Anderson-Rubin set ({ar.shape})"
                 else:
                     ci, note = None, "effect of contact on compliers"
-                add([arm], f"campaign effect ({arm}), CACE", info["cace"], info["cace_se"], "CACE", True, note, ci)
+                add(
+                    f"campaign effect ({arm}), CACE",
+                    info["cace"],
+                    info["cace_se"],
+                    self._dof(arm),
+                    "CACE",
+                    True,
+                    note,
+                    ci,
+                )
                 checks.append(
                     Check(
                         f"first_stage[{arm}]",
@@ -618,11 +632,10 @@ class CampaignEstimator(Estimator):
                 name = f"campaign effect ({arm}), rollout"
                 rollout[name] = det = leak.details(arm)
                 ci = det["ci_low"], det["ci_high"]
-                add([arm], name, det["estimate"], det["se"], "rollout", True, self._rollout_note(), ci)
+                add(name, det["estimate"], det["se"], both, "rollout", True, self._rollout_note(), ci)
             checks += self._design_checks(arm, rows)
             if self.naive and self.d_ is not None:
                 add(
-                    [arm],
                     f"per-protocol ({arm})",
                     *self._naive(rows, "per_protocol"),
                     "naive",
@@ -630,7 +643,6 @@ class CampaignEstimator(Estimator):
                     "drops contaminated holdouts and non-delivered customers; biased unless that is random",
                 )
                 add(
-                    [arm],
                     f"as-treated ({arm})",
                     *self._naive(rows, "as_treated"),
                     "naive",
@@ -645,10 +657,10 @@ class CampaignEstimator(Estimator):
             a = per_arm[arm]
             ia, ir = a["itt_index"], r["itt_index"]
             add(
-                [arm, ref],
                 f"model effect ({arm} - {ref}), ITT",
                 a["itt"] - r["itt"],
                 float(np.sqrt(VI[ia, ia] + VI[ir, ir] - 2 * VI[ia, ir])),
+                self._dof(arm, ref, slopes=True),
                 "ITT",
                 True,
                 "difference in campaign effects between arms: the policies as executed",
@@ -657,9 +669,9 @@ class CampaignEstimator(Estimator):
                 note = "difference in complier effects; the interval covers the missing or doubtful contact records"
                 ci = leak.envelope(cace_value, arm, ref)
                 add(
-                    [arm, ref],
                     f"model effect ({arm} - {ref}), CACE",
                     *leak.point(cace_value, arm, ref),
+                    both,
                     "CACE",
                     True,
                     note,
@@ -668,10 +680,10 @@ class CampaignEstimator(Estimator):
             elif cace_on and np.isfinite(a.get("cace", np.nan)) and np.isfinite(r.get("cace", np.nan)):
                 Vc, ka, kr = cace_fit["cov"], a["arm_index"], r["arm_index"]
                 add(
-                    [arm, ref],
                     f"model effect ({arm} - {ref}), CACE",
                     a["cace"] - r["cace"],
                     float(np.sqrt(max(Vc[ka, ka] + Vc[kr, kr] - 2 * Vc[ka, kr], 0.0))),
+                    self._dof(arm, ref),
                     "CACE",
                     True,
                     "difference in complier effects; complier populations may differ between arms"
@@ -686,12 +698,11 @@ class CampaignEstimator(Estimator):
                 name = f"model effect ({arm} - {ref}), rollout"
                 rollout[name] = det = leak.details(arm, ref)
                 ci = det["ci_low"], det["ci_high"]
-                add([arm, ref], name, det["estimate"], det["se"], "rollout", True, self._rollout_note(), ci)
+                add(name, det["estimate"], det["se"], both, "rollout", True, self._rollout_note(), ci)
             if self.d_ is not None and a["n_holdout"] and r["n_holdout"]:
                 checks.append(self._contamination_gap_check(arm, ref, a, r))
             hold = self._holdout_difference(arm, ref)
             add(
-                [arm, ref],
                 f"selection difference ({arm} - {ref}), holdouts",
                 *hold,
                 "descriptive",
@@ -700,7 +711,6 @@ class CampaignEstimator(Estimator):
             )
             camp = self._group_difference(arm, ref, 1)
             add(
-                [arm, ref],
                 f"campaign groups ({arm} - {ref})",
                 *camp,
                 "descriptive",
@@ -795,50 +805,71 @@ class CampaignEstimator(Estimator):
         return note if self.exact_records_ else note + " and the missing or doubtful contact records"
 
     # ------------------------------------------------------------------ comparisons
-    def _difference(self, v: np.ndarray, a: np.ndarray, b: np.ndarray) -> tuple[float, float]:
-        """Mean of ``v`` among rows ``a`` minus among rows ``b``, and its error."""
-        if a.sum() < 2 or b.sum() < 2:
-            return float(v[a].mean() - v[b].mean()) if a.any() and b.any() else float("nan"), float("nan")
-        if self.groups_ is None:
-            se = np.sqrt(v[a].var(ddof=1) / a.sum() + v[b].var(ddof=1) / b.sum())
-        else:
-            rows = a | b
-            V = ols(v[rows], np.column_stack([a, b])[rows].astype(float), self.cov_type, self.groups_[rows])["cov"]
-            se = np.sqrt(max(V[0, 0] + V[1, 1] - 2 * V[0, 1], 0.0))
-        return float(v[a].mean() - v[b].mean()), float(se)
+    def _spread(self, v: np.ndarray, a: np.ndarray, b: np.ndarray) -> tuple[int, int, float, float, float]:
+        """Of the means of ``v`` among rows ``a`` and ``b``: independent units, variances and covariance.
 
-    def _p_value(self, v: np.ndarray, a: np.ndarray, b: np.ndarray, *arms: Any) -> float:
-        """Two-sided p-value of a difference in means. Without clusters, the larger of Welch's and Student's.
-
-        Either alone is far too small for rare values in groups of very different size.
+        The units are customers or clusters. One unit does not show how much
+        units differ: its variance is NaN.
         """
-        gap, se = self._difference(v, a, b)
-        if abs(gap) <= 1e-12 * np.abs(v).max() or not (a.any() and b.any()):
-            return 1.0
-        if self.groups_ is not None:
-            return float(2 * stats.t.sf(abs(gap) / se, self._dof(*arms))) if se > 0 else 0.0
-        n1, n0 = int(a.sum()), int(b.sum())
-        ss = v[a].var() * n1 + v[b].var() * n0
-        if ss <= 0 or n1 + n0 < 3:
-            return 0.0 if min(n1, n0) > 1 else 1.0
-        student = 2 * stats.t.sf(abs(gap) / np.sqrt(ss / (n1 + n0 - 2) * (1 / n1 + 1 / n0)), n1 + n0 - 2)
-        welch = stats.ttest_ind(v[a], v[b], equal_var=False).pvalue if se > 0 else student
-        return float(max(student, welch))
+        units = np.arange(len(v)) if self.groups_ is None else np.unique(self.groups_, return_inverse=True)[1]
+        counts, sums = [], []
+        for side in (a, b):
+            k = len(np.unique(units[side]))
+            dev = (v[side] - v[side].mean()) / side.sum() if side.any() else np.zeros(0)
+            counts.append(k)
+            sums.append(np.bincount(units[side], dev, len(v)) * np.sqrt(k / (k - 1) if k > 1 else np.nan))
+        return *counts, float(sums[0] @ sums[0]), float(sums[1] @ sums[1]), float(sums[0] @ sums[1])
 
-    def _group_difference(self, arm, ref, zval) -> tuple[float, float]:
+    def _difference(self, v: np.ndarray, a: np.ndarray, b: np.ndarray) -> tuple[float, float, float]:
+        """Mean of ``v`` among rows ``a`` minus among rows ``b``, its error and Welch's degrees of freedom."""
+        if not (a.any() and b.any()):
+            return float("nan"), float("nan"), float("nan")
+        ka, kb, va, vb, cov = self._spread(v, a, b)
+        dof = (va + vb) ** 2 / (va**2 / (ka - 1) + vb**2 / (kb - 1)) if va + vb > 0 else np.inf
+        return float(v[a].mean() - v[b].mean()), float(np.sqrt(max(va + vb - 2 * cov, 0.0))), float(dof)
+
+    def _p_value(self, v: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
+        """Two-sided p-value of a difference in means: the larger of Welch's and Student's.
+
+        Either alone is far too small for rare values in groups of very
+        different size. With one customer on a side, only Student's is known.
+        The p-value is NaN with one on both, and with one cluster on either,
+        because clusters can differ much in size. Missing values (of the
+        model score) are left out.
+        """
+        a, b = a & ~np.isnan(v), b & ~np.isnan(v)
+        gap, se, dof = self._difference(v, a, b)
+        if not np.isfinite(gap):
+            return float("nan")
+        if abs(gap) <= 1e-12 * np.abs(v[a | b]).max():
+            return 1.0
+        ka, kb, va, vb, cov = self._spread(v, a, b)
+        if ka + kb < 3 or (self.groups_ is not None and min(ka, kb) < 2):
+            return float("nan")
+        spread = np.nansum([va * ka * (ka - 1), vb * kb * (kb - 1)]) / (ka + kb - 2)
+        equal = np.sqrt(max(spread * (1 / ka + 1 / kb) - 2 * np.nan_to_num(cov), 0.0))
+        tests = [(equal, ka + kb - 2)] + ([(se, dof)] if np.isfinite(se) else [])
+        return float(max(2 * stats.t.sf(abs(gap) / s, k) if s > 0 else 0.0 for s, k in tests))
+
+    def _smallest_p_value(self, columns: Iterable[np.ndarray], a: np.ndarray, b: np.ndarray) -> float:
+        """The smallest p-value over the columns, times their number (Bonferroni); NaN if none is known."""
+        p = np.array([self._p_value(x, a, b) for x in columns])
+        return float(min(1.0, len(p) * np.nanmin(p))) if np.isfinite(p).any() else float("nan")
+
+    def _group_difference(self, arm, ref, zval) -> tuple[float, float, float]:
         return self._difference(self.y_, *((self.s_ == s) & (self.z_ == zval) for s in (arm, ref)))
 
-    def _holdout_difference(self, arm, ref) -> tuple[float, float]:
+    def _holdout_difference(self, arm, ref) -> tuple[float, float, float]:
         return self._group_difference(arm, ref, 0)
 
-    def _naive(self, rows: np.ndarray, kind: str) -> tuple[float, float]:
+    def _naive(self, rows: np.ndarray, kind: str) -> tuple[float, float, float]:
         z, d = self.z_, self.d_
         if kind == "per_protocol":
             a, b = rows & (z == 1) & (d == 1), rows & (z == 0) & (d == 0)
         else:
             a, b = rows & (d == 1), rows & (d == 0)
         if a.sum() < 2 or b.sum() < 2:
-            return float("nan"), float("nan")
+            return float("nan"), float("nan"), float("nan")
         return self._difference(self.y_, a, b)
 
     # ------------------------------------------------------------------ checks
@@ -897,7 +928,7 @@ class CampaignEstimator(Estimator):
             held = rows & (self.z_ == 0)
             groups = held & (self.d_ == 1), held & (self.d_ == 0)
             columns = self.X_.T if self.score_ is None else [*self.X_.T, self.score_]
-            p = min(1.0, len(smd) * min(self._p_value(x, *groups, arm) for x in columns))
+            p = self._smallest_p_value(columns, *groups)
             bad = chk.status == "warn" and p < 0.05  # in small groups a large difference can be chance
             msg = (
                 f"contaminated and clean holdouts differ (largest |SMD| {worst:.2f}): contamination was not "
@@ -906,7 +937,12 @@ class CampaignEstimator(Estimator):
                 else f"contaminated and clean holdouts do not clearly differ (largest |SMD| {worst:.2f})"
             )
             value = {**(chk.value or {}), "p_value": p}
-            out.append(Check(chk.name, "warn" if bad else "pass", value, chk.threshold, msg))
+            status = "warn" if bad else "pass"
+            if chk.status == "not_run":
+                status, msg = "not_run", "no covariate or score to compare"
+            elif np.isnan(p):
+                status, msg = "not_run", "the contaminated or the clean holdouts are all in one cluster"
+            out.append(Check(chk.name, status, value, chk.threshold, msg))
         else:
             out.append(
                 Check(
@@ -925,7 +961,7 @@ class CampaignEstimator(Estimator):
             smd = standardized_mean_differences(self.X_[rows], list(self.cov_names_), z == 1, z == 0)
             chk = balance_check(smd, f"holdout_balance[{arm}]", weighted=False)
             groups = rows & (self.z_ == 1), rows & (self.z_ == 0)
-            p = min(1.0, len(smd) * min(self._p_value(x, *groups, arm) for x in self.X_.T))  # Bonferroni
+            p = self._smallest_p_value(self.X_.T, *groups)
             out.append(
                 Check(
                     chk.name,
@@ -988,11 +1024,11 @@ class CampaignEstimator(Estimator):
             p = float(2 * stats.norm.sf(abs(gap) / se)) if se > 0 else 1.0
         else:
             known = (self.z_ == 0) & ~np.isnan(self.d_)
-            p = self._p_value(np.nan_to_num(self.d_), *(known & (self.s_ == s) for s in (arm, ref)), arm, ref)
+            p = self._p_value(self.d_, *(known & (self.s_ == s) for s in (arm, ref)))
         bad = p < 0.05 and abs(gap) > 0.005
         return Check(
             f"contamination_gap[{arm} - {ref}]",
-            "warn" if bad else "pass",
+            "warn" if bad else "pass" if np.isfinite(p) else "not_run",
             {"gap": gap, "p_value": p},
             message=f"contamination differs by {gap:+.1%} between arms (p = {p:.2g})"
             + (

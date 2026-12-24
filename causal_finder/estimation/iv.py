@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Hashable, Iterable
 from dataclasses import dataclass
+from functools import partial
 
 import numpy as np
 import pandas as pd
@@ -36,7 +37,7 @@ from ..core.graph import Graph
 from ..core.query import ATE, Query
 from ..core.result import Assumption, Check, Diagnostics, EffectResult, Result, Uncertainty
 
-MIN_CLUSTERS = 40  # below this, cluster-robust intervals can be too narrow
+MIN_CLUSTERS = 40  # below this (half of it at one value of a binary instrument), intervals can be too narrow
 
 
 # --------------------------------------------------------------------------- linear algebra
@@ -226,6 +227,15 @@ def first_stage(
     return {"coef": coef, "cov": cov, "F": F, "m": len(coef)}
 
 
+def _sides(Z: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    """The rows at each value of a single instrument with two values."""
+    Z = Z.reshape(len(Z), -1)
+    low, high = Z.min(axis=0), Z.max(axis=0)
+    if Z.shape[1] != 1 or low == high or not ((Z == low) | (Z == high)).all():
+        return None
+    return Z[:, 0] == low, Z[:, 0] == high
+
+
 class _Wald:
     """``b' V^-1 b`` for coefficients ``b = B @ U.T @ y`` of an :func:`ols` fit and their robust covariance.
 
@@ -317,10 +327,12 @@ def anderson_rubin(
     Wald test: chi-squared with ``m`` degrees of freedom, or, with ``dof``,
     Hotelling's distribution, which allows for an estimated covariance. The
     set of ``b0`` not rejected has the stated coverage whatever the
-    instrument's strength. With ``groups``, the covariance comes from the
-    clusters' residuals under the tested ``b0`` (so ``"HC0"`` and ``"HC1"``
-    are the same) and ``dof`` from their number: residuals of the regression
-    itself are too small when a few clusters decide the fit.
+    instrument's strength. With ``groups``, ``cov_type`` and ``dof`` are not
+    used. The clusters of each side of one binary instrument then have their
+    own spread, and the smaller side's number gives the degrees of freedom.
+    For other instruments the covariance comes from the clusters' residuals
+    under the tested ``b0``, because the residuals of the regression itself
+    are too small when a few clusters decide the fit.
     The test statistic is a ratio of quadratics in ``b0``: the set is solved
     exactly for one instrument and by root finding for several.
     """
@@ -331,6 +343,10 @@ def anderson_rubin(
         codes = np.unique(np.asarray(groups), return_inverse=True)[1]
         G = int(codes.max()) + 1
         dof = G - 1
+        sides = _sides(Z)
+        if sides is not None:
+            per_side = np.array([len(np.unique(codes[s])) for s in sides])
+            dof = per_side.min() - 1
     Z = Z.reshape(n, -1)
     Z = _own_part(Z, W)
     Z = Z[:, Z.any(axis=0)]  # an instrument that the covariates fix says nothing
@@ -356,11 +372,15 @@ def anderson_rubin(
         stats.chi2.ppf(level, m) if np.isinf(dof) else m * dof / (dof - m + 1) * stats.f.ppf(level, m, dof - m + 1)
     )
     if groups is not None:
+        if sides is None:
+            u = [v - W @ least_squares(W, v) for v in (y, d)]
+            c = G * c / (G - 1 + c)  # the same test, for a covariance that is not centred on the estimate
+        else:
+            u = np.array([uy, ud]) * (np.sqrt(per_side / (per_side - 1)) @ np.array(sides, dtype=float))
         scores = np.zeros((2, G, m))
-        for s, v in zip(scores, (y, d), strict=True):
-            np.add.at(s, codes, (Zf @ B.T) * (v - W @ least_squares(W, v))[:, None])
+        for s, v in zip(scores, u, strict=True):
+            np.add.at(s, codes, (Zf @ B.T) * v[:, None])
         Vyy, Vdd, Vyd = scores[0].T @ scores[0], scores[1].T @ scores[1], scores[0].T @ scores[1]
-        c = G * c / (G - 1 + c)  # the same test, for a covariance that is not centred on the estimate
     elif cov_type == "HC2":
         leverage = (Zf**2).sum(axis=1)
         resid = [np.where(np.abs(u).max() > 1e-12 * np.abs(v).max(), u, 0.0) for u, v in ((uy, y), (ud, d))]
@@ -435,6 +455,11 @@ def anderson_rubin(
 
 
 # --------------------------------------------------------------------------- estimators
+def _t_interval(estimate: float, se: float, dof: int, level: float) -> tuple[float, float]:
+    half = stats.t.ppf(0.5 + level / 2, dof) * se
+    return estimate - half, estimate + half
+
+
 class TwoStageLS(Estimator):
     """Two-stage least squares with one endogenous treatment.
 
@@ -452,7 +477,8 @@ class TwoStageLS(Estimator):
         Cluster identifier, for example the customer when one appears in
         several waves. Intervals then use the t distribution with the number
         of clusters minus 1 degrees of freedom, and the ``clusters`` check
-        warns below 40.
+        warns below 40. With one binary instrument the clusters at its rarer
+        value count, and the check warns below 20.
     weak_f : float
         First-stage F below which the instrument is called weak and the
         interval is the Anderson-Rubin set (default 10, the Staiger-Stock
@@ -533,6 +559,10 @@ class TwoStageLS(Estimator):
         self._check_fitted()
         return anderson_rubin(self.y_, self.d_, self.Z_, self.W_, level, self.cov_type, self.groups_)
 
+    def _ar_interval(self, delta: float, level: float) -> tuple[float, float]:
+        lo, hi = (v * delta for v in self.anderson_rubin(level).as_interval())
+        return (min(lo, hi), max(lo, hi)) if np.isfinite(lo) else (lo, hi)
+
     def _estimate(self, query: Query) -> Result:
         if not isinstance(query, ATE) or query.population != "all":
             raise TypeError(f"{type(self).__name__} answers ATE queries (the compliers' effect, or a constant effect)")
@@ -576,31 +606,27 @@ class TwoStageLS(Estimator):
             )
         )
         if self.groups_ is not None:
+            sides = _sides(self.Z_)
+            enough = MIN_CLUSTERS if sides is None else MIN_CLUSTERS // 2
             G = len(np.unique(self.groups_))
+            if sides is not None:
+                G = min(len(np.unique(self.groups_[s])) for s in sides)
             checks.append(
                 Check(
                     "clusters",
-                    "warn" if G < MIN_CLUSTERS else "pass",
+                    "warn" if G < enough else "pass",
                     G,
-                    threshold=MIN_CLUSTERS,
+                    threshold=enough,
                     message=f"{G} clusters"
-                    + ("; with so few, intervals can be too narrow" if G < MIN_CLUSTERS else ""),
+                    + (" at the rarer value of the instrument" if sides is not None else "")
+                    + ("; with so few, intervals can be too narrow" if G < enough else ""),
                 )
             )
         if use_ar:
-
-            def interval(level, _d=delta):
-                lo_, hi_ = (v * _d for v in self.anderson_rubin(level).as_interval())
-                return (min(lo_, hi_), max(lo_, hi_)) if np.isfinite(lo_) else (lo_, hi_)
-
+            interval = partial(self._ar_interval, delta)
             unc = Uncertainty(se=abs(delta) * se, kind="anderson-rubin", estimate=est, interval=interval)
         elif self.groups_ is not None:
-            dof = len(np.unique(self.groups_)) - 1
-
-            def interval(level):
-                half = stats.t.ppf(0.5 + level / 2, dof) * abs(delta) * se
-                return est - half, est + half
-
+            interval = partial(_t_interval, est, abs(delta) * se, G - 1)
             unc = Uncertainty(se=abs(delta) * se, kind="analytic", estimate=est, interval=interval)
         else:
             unc = Uncertainty(se=abs(delta) * se, kind="analytic", estimate=est)

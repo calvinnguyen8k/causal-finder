@@ -92,8 +92,12 @@
   error.
 - Anderson-Rubin sets and Wald intervals of `TwoStageLS` were too narrow with few
   clusters: with 20 clusters and three instruments a 95% set held the truth in
-  75% to 83% of simulated datasets, now in 95%. A new `clusters` check warns below
-  40. A treatment in very small units no longer makes the set unbounded.
+  75% of simulated datasets, now in 95%; with 2 of 62 clusters at one value of a
+  binary instrument, the Wald interval in 66%, now in 99%. A new `clusters` check
+  warns. A treatment in very small units no longer makes the set unbounded.
+- `power(method="simulate")` counts a campaign effect as found when the estimator's
+  own interval excludes zero, and `small_cells` warns when a group has fewer than
+  50 customers: the formula, a z-test, is too optimistic there.
 - `who_contaminated` no longer calls a chance difference between a few contacted
   holdouts and the others a sign that contact was not random.
 

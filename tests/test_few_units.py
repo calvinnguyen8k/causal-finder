@@ -1,5 +1,7 @@
 """Intervals and checks of the campaign and instrument methods with few customers or few clusters in a group."""
 
+import pickle
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -7,9 +9,9 @@ from scipy import stats
 
 import causal_finder as cf
 from causal_finder.core.campaign import FactorialCampaign
-from causal_finder.estimation import TwoStageLS
+from causal_finder.estimation import TwoStageLS, Wald
 from causal_finder.estimation.iv import anderson_rubin
-from causal_finder.experiments import CampaignEstimator
+from causal_finder.experiments import CampaignEstimator, CampaignPlan, power
 
 DESIGN = FactorialCampaign("arm", "z", contacted="d", holdout=0, campaign=1, planned_holdout_share=0.5)
 
@@ -179,3 +181,107 @@ def test_two_stage_least_squares_counts_clusters():
     assert res.diagnostics["clusters"].status == "warn"
     plain = TwoStageLS("z", covariates=(), interval="wald").fit(data).estimate()
     assert "clusters" not in plain.diagnostics
+
+
+# ------------------------------------------------------------------ cases a review found
+@pytest.mark.parametrize("holdouts, covariates", [(3, 3), (8, 6)])
+def test_only_the_adjusted_itt_ignores_a_group_without_residuals(holdouts, covariates):
+    g = np.random.default_rng(8)
+    f = customers(g, holdouts)
+    f[[f"x{j}" for j in range(covariates)]] = g.normal(size=(len(f), covariates))
+    data = cf.CausalData(f, outcome="y", covariates=[f"x{j}" for j in range(covariates)])
+    t = CampaignEstimator(DESIGN, adjust="lin", weak_f=0.0).fit(data).estimate().table()
+    reach = (t["ci_high"] - t["estimate"]) / t["se"]
+    assert reach["campaign effect (a), CACE"] == pytest.approx(stats.t.ppf(0.975, holdouts - 1))
+    itt = 400 - 1 - covariates if holdouts <= covariates + 1 else holdouts - 1 - covariates
+    assert reach["campaign effect (a), ITT"] == pytest.approx(stats.t.ppf(0.975, itt))
+    h = [f.loc[(f["arm"] == a) & (f["z"] == 0), "y"] for a in ("b", "a")]
+    welch = stats.ttest_ind(*h, equal_var=False).confidence_interval()
+    row = t.loc["selection difference (b - a), holdouts"]
+    assert [row["ci_low"], row["ci_high"]] == pytest.approx([welch.low, welch.high])
+
+
+def contacts_in_one_branch(g):
+    """All contacted holdouts are in one branch per arm, which has nothing to do with ``x`` or ``y``."""
+    f = branches(g, 25)
+    return f.assign(d=np.where(f["z"] == 1, 1, f["branch"].isin([0, 50]))).astype({"d": float})
+
+
+def test_a_single_cluster_shows_no_spread():
+    f = contacts_in_one_branch(np.random.default_rng(9))
+    res = fit(f, cluster="branch", naive=True)
+    assert res.diagnostics["who_contaminated[a]"].status == "not_run"
+    f = f.assign(d=np.where(f["z"] == 1, 1, ~f["branch"].isin([0, 50])))  # now one clean branch
+    row = fit(f, cluster="branch", naive=True).row("per-protocol (a)")
+    assert np.isfinite(row["estimate"]) and np.isnan(row["ci_low"])
+    # contact recorded in one holdout branch only, and then for one customer only
+    f = branches(np.random.default_rng(10), 10, size=60)
+    f["d"] = np.where(f["z"] == 1, 1.0, np.arange(len(f)) % 2)
+    f.loc[(f["arm"] == "a") & (f["z"] == 0) & (f["branch"] > 0), "d"] = np.nan
+    assert fit(f, cluster="branch").diagnostics["who_contaminated[a]"].status == "not_run"
+    f.loc[(f["branch"] == 0) & (f.index > 0), "d"] = np.nan
+    assert fit(f, cluster="branch").diagnostics["contamination_gap[b - a]"].status == "not_run"
+
+
+@pytest.mark.parametrize("cluster", [None, "id"])
+def test_a_rare_covariate_does_not_condemn_a_sound_test(cluster):
+    f = pd.DataFrame({"arm": np.repeat(["a", "b"], 5_200), "z": np.tile(np.arange(5_200) >= 200, 2).astype(int)})
+    f["d"], f["y"] = f["z"], np.random.default_rng(11).normal(size=len(f))
+    f["x"] = (np.tile(np.arange(5_200), 2) >= 5_200 - 36).astype(float)  # 0.7%: with 200 holdouts, none is common
+    f["id"] = np.arange(len(f))
+    res = fit(f, cluster=cluster, estimands=("itt",))
+    assert res.diagnostics["holdout_balance[a]"].value["p_value"] > 0.05
+
+
+def test_who_contaminated_without_a_usable_score_is_not_run():
+    f = customers(np.random.default_rng(12), 300).drop(columns="x")
+    f["score"] = 3.0 * f["d"]
+    f.loc[0, "score"] = np.nan
+    design = FactorialCampaign("arm", "z", contacted="d", holdout=0, campaign=1, score="score")
+    res = CampaignEstimator(design).fit(cf.CausalData(f, outcome="y")).estimate()
+    assert res.diagnostics["who_contaminated[a]"].status == "not_run"
+    assert res.diagnostics["who_contaminated[b]"].status == "warn"
+
+
+def one_sided_branches(g, few, many=60, size=20):
+    f = pd.DataFrame({"b": np.repeat(np.arange(few + many), size)})
+    f["z"], n = (f["b"] >= few).astype(int), len(f)
+    f["d"] = np.where(f["z"] == 1, g.random(n) < 0.9, g.random(n) < 0.1).astype(int)
+    f["y"] = 0.5 * g.normal(size=few + many)[f["b"]] + g.normal(size=n) + 0.5 * f["d"]
+    return cf.CausalData(f, treatment="d", outcome="y")
+
+
+@pytest.mark.parametrize("few", [2, 5])
+def test_few_clusters_at_one_value_of_the_instrument(few):
+    reps, wald, ar = 150, 0, 0
+    for s in range(reps):
+        est = Wald("z", cluster="b", interval="wald").fit(one_sided_branches(np.random.default_rng(s), few))
+        res = est.estimate()
+        lo, hi = res.uncertainty.ci()
+        wald, ar = wald + (lo <= 0.5 <= hi), ar + est.anderson_rubin().contains(0.5)
+    assert min(wald, ar) / reps >= 0.95 - 3 * np.sqrt(0.95 * 0.05 / reps)  # Wald was 0.66 with 2, and 0.88 with 5
+    assert res.diagnostics["clusters"].status == "warn" and res.diagnostics["clusters"].value == few
+
+
+def test_a_strong_instrument_with_three_clusters_has_a_finite_set():
+    f = one_sided_branches(np.random.default_rng(13), 3).frame
+    f = f.assign(d=f["z"], y=100.0 * f["z"] + np.random.default_rng(14).normal(size=len(f)))
+    data = cf.CausalData(f, treatment="d", outcome="y")
+    ar = Wald("z", cluster="b").fit(data).anderson_rubin()
+    assert ar.shape == "bounded" and 98 < ar.lo < 100 < ar.hi < 102
+
+
+@pytest.mark.parametrize("interval", ["wald", "anderson-rubin"])
+def test_clustered_results_can_be_pickled(interval):
+    res = Wald("z", cluster="b", interval=interval).fit(one_sided_branches(np.random.default_rng(15), 10)).estimate()
+    assert pickle.loads(pickle.dumps(res)).uncertainty.ci() == res.uncertainty.ci()
+
+
+def test_planned_power_is_that_of_the_estimators_own_interval():
+    plan = CampaignPlan(
+        {"a": 405}, "continuous", baseline=0.0, sd=1.0, holdout_share=5 / 405, effect=2.8 / np.sqrt(4.94)
+    )
+    formula = power(plan)
+    assert formula.diagnostics["small_cells"].status == "warn" and formula.table()["power"].iloc[0] > 0.79
+    simulated = power(plan, method="simulate", n_sims=300, random_state=0).table()["power"].iloc[0]
+    assert 0.4 < simulated < 0.68  # 0.54 of 600 tests; the normal quantile gave 0.77

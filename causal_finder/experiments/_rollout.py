@@ -197,11 +197,11 @@ def cace_value(tau: Rate, p1: Rate, p0: Rate, r: float = 1.0) -> Rate:
 class RolloutFit:
     """All arms' numbers with their covariance; answers for one arm, or for one arm minus another.
 
-    ``quantile(*arms)``: how many standard errors an interval for these arms reaches.
+    ``reach(*arms)``: how many standard errors an interval for these arms reaches.
     """
 
-    def __init__(self, theta: np.ndarray, V: np.ndarray, arms: dict[Any, ArmContact], quantile: Callable) -> None:
-        self.theta, self.V, self.arms, self.quantile = theta, V, arms, quantile
+    def __init__(self, theta: np.ndarray, V: np.ndarray, arms: dict[Any, ArmContact], reach: Callable) -> None:
+        self.theta, self.V, self.arms, self.reach = theta, V, arms, reach
 
     def _tau(self, arm: Any) -> Rate:
         grad = np.zeros_like(self.theta)
@@ -209,7 +209,7 @@ class RolloutFit:
         return float(self.theta[self.arms[arm].itt]), grad
 
     def _z(self, arm: Any, ref: Any) -> float:
-        return self.quantile(*(a for a in (arm, ref) if a is not None))
+        return self.reach(*(a for a in (arm, ref) if a is not None))
 
     def point(self, value: Callable, arm: Any, ref: Any = None) -> tuple[float, float]:
         """Estimate and standard error at response 1 and the middle of the record ranges."""
