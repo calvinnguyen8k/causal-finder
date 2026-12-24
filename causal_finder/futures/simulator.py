@@ -191,9 +191,10 @@ class ScenarioSimulator(CausalMethod):
         for v in self.variables_:
             beta, (basis, cov), s2, dof = self.coef_[v], self._standard_[v], self.sigma2_[v], self.dof_[v]
             if self.parameter_uncertainty:
-                s2_d = s2 * dof / rng.chisquare(dof, D)
+                spread = dof / rng.chisquare(dof, D)
+                s2_d = s2 * spread
                 z = rng.multivariate_normal(np.zeros(len(beta)), cov, size=D, method="eigh")
-                b_d = beta + z @ basis.T * np.sqrt(s2_d / s2)[:, None]
+                b_d = beta + z @ basis.T * np.sqrt(spread)[:, None]
             else:
                 s2_d = np.full(D, s2)
                 b_d = np.tile(beta, (D, 1))
@@ -205,7 +206,8 @@ class ScenarioSimulator(CausalMethod):
         out = {}
         for v in self.variables_:
             if self.noise == "bootstrap":
-                r = self.resid_[v] / np.sqrt(self.sigma2_[v])  # standardised, rescaled per draw below
+                s2 = self.sigma2_[v]  # 0 for a variable that never changed
+                r = self.resid_[v] / np.sqrt(s2 if s2 > 0 else 1.0)  # standardised, rescaled per draw below
                 e = rng.choice(r, size=(H, D, n_units))
             else:
                 e = rng.standard_normal((H, D, n_units))

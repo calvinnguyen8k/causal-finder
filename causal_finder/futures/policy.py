@@ -99,6 +99,7 @@ def _vectors(K: int, cost, max_share, allowed, control: int):
         raise ValueError("the control arm must be allowed")
     if c[control] != 0 or np.isfinite(q[control]):
         raise ValueError("the control arm costs nothing and has no share limit, so the constraints can always be met")
+    c = np.where(ok, c, 0.0)  # an arm that is not allowed may have any cost, also an infinite one
     return c, q, ok
 
 
@@ -109,7 +110,7 @@ def rule_arms(gains: np.ndarray, cost, budget_price: float, share_prices, allowe
     c, _, ok = _vectors(K, cost, None, allowed, control)
     nu = np.zeros(K) if share_prices is None else np.asarray(share_prices, dtype=float)
     adj = G - budget_price * c - nu
-    size = np.abs(G).max(axis=1, keepdims=True) + np.abs(budget_price * c).max() + np.abs(nu).max()
+    size = np.abs(G[:, ok]).max(axis=1, keepdims=True) + np.abs(budget_price * c).max() + np.abs(nu[ok]).max()
     adj[:, ~ok] = -np.inf
     best = adj.max(axis=1, keepdims=True)
     tie = adj >= best - 1e-12 * size
@@ -160,7 +161,7 @@ def solve_assignment(
     # variables z[i, k] flattened row-major; maximise mean gain -> minimise -gain/n. HiGHS has absolute tolerances, so
     # gains and costs are given in units in which they are about 1
     gain = G - G[:, [control]]
-    unit, cost_unit = unit_of(gain), unit_of(c)
+    unit, cost_unit = unit_of(gain[:, ok]), unit_of(c)
     obj = -(gain / unit / n).ravel()
     eq = sparse.kron(sparse.identity(n, format="csr"), np.ones((1, K)), format="csr")
     ub_rows, ub_rhs = [], []

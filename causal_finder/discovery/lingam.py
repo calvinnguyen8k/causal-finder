@@ -138,6 +138,7 @@ def prune(target: np.ndarray, predictors: np.ndarray, method: str, alpha: float)
         dof = max(len(target) - Z.shape[1], 1)
         cov = float(resid @ resid) / dof * gram_inverse(Z)
         se = np.sqrt(np.clip(np.diag(cov), 1e-300, None))
+        beta[np.abs(beta) * Z.std(axis=0) < 1e-10 * target.std()] = 0.0  # rounding, if the others fit exactly
         keep = (2 * stats.t.sf(np.abs(beta / se), dof) < alpha)[1:]
     else:
         raise ValueError("prune is 'adaptive_lasso' or 'ttest'")

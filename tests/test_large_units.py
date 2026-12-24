@@ -708,3 +708,31 @@ def test_linear_sensitivity_without_noise_says_so():
     few = pd.DataFrame({"t": [0, 1, 0], "act": [0.1, 0.5, 0.9], "y": [1.0, 2.5, 0.3]})
     with pytest.raises(ValueError, match="too few"):
         linear_sensitivity(cf.CausalData(few, treatment="t", outcome="y", covariates=["act"]))
+
+
+@pytest.mark.parametrize("noise", ["gaussian", "bootstrap"])
+def test_scenarios_with_a_price_that_never_changed(noise):
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=200)
+    f = pd.DataFrame({"x": x, "y": x + rng.normal(size=200), "t": np.arange(200), "id": 0})
+    graph = cf.TimeGraph(["price", "x", "y"], [("price", "y", 0), ("x", "y", 0)])
+    for price in (0.0, 0.1, 1.0, 100.0):
+        data = cf.CausalData(f.assign(price=price), unit="id", time="t")
+        r = ScenarioSimulator(graph, horizon=3, draws=50, noise=noise, random_state=0).fit(data).estimate()
+        assert np.asarray(r.mean("price")) == pytest.approx(price)
+        assert np.isfinite(np.asarray(r.mean("y"))).all()
+
+
+def test_an_excluded_arm_can_cost_anything():
+    gains = [[0, 3, 9], [0, 2, 9], [0, -1, 9]]
+    for budget in (None, 1.0):
+        s = cf.futures.solve_assignment(gains, cost=[0, 1, np.inf], budget_per_unit=budget, allowed=[1, 1, 0])
+        assert s.arms.tolist() == [1, 1, 0]
+
+
+def test_an_exact_copy_brings_no_other_edges():
+    rng = np.random.default_rng(0)
+    for _ in range(10):
+        x = rng.uniform(size=500)
+        y = x + rng.uniform(size=500)
+        assert prune(2 * x + 1, np.column_stack([x, y]), "ttest", 0.01) == pytest.approx([2.0, 0.0])
