@@ -268,8 +268,8 @@ plan = CampaignPlan.from_history(history, arms={"rule": 20_000, "model": 20_000}
   `effect_scale="contact"`, exclusion and monotonicity.
 - **Fails when:** the assumed effect, base rate or `r2` are wrong (the
   largest source of error: use `from_history` and `power_curve`); cells with
-  fewer than 10 expected events (`small_cells` warns; use
-  `method="simulate"`); the data are looked at repeatedly before the end
+  fewer than 10 expected events, or groups below 50 customers with a continuous
+  outcome (`small_cells` warns; use `method="simulate"`); the data are looked at repeatedly before the end
   (peeking); contamination ends up higher than planned.
 
 ### When you expect some holdouts to be contacted

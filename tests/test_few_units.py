@@ -279,7 +279,7 @@ def test_clustered_results_can_be_pickled(interval):
 
 def test_planned_power_is_that_of_the_estimators_own_interval():
     plan = CampaignPlan(
-        {"a": 405}, "continuous", baseline=0.0, sd=1.0, holdout_share=5 / 405, effect=2.8 / np.sqrt(4.94)
+        {"a": 405}, outcome="continuous", baseline=0.0, sd=1.0, holdout_share=5 / 405, effect=2.8 / np.sqrt(4.94)
     )
     formula = power(plan)
     assert formula.diagnostics["small_cells"].status == "warn" and formula.table()["power"].iloc[0] > 0.79
