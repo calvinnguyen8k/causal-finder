@@ -493,7 +493,11 @@ def anderson_rubin(
         rows = np.sqrt((n - 1) / (n - 1 - rest))
         if side is None:
             free = dof + 1  # the clusters less what the covariates take
-            u = [np.sqrt(G / free) * (v - W @ least_squares(W, v)) for v in (y, d)]
+            # A cluster far larger than the others would draw the fit of W to itself, and the others' residuals would
+            # then all contain its error. The estimate does not depend on that fit, so large clusters weigh less in it
+            light = np.bincount(codes)[codes, None] ** -0.25
+            fitted = W @ least_squares(light * W, light * np.column_stack([y, d]))
+            u = [np.sqrt(G / free) * (v - f) for v, f in zip((y, d), fitted.T, strict=True)]
             c = free * c / (dof + c)  # the same test, for a covariance that is not centred on the estimate
         else:
             u = np.array([uy, ud]) * side[0]
@@ -681,7 +685,7 @@ class TwoStageLS(Estimator):
                 F = 0.0 if np.isnan(factor) else self.first_["F"] / factor
                 self.first_ |= {"cov": self.first_["cov"] * factor, "F": F}
             # clusters of unequal size: the interval of a binary instrument corrects each side's residuals by cluster
-            side = _side_scale(Z, self.groups_, whole, self.W_) if self.cov_type == "HC1" else None
+            side = _side_scale(Z, self.groups_, whole, self.W_)
             self.dof_ = self.clusters_ - 1
             if side is not None:
                 self.dof_ = min(max(self.dof_, 1.0), side[2])

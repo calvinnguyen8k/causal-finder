@@ -719,3 +719,23 @@ def test_one_very_large_cluster_with_customers_split_inside_clusters():
     found = np.array(found)
     assert 0.8 < np.sqrt((found[:, 1] ** 2).mean()) / found[:, 0].std() < 1.5  # was 1.9
     assert np.mean(wald) < 1.3  # was 1.6
+
+
+@pytest.mark.parametrize("cov_type, m", [("HC0", 0), ("HC1", 1), ("HC1", 2)])
+def test_one_dominant_cluster_and_any_instrument(cov_type, m):
+    """``m`` instruments with many values, or (0) a yes/no one, constant within branches."""
+    size = np.r_[1_000, np.full(39, 20)] if m else np.tile(np.r_[1_000, np.full(24, 20)], 2)
+    c, G = np.repeat(np.arange(len(size)), size), len(size)
+    reps, hits = 200, 0
+    for s in range(reps):
+        g = np.random.default_rng(s)
+        z = g.normal(size=(G, m)) if m else (np.arange(G) >= 25)[:, None].astype(float)
+        f = pd.DataFrame(z[c], columns=[f"z{j}" for j in range(z.shape[1])]).assign(c=c)
+        e = 0.5 * g.normal(size=G)[c] + g.normal(size=len(c))
+        f["d"], f["y"] = z.sum(axis=1)[c] + 0.5 * e + g.normal(size=len(c)), e
+        est = TwoStageLS([k for k in f if k[0] == "z"], (), cov_type, "c").fit(
+            cf.CausalData(f, treatment="d", outcome="y")
+        )
+        lo, hi = est.estimate().ci(0.95) if m < 2 else (-1, 1)
+        hits += (lo <= 0 <= hi) and (m == 0 or est.anderson_rubin().contains(0.0))
+    assert hits / reps >= 0.95 - 3 * np.sqrt(0.95 * 0.05 / reps)  # were 0.58, 0.79 and 0.88
