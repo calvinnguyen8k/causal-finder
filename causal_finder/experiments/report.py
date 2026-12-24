@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 The causal-finder authors
-"""One readout per campaign: a finished test's result as Markdown or HTML (docs/design.md, Section 10.11).
+"""One readout per test: a finished result as Markdown or HTML (docs/design.md, Section 10.11).
 
-The report formats what a :class:`CampaignResult` already holds. It adds no
+The report formats what a :class:`CampaignResult` or an :class:`ABResult` already holds. It adds no
 estimate and no test, repeats every warning, and never calls a descriptive row
 an effect. Its wording follows the interval only.
 """
@@ -16,8 +16,10 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 
 from ..core.result import Status
+from .ab import ABResult
 from .campaign import CampaignResult
 from .power import CampaignPlan
 from .power import power as _power
@@ -30,6 +32,7 @@ SECTION_TITLES = {
     "assumptions": "Assumptions",
     "descriptive": "Descriptive rows (not causal)",
     "ranking": "Model ranking",
+    "segments": "Segments (exploratory)",
 }
 
 
@@ -78,8 +81,9 @@ class ReportSection:
 
 @dataclass(frozen=True)
 class CampaignReport:
-    """A campaign test's readout. ``sections`` by key: design, answer, sensitivity, checks, assumptions,
-    descriptive, ranking. ``to_markdown()`` and ``to_html()`` render all of them."""
+    """A test's readout. ``sections`` by key: design, answer, sensitivity, checks, assumptions,
+    descriptive, ranking; for an A/B test: answer, design, sensitivity, segments, checks, assumptions.
+    ``to_markdown()`` and ``to_html()`` render all of them."""
 
     title: str
     sections: dict[str, ReportSection] = field(default_factory=dict)
@@ -137,6 +141,10 @@ class _Fmt:
     def effect(self, x: float, signed: bool = True) -> str:
         return self._scaled(x, signed) + self.unit
 
+    def level(self, x: float) -> str:
+        """A group's mean: "10.4%" for a rate."""
+        return self.num(100 * x) + "%" if self.binary and np.isfinite(x) else self.num(x)
+
     def span(self, lo: float, hi: float, signed: bool = True) -> str:
         """``lo`` to ``hi`` with the unit once: "+0.81 to +5.2 points"."""
         return f"{self._scaled(lo, signed)} to {self._scaled(hi, signed)}{self.unit}"
@@ -170,7 +178,7 @@ def _reading(est: float, lo: float, hi: float, outcome: str, better: str, fmt: _
 
 
 def report(
-    result: CampaignResult,
+    result: CampaignResult | ABResult,
     plan: CampaignPlan | None = None,
     better: str = "higher",
     uplift: pd.DataFrame | None = None,
@@ -178,9 +186,12 @@ def report(
     target_power: float = 0.8,
     alpha: float = 0.05,
 ) -> CampaignReport:
-    """One readout of a finished campaign test.
+    """One readout of a finished campaign or A/B test.
 
-    ``result``: from ``CampaignEstimator(...).fit(data).estimate()``.
+    ``result``: from ``CampaignEstimator(...).fit(data).estimate()`` or
+    ``ABTest(...).fit(data).estimate()``. An A/B test's readout starts with
+    :meth:`ABResult.verdict` and takes ``title`` and ``target_power`` only:
+    its metrics already say which direction is good and which level is used.
     ``plan``: the :class:`CampaignPlan` the test was designed with; the
     report then compares the planned standard errors with the achieved ones.
     ``better``: ``"higher"`` (conversion) or ``"lower"`` (churn), which sets
@@ -195,8 +206,12 @@ def report(
     :meth:`CampaignResult.verdict`. If holdouts were contacted and the rollout
     effect was estimated, the answer starts with it.
     """
+    if isinstance(result, ABResult):
+        if plan is not None or uplift is not None or better != "higher" or alpha != 0.05:
+            raise ValueError("an A/B test's report takes title and target_power only; set better= on the metric")
+        return _ab_report(result, title or "A/B test readout", target_power)
     if not isinstance(result, CampaignResult):
-        raise TypeError("report() takes a CampaignResult (CampaignEstimator(...).fit(data).estimate())")
+        raise TypeError("report() takes a CampaignResult or an ABResult, from CampaignEstimator or ABTest")
     if better not in ("higher", "lower"):
         raise ValueError('better is "higher" or "lower"')
     if uplift is not None and not isinstance(uplift, pd.DataFrame):
@@ -497,3 +512,132 @@ def _cellnum(v: Any) -> str:
     if isinstance(v, (float, np.floating)):
         return _Fmt.num(float(v), digits=3)
     return str(v)
+
+
+# ---------------------------------------------------------------------------------------------- A/B tests
+def _ab_report(result: ABResult, title: str, target_power: float) -> CampaignReport:
+    def fmt(metric: str) -> _Fmt:
+        return _Fmt(metric in result.rates)
+
+    level = f"{100 * result.level:g}%"
+    sections = [
+        _ab_answer(result, fmt, level),
+        _ab_design(result),
+        _ab_sensitivity(result, fmt, target_power),
+        _ab_segments(result, fmt, level),
+        _checks(result),
+        _assumptions(result),
+    ]
+    return CampaignReport(title, {s.key: s for s in sections if s is not None})
+
+
+def _ab_answer(result: ABResult, fmt, level: str) -> ReportSection:
+    verdicts = result.verdict()
+    blocks: list = [("table", ["variant", "verdict", "why"], [[v, *r] for v, r in verdicts.iterrows()])]
+    t = result.table()
+    sentences = []
+    for (m, v), r in t[t["role"] == "primary"].iterrows():
+        f, lo, hi = fmt(m), r["ci_adjusted_low"], r["ci_adjusted_high"]
+        s = f"{v}, {m}: {r['finding']}. {f.effect(r['estimate'])}"
+        if np.isfinite([lo, hi]).all():
+            s += f", interval {f.span(lo, hi)}"
+        s += f" ({f.level(r['control_value'])} in the control group)"
+        sentences.append(s + (f"; {r['note']}." if r["note"] else "."))
+    blocks += [
+        ("p", f"Primary metrics, with intervals that hold together at {level}:"),
+        ("list", sentences),
+    ]
+    if result.guardrails is not None:
+        rows = [
+            [
+                m,
+                v,
+                r["finding"],
+                *(fmt(m).effect(r[c], c != "margin") for c in ("margin", "distance", "ci_low", "ci_high")),
+            ]
+            for (m, v), r in result.guardrails.iterrows()
+        ]
+        one_sided = f"{50 * (1 - result.guardrails['level'].iloc[0]):.3g}%"
+        words = (
+            "Guardrails: the distance to the largest harm you would accept; positive is safe. A guardrail holds when "
+            f"the whole interval is positive (one-sided {one_sided})."
+        )
+        blocks += [("p", words), ("table", ["metric", "variant", "finding", "margin", "distance", "low", "high"], rows)]
+    rows = [
+        [
+            m,
+            v,
+            r["role"],
+            fmt(m).level(r["control_value"]),
+            fmt(m).level(r["variant_value"]),
+            fmt(m).effect(r["estimate"]),
+            fmt(m).span(r["ci_low"], r["ci_high"]),
+            fmt(m).pct(r["lift"], True),
+            r["finding"],
+        ]
+        for (m, v), r in t.iterrows()
+    ]
+    cols = [
+        "metric",
+        "variant",
+        "role",
+        "control",
+        "variant value",
+        "difference",
+        f"{level} interval",
+        "lift",
+        "finding",
+    ]
+    blocks += [
+        ("p", "All metrics. The intervals are per row; the findings allow for the number of effects tested."),
+        ("table", cols, rows),
+    ]
+    return ReportSection("answer", SECTION_TITLES["answer"], tuple(blocks))
+
+
+def _ab_design(result: ABResult) -> ReportSection:
+    g = result.groups
+    names = {"rows": "customers", "clusters": "clusters", "share": "share", "planned_share": "planned share"}
+    if "clusters" in g:
+        names["rows"] = "rows"
+    keep = [c for c in ("rows", "clusters", "share", "planned_share") if c in g]
+    rows = [[v, *(_Fmt.pct(r[c]) if "share" in c else f"{int(r[c]):,}" for c in keep)] for v, r in g.iterrows()]
+    table = ("table", ["group", *(names[c] for c in keep)], rows)
+    return ReportSection("design", SECTION_TITLES["design"], (table, ("p", f"Control group: {g.index[0]}.")))
+
+
+def _ab_sensitivity(result: ABResult, fmt, target_power: float) -> ReportSection:
+    t = result.table()
+    t = t[t["role"] == "primary"]
+    alpha = (1 - result.level) / len(t)
+    rows = []
+    for (m, v), r in result.tests.loc[t.index].iterrows():
+        # a finding has to pass Welch's and Student's t test
+        reach = max(
+            float(stats.t.isf(alpha / 2, r[dof]) + stats.t.ppf(target_power, r[dof])) * r[se]
+            for se, dof in (("se", "dof"), ("se_equal", "dof_equal"))
+        )
+        known = r["se"] > 0  # not if every customer has the same value, or a covariate explains the metric exactly
+        rows.append([m, v, *(fmt(m).effect(x, False) if known else "not known" for x in (r["se"], reach))])
+    words = (
+        f"The smallest effect on a primary metric this test could detect with {target_power:.0%} power, from its own "
+        "standard errors and allowing for the number of primary effects tested (Bonferroni). An effect smaller than "
+        "this could have been missed."
+    )
+    cols = ["metric", "variant", "standard error", "minimum detectable effect"]
+    return ReportSection("sensitivity", SECTION_TITLES["sensitivity"], (("p", words), ("table", cols, rows)))
+
+
+def _ab_segments(result: ABResult, fmt, level: str) -> ReportSection | None:
+    if result.segments is None:
+        return None
+    rows = [
+        [c, x, m, v, fmt(m).effect(r["estimate"]), fmt(m).span(r["ci_low"], r["ci_high"]), r["finding"]]
+        for (c, x, m, v), r in result.segments.iterrows()
+    ]
+    words = (
+        "For exploration: ideas for the next test, not a reason to pick a variant for one segment now. The checks say "
+        "whether the effect differs between segments."
+    )
+    cols = ["segment", "value", "metric", "variant", "difference", f"{level} interval", "finding"]
+    return ReportSection("segments", SECTION_TITLES["segments"], (("p", words), ("table", cols, rows)))

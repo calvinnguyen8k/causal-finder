@@ -2514,6 +2514,19 @@ details.
   metric and variant, Benjamini-Hochberg adjusted over all of them. It is not run
   when clusters span several segments, because their effects are then related.
 
+**Part 3: planning and the report.** As above, with these details.
+
+- `power(plan, margin=)` tests one-sided at `alpha / 2`, the level of a guardrail
+  with one variant; with more variants, pass `alpha = 0.05 / variants`. It has one
+  row per arm and adds `margin_needed`, the smallest margin that the planned test
+  would show with the target power. For 0/1 metrics it allows for the wider spread
+  that guardrails are tested with (part 2).
+- The margin in `power` is absolute. A relative margin times the baseline is
+  close: at 5%, the true standard error is at most 5% larger.
+- The report's minimum detectable effects use the primary metrics' Bonferroni
+  level, so they match the adjusted intervals next to them.
+- The Hillstrom worked example is with the Hillstrom results of part 4.
+
 ---
 
 ## 11. Roadmap

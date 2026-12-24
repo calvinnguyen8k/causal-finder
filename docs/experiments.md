@@ -301,6 +301,47 @@ its own, repeats every warning first, and keeps the descriptive rows in
 their own section. See the [package README](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/experiments/README.md#report-one-readout-per-test)
 for an example.
 
+## A/B tests with several variants and metrics
+
+When customers were simply put at random into a control group and one or more
+variants, use `ABTest`. You name one primary metric (what the variant should
+improve), guardrails (what it must not harm, with the largest harm you would
+accept), and secondary metrics (what helps to understand the result).
+
+```python
+import causal_finder as cf
+from causal_finder.experiments import ABTest, Metric, Ratio, report
+
+# offer_a really converts better; offer_b really doubles complaints
+ds = cf.simulate.worlds.ab_test(
+    n=60_000, shares={"control": 0.5, "offer_a": 0.25, "offer_b": 0.25},
+    lifts={"offer_a": {"converted": 0.2}, "offer_b": {"converted": 0.2, "complained": 1.0}}, random_state=0,
+)
+test = ABTest(
+    group="variant", control="control",
+    primary=[Metric("converted")],
+    guardrails=[Metric("complained", better="lower", margin=0.005)],
+    secondary=[Ratio("fees", "transactions")],
+    planned_shares=ds.planned_shares, adjust="lin",
+)
+res = test.fit(ds.data).estimate()
+print(res.verdict())     # offer_a: go. offer_b: no go, although it converts better
+print(report(res))
+```
+
+Three habits that make such tests go wrong, and what `ABTest` does instead:
+
+| Habit | What happens | Instead |
+|---|---|---|
+| Look at 10 metrics and report the ones with p < 0.05 | With no effect at all, 40% of tests have a "winner" | The verdict rests on the primary metrics only, with Holm's correction; secondary metrics get Benjamini-Hochberg |
+| "Complaints did not rise significantly, so it is safe" | A small test finds nothing, so it passes harmful variants | A guardrail needs a margin, and the variant has to show that any harm is smaller |
+| Compare fees per transaction, treating each transaction as independent | Customers were randomised, not transactions: false alarms far above 5% | `Ratio` uses each customer's contribution (the delta method) |
+
+Options, assumptions and failure modes, and how to plan such a test, are in the
+[README of `experiments`](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/experiments/README.md#abtest-one-control-any-variants-several-metrics).
+The reasoning is in [the design](design.md), Section 10.13. Ratio metrics,
+guardrails and several metrics are not available in `CampaignEstimator`.
+
 ## Validation
 
 Known truth (tests/test_campaign.py, tests/test_iv.py):
