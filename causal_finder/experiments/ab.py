@@ -664,8 +664,8 @@ class ABTest(Estimator):
                 if m.columns[0] in self.yes_no_ and isinstance(m, Metric):
                     known = True
                     control_rate = b + sign * margin if m.margin is not None else b / max(weight, 1e-12)
-                    va = np.maximum(va, self._spread_at(control_rate, idx[0], 0))
-                    vb = np.maximum(vb, self._spread_at(a - sign * margin, idx[0], v))
+                    va = np.maximum(va, self._spread_at(control_rate, idx[0], 0, v))
+                    vb = np.maximum(vb, self._spread_at(a - sign * margin, idx[0], v, 0))
                 va *= weight**2
                 half = stats.t(self._dof(va, vb, v)).ppf(0.5 + level / 2) * np.sqrt(va + vb)
                 lo, hi = distance - half, distance + half
@@ -685,12 +685,19 @@ class ABTest(Estimator):
                 )
         return pd.DataFrame(rows).set_index(["metric", "variant"]) if rows else None
 
-    def _spread_at(self, rate: float, column: int, g: int) -> float:
-        """The variance group ``g``'s value of a 0/1 column would have if its rate were ``rate``."""
-        own, target = self.Y_[self.code_ == g, column].mean(), np.clip(rate, 0, 1)
-        if own * (1 - own) == 0:
-            return target * (1 - target) / (self.size_[g] - self.means_[g].n_coef)
-        return self.means_[g].cov[column, column] * target * (1 - target) / (own * (1 - own))
+    def _spread_at(self, rate: float, column: int, g: int, other: int) -> float:
+        """The variance group ``g``'s value of a 0/1 column would have if its rate were ``rate``.
+
+        Scaled from the group's own variance, or the other group's if it has
+        none, so that it allows for clusters and covariates.
+        """
+        target = np.clip(rate, 0, 1)
+        for k in (g, other):
+            own = self.Y_[self.code_ == k, column].mean()
+            if 0 < own < 1:
+                scale = self.means_[k].cov[column, column] / (own * (1 - own)) * self.size_[k] / self.size_[g]
+                return scale * target * (1 - target)
+        return target * (1 - target) / (self.size_[g] - self.means_[g].n_coef)
 
     def _segment_fits(self) -> list[tuple[Hashable, Any, ABTest | str]]:
         """The same analysis on each segment's customers, or why it is not possible: (column, value, test)."""
@@ -722,7 +729,11 @@ class ABTest(Estimator):
             own = []
             if self.cluster_ is not None and part.size_.min() < MIN_CLUSTERS:
                 own.append(f"fewer than {MIN_CLUSTERS} clusters in a group, so intervals are somewhat too narrow")
-            own += [f"not adjusted for {name}" for name in part.dropped_ if name not in self.dropped_]
+            own += [  # the segment's own column is constant in it
+                f"not adjusted for {name}"
+                for name in part.dropped_
+                if name not in self.dropped_ and name != str(c) and not name.startswith(f"{c}=")
+            ]
             for m in primary:
                 idx = part._positions(m)
                 if part._relative_error_check(m, idx).status is Status.WARN:
@@ -797,7 +808,9 @@ class ABTest(Estimator):
         of all their customers together.
         """
         (a, va), (b, vb) = ((means or self.means_)[g].value(idx) for g in (0, v))
-        if va == vb == 0 and abs(b - a) > 1e-9 * max(abs(a), abs(b)):
+        if va == vb == 0:
+            if abs(b - a) <= 1e-9 * max(abs(a), abs(b)):
+                return a, 0.0, a, 0.0  # the same constant, up to rounding
             n, m = self.size_[0], self.size_[v]
             return a, (b - a) ** 2 * m / (n + m) ** 2, b, (b - a) ** 2 * n / (n + m) ** 2
         ratio = self.size_[v] / self.size_[0]
@@ -911,14 +924,16 @@ class ABTest(Estimator):
 
     def _denominator_check(self, m: Ratio, v: int) -> Check:
         e = self._effect((self.columns_.index(m.denominator),), v)
-        moved = e["ci_low"] > 0 or e["ci_high"] < 0
+        moved = not e["ci_low"] <= 0 <= e["ci_high"]  # also when the error is not known
+        change = f"the variant changed {m.denominator} per customer, so {m.name} compares different {m.denominator}"
+        if np.isnan(e["se"]):
+            change = f"the error of the change in {m.denominator} per customer is not known"
         return Check(
             f"denominator[{m.name}, {self.groups_[v]}]",
             "warn" if moved else "pass",
             {k: e[k] for k in ("estimate", "ci_low", "ci_high")},
             message=(
-                f"the variant changed {m.denominator} per customer, so {m.name} compares different "
-                f"{m.denominator}; read the numerator and denominator rows"
+                f"{change}; read the numerator and denominator rows"
                 if moved
                 else f"no clear change in {m.denominator} per customer"
             ),

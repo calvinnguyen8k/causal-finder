@@ -401,6 +401,39 @@ def test_a_metric_the_covariates_explain_exactly_decides_nothing(adjust_by):
     assert run(f, [Metric("event")], **kw).table()["finding"].item() == "unclear"
 
 
+def test_no_events_in_one_group_with_clusters():
+    """Branches of 1,000 customers: no events there says far more than one yes/no per branch would."""
+    rng = np.random.default_rng(0)
+    branch = np.repeat(np.arange(40), 1_000)
+    f = pd.DataFrame({"variant": np.where(branch % 2, "offer", "control"), "branch": branch})
+    f["converted"] = rng.integers(0, 2, len(f))
+    harmful = rng.random(len(f)) < 0.05 * (f["variant"] == "offer")
+    few = rng.random(len(f)) < 0.0005 * (f["variant"] == "offer")
+    for event, finding in ((harmful, "breached"), (few, "holds")):
+        res = run(f.assign(event=event), guardrails=[Metric("event", "lower", margin=0.01)], cluster="branch")
+        assert res.guardrails["finding"].item() == finding
+
+
+def test_a_denominator_the_covariates_explain_is_not_called_unchanged():
+    rng = np.random.default_rng(0)
+    f = pd.DataFrame({"variant": np.repeat(["control", "offer"], 500), "before": rng.poisson(3, 1_000) + 1.0})
+    f["orders"] = f["before"] * np.where(f["variant"] == "offer", 1.5, 1.0)
+    f["fees"] = f["orders"] * rng.gamma(2, 1, 1_000)
+    res = run(f, [Ratio("fees", "orders")], covariates=["before"], adjust="lin")
+    check = res.diagnostics["denominator[fees / orders, offer]"]
+    assert check.status.value == "warn" and "not known" in check.message
+
+
+def test_a_segment_column_that_is_also_a_covariate_gives_no_warning():
+    ds = ab_test(n=40_000, random_state=0)
+    f = ds.data.frame.assign(new=lambda d: (d["region"] == "north").astype(int))
+    res = run(f, segments=["region", "new"], covariates=["pre_transactions", "region"], adjust="lin")
+    weak = res.diagnostics["segments"].value
+    assert weak["not adjusted for region=south"] == ["new = 0", "new = 1"]  # true: there it is constant
+    alone = run(f, segments=["region"], covariates=["pre_transactions", "region"], adjust="lin")
+    assert not any(c.name == "segments" for c in alone.diagnostics)
+
+
 def test_an_unknown_error_in_the_variant_is_reported():
     """The covariate explains the metric exactly there, but not in the control."""
     f = rare(300, 300).assign(same=lambda d: np.where(d["variant"] == "offer", d["event"], d["converted"]))
