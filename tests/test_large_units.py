@@ -4,6 +4,7 @@ Before the fix, a balance of about 1e8 made least squares lose its constant: ``C
 returned an effect of 0 with a standard error of 0.
 """
 
+import json
 import warnings
 
 import numpy as np
@@ -876,14 +877,35 @@ def test_holdouts_without_contacts_are_no_sign_of_a_weak_instrument():
     assert first_stage(d, z, np.ones((1025, 1)), "HC0")["F"] == pytest.approx(usual)
 
 
-def test_an_instrument_of_one_customer_says_nothing():
+@pytest.mark.parametrize("customers", [1, 2, 5])
+def test_the_interval_of_an_instrument_with_a_few_customers_covers(customers):
     rng = np.random.default_rng(0)
-    z = (np.arange(200) == 0) * 1.0
-    t = np.where(z == 1, 1.0, rng.random(200) < 0.1)
-    y = t + rng.normal(size=200)
-    ones = np.ones((200, 1))
-    assert first_stage(t, z, ones)["F"] < 10
-    assert anderson_rubin(y, t, z, ones).shape == "unbounded"
+    z, ones = (np.arange(400) < customers) * 1.0, np.ones((400, 1))
+    covered = 0
+    for _ in range(100):
+        u = rng.normal(size=400)
+        d = np.where(z == 1, 1.0, rng.random(400) < 0.1)
+        assert first_stage(d, z, ones)["F"] < 26
+        covered += anderson_rubin(d + u, d, z, ones).contains(1.0)
+    assert covered >= 90
+
+
+def test_fewer_clusters_than_instruments_say_nothing():
+    rng = np.random.default_rng(0)
+    g = np.repeat(np.arange(5), 100)
+    z = rng.normal(size=(500, 5))
+    d = z.sum(axis=1) + rng.normal(size=500)
+    assert first_stage(d, z, np.ones((500, 1)), groups=g)["F"] == 0
+    assert anderson_rubin(d, d, z, np.ones((500, 1)), groups=g).shape == "unbounded"
+
+
+def test_json_has_no_infinite_numbers():
+    f = world(1.0)
+    f["contacted"] = f["z"]
+    r = CampaignEstimator(cf.FactorialCampaign("arm", "group", "contacted")).fit(cf.CausalData(f, outcome="y"))
+    r = r.estimate()
+    assert r.diagnostics["first_stage[all]"].value["F"] == np.inf
+    json.loads(r.to_json(), parse_constant=pytest.fail)
 
 
 def test_an_arm_that_the_whole_budget_cannot_pay_is_never_given():

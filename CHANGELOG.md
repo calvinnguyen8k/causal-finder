@@ -48,6 +48,11 @@
 - The first-stage F of `TwoStageLS` and `CampaignEstimator` no longer calls an
   instrument strong because of a few customers without residuals, such as a
   level with two customers who were both treated.
+  Anderson-Rubin sets that rest on fewer than about 10 customers were too
+  narrow: with two, a 95% set held the truth in 61% of 300 simulated datasets,
+  now in 96%.
+- `Result.to_json` writes null for infinite and missing numbers, which JSON does
+  not have.
 - `SurvivalIPW` and `SurvivalAIPW` no longer depend on the time unit. Their
   results move by less than 0.1%.
 - `CampaignEstimator` reported a relative lift or a rollout effect of about 1e14

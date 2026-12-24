@@ -187,14 +187,15 @@ def first_stage(
     """Coefficients of the excluded instruments on ``d`` and their robust Wald F statistic.
 
     An instrument that ``W`` fixes gets a coefficient of 0 and does not count
-    in F. F is 0 if there are not more rows than coefficients.
+    in F. F is 0 if there are not more rows than coefficients, or not more
+    clusters than instruments.
     """
     Z = Z.reshape(len(d), -1)
     Z = _own_part(Z, W)
     own = np.flatnonzero(Z.any(axis=0))
     coef, cov = np.zeros(Z.shape[1]), np.zeros((Z.shape[1], Z.shape[1]))
     Z, m = Z[:, own], len(own)
-    if len(d) <= m + W.shape[1]:
+    if len(d) <= m + W.shape[1] or (groups is not None and len(np.unique(groups)) <= m):
         coef[own] = least_squares(np.column_stack([Z, W]), d)[:m]
         return {"coef": coef, "cov": np.full_like(cov, np.nan), "F": 0.0, "m": len(coef)}
     fit = ols(d, np.column_stack([Z, W]), cov_type, groups)
@@ -204,7 +205,8 @@ def first_stage(
     if not fit["resid"].any():  # perfect compliance: no residual, so no error
         F = np.inf if b.any() else 0.0
     else:
-        F = _Wald(fit["B"][:m], fit["U"])(b, V, np.max(fit["resid"] ** 2)) / max(m, 1)
+        u2 = fit["resid"] ** 2
+        F = _Wald(fit["B"][:m], fit["U"], groups is not None)(b, V, u2.mean(), u2.max()) / max(m, 1)
     return {"coef": coef, "cov": cov, "F": F, "m": len(coef)}
 
 
@@ -216,12 +218,14 @@ class _Wald:
     matter. A contrast that rests on fewer than about 10 customers can get far
     too small a robust variance, because they fit themselves: two customers of
     a level who both took the treatment have no residual. Its variance is at
-    least what the customer with the most influence adds with a squared error
-    of ``error``. So is that of a contrast without any residual, however many
-    customers it has.
+    least ``usual``, the variance with equal errors, and what the customer
+    with the most influence adds with a squared error of ``largest``. So is
+    that of a contrast without any residual, however many customers it has.
+    With ``clustered`` covariances such contrasts are left out instead.
     """
 
-    def __init__(self, B: np.ndarray, U: np.ndarray) -> None:
+    def __init__(self, B: np.ndarray, U: np.ndarray, clustered: bool = False) -> None:
+        self.clustered = clustered
         size = np.sqrt((B**2).sum(axis=1))
         self.own = size > 0
         P, S, R = np.linalg.svd(B[self.own] / size[self.own, None], full_matrices=False)
@@ -231,11 +235,15 @@ class _Wald:
         reach = (rows**2).sum(axis=1)  # the most influence a row can have on any contrast
         self.top, self.heavy = reach.max(), rows[reach > 0.1]
 
-    def __call__(self, b: np.ndarray, V: np.ndarray, error: float) -> float:
+    def __call__(self, b: np.ndarray, V: np.ndarray, usual: float, largest: float = 0.0) -> float:
         w, Q = np.linalg.eigh(self.T @ V[np.ix_(self.own, self.own)] @ self.T.T)
-        influence = ((self.heavy @ Q) ** 2).max(axis=0, initial=0.0)
-        w = np.where(influence > 0.1, np.maximum(w, influence * error), w)
-        w = np.where(w <= 1e-8 * error, self.top * error, w)
+        empty = w <= 1e-8 * usual
+        if self.clustered:
+            w = np.where(empty, np.inf, w)
+        else:
+            influence = ((self.heavy @ Q) ** 2).max(axis=0, initial=0.0)
+            w = np.where(influence > 0.1, np.maximum(w, np.maximum(usual, influence * largest)), w)
+            w = np.where(empty, np.maximum(w, max(usual, self.top * largest)), w)
         return float(np.sum((Q.T @ (self.T @ b[self.own])) ** 2 / np.where(w > 0, w, np.inf)))
 
 
@@ -301,7 +309,7 @@ def anderson_rubin(
     Z = _own_part(Z, W)
     Z = Z[:, Z.any(axis=0)]  # an instrument that the covariates fix says nothing
     m = Z.shape[1]
-    if m == 0 or n <= m + W.shape[1]:
+    if m == 0 or n <= m + W.shape[1] or (groups is not None and len(np.unique(groups)) <= m):
         return ARSet(float("-inf"), float("inf"), "unbounded", level)
     Zf = np.column_stack([Z, W])
     k = Zf.shape[1]
@@ -332,17 +340,15 @@ def anderson_rubin(
     Vyd = (Vyd + Vyd.T) / 2
     c = float(stats.chi2.ppf(level, m))
 
-    wald = _Wald(B, Zf)
-    myy, myd, mdd = np.mean(uy**2), np.mean(uy * ud), np.mean(ud**2)
+    wald = _Wald(B, Zf, groups is not None)
+    myy, myd, mdd = uy @ uy / (n - k), uy @ ud / (n - k), ud @ ud / (n - k)
 
     def stat(b0: float) -> float:
         g = a - b0 * b
         V = Vyy - 2 * b0 * Vyd + b0**2 * Vdd
         return wald(g, V, myy - 2 * b0 * myd + b0**2 * mdd)
 
-    if m == 1:
-        if ((Zf @ B[0]) ** 2).max() > 0.99 * (B[0] ** 2).sum():  # one customer has the instrument to itself
-            return ARSet(float("-inf"), float("inf"), "unbounded", level)
+    if m == 1 and (wald.clustered or not len(wald.heavy)):
         A = float(b[0] ** 2 - c * Vdd[0, 0])
         B = float(a[0] * b[0] - c * Vyd[0, 0])
         C = float(a[0] ** 2 - c * Vyy[0, 0])
@@ -360,16 +366,18 @@ def anderson_rubin(
         lo, hi = sorted(((B - r) / A, (B + r) / A))
         return ARSet(lo, hi, "union", level)
 
-    # several instruments: no closed form, and the set can be a union of pieces. Map the whole line to
-    # (-pi/2, pi/2) with b0 = centre + scale * tan(t), centred on the minimum of the statistic and scaled
-    # by a rough standard error so that a narrow set is resolved; scan for sign changes and refine each.
+    # several instruments, or one that rests on a few customers: no closed form, and the set can be a union of
+    # pieces. Map the whole line to (-pi/2, pi/2) with b0 = centre + scale * tan(t), centred on the minimum of the
+    # statistic and scaled by a rough standard error so that a narrow set is resolved; scan for sign changes and
+    # refine each.
     j = int(np.argmax(np.abs(b) / np.sqrt(np.diag(Vdd) + 1e-300)))
     guess = a[j] / b[j] if b[j] != 0 else 0.0
     centre = float(optimize.minimize_scalar(stat, bracket=(guess - 1.0, guess + 1.0)).x)
     if not np.isfinite(centre):
         centre = 0.0
-    V0 = Vyy - 2 * centre * Vyd + centre**2 * Vdd
-    scale = float(np.sqrt(np.max(np.diag(V0)))) / max(float(np.max(np.abs(b))), 1e-300)
+    V0 = np.diag(Vyy - 2 * centre * Vyd + centre**2 * Vdd)
+    V0 = np.maximum(V0, (myy - 2 * centre * myd + centre**2 * mdd) * (B**2).sum(axis=1))
+    scale = float(np.sqrt(np.max(V0))) / max(float(np.max(np.abs(b))), 1e-300)
     if not np.isfinite(scale) or scale <= 0:
         scale = 1.0
     to_b = lambda x: centre + scale * np.tan(x)  # noqa: E731
