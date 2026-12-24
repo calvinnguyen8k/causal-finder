@@ -94,6 +94,8 @@
   error.
 - With `cluster=`, covariates are counted against the clusters by the share of
   their variance between clusters, unless assignment varied mostly within them.
+  The others are counted against the rows. Rows with a missing cluster are an
+  error in `CampaignEstimator` and `TwoStageLS`: they were taken for one cluster.
   With 6 branches per group and 4 covariates of branches, the ITT's 95% interval
   with `adjust="lin"` held the truth in 48% of 200 simulated tests, now in 99%.
 - `CampaignResult.mde()` and the report use the t distribution too (new:

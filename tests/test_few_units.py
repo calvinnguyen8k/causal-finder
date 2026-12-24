@@ -470,3 +470,38 @@ def test_customers_assigned_one_by_one_in_pairs_are_no_sample_ratio_mismatch():
         f = customers(g, 400)
         f["household"] = g.permutation(len(f)) // 2  # each arm and group is spread over the households
         assert fit(f, cluster="household", estimands=("itt",)).diagnostics["sample_ratio[a]"].status == "pass"
+
+
+def test_rows_without_a_cluster_are_an_error():
+    f = branches(np.random.default_rng(23), 10)
+    f["branch"] = f["branch"].astype(str).where(f.index % 3 > 0)
+    with pytest.raises(ValueError, match="rows have no 'branch'"):
+        fit(f, cluster="branch")
+    with pytest.raises(ValueError, match="rows have no 'branch'"):
+        TwoStageLS("z", cluster="branch").fit(cf.CausalData(f, treatment="d", outcome="y"))
+
+
+@pytest.mark.parametrize("binary", [True, False])
+def test_anderson_rubin_with_many_covariates_in_small_clusters(binary):
+    reps, hits = 200, 0
+    codes = np.repeat(np.arange(30), 3)
+    for s in range(reps):
+        g = np.random.default_rng(s)
+        z = g.integers(0, 2, 90).astype(float) if binary else g.normal(size=90)
+        u = g.normal(size=90)
+        d = 0.8 * z + u + g.normal(size=90)
+        y = d + u + 0.5 * g.normal(size=30)[codes] + g.normal(size=90)
+        W = np.column_stack([np.ones(90), g.normal(size=(90, 40))])
+        hits += anderson_rubin(y, d, z, W, groups=codes).contains(1.0)
+    assert hits / reps >= 0.95 - 3 * np.sqrt(0.95 * 0.05 / reps)  # was 0.85
+
+
+def test_covariates_need_rows_in_the_clusters():
+    g = np.random.default_rng(24)
+    f = pd.DataFrame({"arm": "a", "branch": np.repeat(np.arange(12), 2), "z": np.tile([0, 1], 12)})
+    f["d"], f["y"] = f["z"], g.normal(size=24)
+    names = [f"x{j}" for j in range(12)]
+    f[names] = g.normal(size=(24, 12))
+    data = cf.CausalData(f, outcome="y", covariates=names)
+    with pytest.raises(ValueError, match="too few to adjust"):
+        CampaignEstimator(DESIGN, adjust="lin", cluster="branch").fit(data)

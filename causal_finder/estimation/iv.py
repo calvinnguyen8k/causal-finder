@@ -266,6 +266,13 @@ def _between(U: np.ndarray, codes: np.ndarray) -> float:
     return float(sum((np.bincount(codes, u) ** 2 / size).sum() for u in U.T))
 
 
+def cluster_codes(frame: pd.DataFrame, cluster: Hashable) -> np.ndarray:
+    """Codes 0, 1, ... of the clusters. A missing cluster is an error: such rows are not one cluster."""
+    if frame[cluster].isna().any():
+        raise ValueError(f"{int(frame[cluster].isna().sum())} rows have no {cluster!r}")
+    return pd.factorize(frame[cluster])[0]
+
+
 def _effective_clusters(x: np.ndarray, codes: np.ndarray) -> float:
     """How many equally important clusters decide a coefficient, given its regressor ``x``.
 
@@ -425,6 +432,9 @@ def anderson_rubin(
         stats.chi2.ppf(level, m) if np.isinf(dof) else m * dof / (dof - m + 1) * stats.f.ppf(level, m, dof - m + 1)
     )
     if groups is not None:
+        # the covariates that the clusters are not charged for take from the rows
+        rest = orthonormal(W)[0].any(axis=0).sum() - used
+        rows = np.sqrt((n - 1) / (n - 1 - rest))
         if sides is None:
             free = dof + 1  # the clusters less what the covariates take
             u = [np.sqrt(G / free) * (v - W @ least_squares(W, v)) for v in (y, d)]
@@ -433,7 +443,7 @@ def anderson_rubin(
             u = np.array([uy, ud]) * (np.sqrt(per_side / (per_side - used)) @ np.array(sides, dtype=float))
         scores = np.zeros((2, G, m))
         for s, v in zip(scores, u, strict=True):
-            np.add.at(s, codes, (Zf @ B.T) * v[:, None])
+            np.add.at(s, codes, rows * (Zf @ B.T) * v[:, None])
         Vyy, Vdd, Vyd = scores[0].T @ scores[0], scores[1].T @ scores[1], scores[0].T @ scores[1]
     elif cov_type == "HC2":
         leverage = (Zf**2).sum(axis=1)
@@ -595,7 +605,7 @@ class TwoStageLS(Estimator):
         n = len(self.y_)
         self.W_ = np.column_stack([np.ones(n), Wx])
         self.Z_ = Z
-        self.groups_ = pd.factorize(frame[self.cluster], use_na_sentinel=False)[0] if self.cluster is not None else None
+        self.groups_ = cluster_codes(frame, self.cluster) if self.cluster is not None else None
         self.fit_ = tsls(self.y_, self.d_, Z, self.W_, self.cov_type, self.groups_)
         self.first_ = first_stage(self.d_, Z, self.W_, self.cov_type, self.groups_)
         if self.groups_ is not None:

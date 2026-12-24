@@ -42,7 +42,7 @@ from ..core.design import HistGradientBoostingRegressor, centred, design_matrix,
 from ..core.graph import Graph
 from ..core.query import CampaignEffects, Query
 from ..core.result import Assumption, Check, Diagnostics, Result, Status
-from ..estimation.iv import anderson_rubin, between_clusters, between_share, first_stage, ols, tsls
+from ..estimation.iv import anderson_rubin, between_clusters, between_share, cluster_codes, first_stage, ols, tsls
 from ..validate.balance import SMD_THRESHOLD, balance_check, standardized_mean_differences
 from ._power_math import check_alternative, z_for_power
 from ._rollout import (
@@ -348,7 +348,7 @@ class CampaignEstimator(Estimator):
             self.Xadj_ = pred[:, None]
             self.cupac_prediction_ = pred
         self.covariates_ = covs
-        self.groups_ = pd.factorize(frame[self.cluster], use_na_sentinel=False)[0] if self.cluster is not None else None
+        self.groups_ = cluster_codes(frame, self.cluster) if self.cluster is not None else None
         cells = [(arm, g, (self.s_ == arm) & (self.z_ == g)) for arm in self.arms_ for g in (0, 1)]
         self.units_ = {(a, g): int(c.sum()) for a, g, c in cells}
         if self.groups_ is not None:
@@ -362,12 +362,17 @@ class CampaignEstimator(Estimator):
         # the slopes that take degrees of freedom from each group, if it has its own (the Lin adjustment)
         cells = [cell for cell in cells if cell[2].any()]
         self.slopes_ = {(a, g): float(orthonormal(centred(self.Xadj_[c]))[0].any(axis=0).sum()) for a, g, c in cells}
+        self.absorbed_ = {}  # with clusters: what makes up for the residuals that the other slopes absorb
         if self.groups_ is not None:
             for arm, g, c in cells:
                 rows = self.s_ == arm
                 whole = between_share(self.z_[rows].astype(float), self.groups_[rows]) > 0.5
                 q = between_clusters(self.Xadj_[c], self.groups_[c]) if whole else 0.0
-                self.slopes_[arm, g], k = q, self.units_[arm, g]
+                k, others, free = self.units_[arm, g], self.slopes_[arm, g] - q, c.sum() - 1
+                if others and free - others < 1e-6:
+                    raise ValueError(f"a group of arm {arm!r} has {c.sum()} rows, too few to adjust for the covariates")
+                self.absorbed_[arm, g] = free / (free - others) if others else 1.0
+                self.slopes_[arm, g] = q
                 if q and k - 1 - q < 1e-6:
                     raise ValueError(
                         f"a group of arm {arm!r} has {k} clusters, too few to adjust for {q:.3g} covariates that vary "
@@ -435,7 +440,8 @@ class CampaignEstimator(Estimator):
             return None
         out = np.empty(len(self.y_))
         for (arm, g), k in self.units_.items():
-            out[(self.s_ == arm) & (self.z_ == g)] = np.sqrt(k / (k - 1 - self.slopes_[arm, g] * slopes))
+            factor = k / (k - 1 - self.slopes_[arm, g]) * self.absorbed_[arm, g] if slopes else k / (k - 1)
+            out[(self.s_ == arm) & (self.z_ == g)] = np.sqrt(factor)
         return out
 
     def _reach(self, *arms: Any) -> float:
