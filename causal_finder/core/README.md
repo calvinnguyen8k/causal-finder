@@ -17,7 +17,7 @@ res.estimate, res.ci(), res.diagnostics, res.assumptions, res.summary()
 | [Data](#data-causaldata-variablespec-varkind) | `CausalData`, `VariableSpec`, `VarKind` |
 | [Graphs](#graphs) | `Graph`, `DAG`, `PDAG`, `ADMG`, `Edge`, `TimeGraph` |
 | [Identification](#identification) | `identify`, `Identification`, `is_valid_adjustment`, `is_frontdoor` |
-| [Queries](#queries) | `ATE`, `ATT`, `ATC`, `CATE`, `ITE`, `Uplift`, `Counterfactual`, `ProbabilityOfCausation`, `SurvivalEffect`, `Policy`, `Scenario`, `Ramp`, `NetworkEffects`, `CampaignEffects`, `Structure`, `Query` |
+| [Queries](#queries) | `ATE`, `ATT`, `ATC`, `CATE`, `ITE`, `Uplift`, `Counterfactual`, `ProbabilityOfCausation`, `SurvivalEffect`, `Policy`, `Scenario`, `Ramp`, `NetworkEffects`, `CampaignEffects`, `ABEffects`, `Structure`, `Query` |
 | [Results](#results) | `Result`, `EffectResult`, `CATEResult`, `GraphResult`, `CounterfactualResult`, `Uncertainty`, `Diagnostics`, `Check`, `Status`, `Assumption`, `Provenance`, `check_no_leakage` |
 | [Methods](#the-method-interface) | `CausalMethod`, `Estimator`, `Discoverer` |
 | [Parallel execution](#parallel-execution) | `parallel_map`, `parallel_backend`, `set_backend`, `get_backend`, `SequentialBackend`, `JoblibBackend`, `SparkBackend`, `Backend` |
@@ -157,6 +157,7 @@ be explicit.
 | `Scenario(name).at(step, var=value)` | interventions over time | `futures` |
 | `NetworkEffects(t, y, saturation, baseline)` | direct, spillover, total, overall | `agents` |
 | `CampaignEffects(outcome)` | campaign and model effects | `CampaignEstimator` |
+| `ABEffects()` | effect of each variant on each metric | `ABTest` |
 | `Structure()` | the causal graph | `discovery` |
 
 ```python

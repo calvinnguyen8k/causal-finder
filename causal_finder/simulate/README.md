@@ -13,7 +13,7 @@ every unit's noise.
 | [`linear_total_effect`](#linear_total_effect) | the closed-form effect in a linear world |
 | [`TemporalSCM`, `TemporalDataset`](#temporalscm-and-temporaldataset) | worlds over time, with lags and scenario truth |
 | [`NetworkSCM`, `NeighbourMean`, `networks`](#networkscm-and-neighbourmean) | worlds where units affect their neighbours |
-| [`worlds`](#ready-made-worlds) | ready-made banking worlds: churn, next best offer, campaign tests |
+| [`worlds`](#ready-made-worlds) | ready-made banking worlds: churn, next best offer, campaign tests, A/B tests |
 
 All worlds are invented. None uses real bank data. All the examples below run
 as written (CI runs them), in order.
@@ -225,7 +225,7 @@ and `stochastic_block` (see [agents](../agents/README.md#networks)).
 
 ## Ready-made worlds
 
-`cf.simulate.worlds` has three banking worlds, each with documented effects,
+`cf.simulate.worlds` has four banking worlds, each with documented effects,
 confounding you can turn up, and exact truth. They are invented: the
 variables, effect sizes and costs are made up to exercise the methods, and
 none comes from a real bank.
@@ -235,7 +235,8 @@ customer's own outcome under each offer (the simulator keeps each customer's
 noise), so it is exact for the sample drawn, not an estimate. Offers are
 targeted on customer traits by default, so comparing offered with
 non-offered customers is confounded; `randomized=True` gives a randomised
-test instead.
+test instead. (`campaign_2x2` and `ab_test` are always randomised, and
+`ab_test`'s truth is that of the population its customers are drawn from.)
 
 ### churn
 
@@ -348,3 +349,25 @@ print(camp.truth.interaction)    # true model effect (model minus rule)
 ```
 
 See [experiments](../experiments/README.md) for the estimator.
+
+### ab_test
+
+A plain **A/B test**: customers are put at random into a control group and one
+or more variants, and several metrics are compared.
+
+- **Metrics:** `converted` and `complained` (0/1), `transactions` (a count) and
+  `fees` (their total). Fees per transaction is a ratio of the last two.
+- **True effects:** you set them as relative changes in `lifts=`, for
+  `"converted"`, `"complained"`, `"transactions"` and `"fee"` (per transaction).
+- **Complications:** `n_branches=` randomises whole branches,
+  `actual_shares=` breaks the planned split.
+
+Returns an `ABDataset` with `data`, `planned_shares` and `truth` (an `ABTruth`).
+
+```python
+from causal_finder import simulate as sim
+
+ab = sim.worlds.ab_test(n=10_000, lifts={"offer": {"converted": 0.2, "fee": 0.05}}, random_state=0)
+print(ab.truth.table)                    # exact values per metric and variant
+print(ab.truth["converted", "offer"])    # the true difference
+```

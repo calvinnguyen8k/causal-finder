@@ -392,7 +392,10 @@ equals DoWhy's instrumental-variable estimate.
 
 - Balke-Pearl bounds for the effect of contact on everyone (binary outcomes).
 - A bootstrap option for the relative lift.
-- More than one campaign arm (several offers): the design names one
-  campaign value; several selection arms already work.
+- More than one campaign arm (several offers) in `CampaignEstimator`: the
+  design names one campaign value; several selection arms already work.
+  [`ABTest`](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/experiments/README.md#abtest-one-control-any-variants-several-metrics)
+  compares several offers when customers were not split by selection method.
 - Sequential (always-valid) tests for looking at results before the end.
-- Ratio metrics (per-transaction values) with the delta method.
+- Ratio metrics (per-transaction values) in `CampaignEstimator`; `ABTest` has
+  them.

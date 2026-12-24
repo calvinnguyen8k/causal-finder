@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `cf.experiments.ABTest`: a general A/B test of one or more variants against a
+  control, on several metrics. `Metric` is a mean or a rate, `Ratio` a ratio of
+  totals such as fees per transaction, with errors computed per customer (delta
+  method). Lin or CUPAC adjustment, cluster-robust errors, and checks for group
+  sizes, balance, few clusters, rare metrics and moving denominators.
+  Design: docs/design.md, Section 10.13.
+- `cf.simulate.worlds.ab_test`: a simulated A/B test with exactly known effects
+  on rates, counts, amounts and a ratio.
+
 ## 0.4.0 (2026-12-23)
 
 Campaign tests whose holdouts were contacted anyway: what a rollout would

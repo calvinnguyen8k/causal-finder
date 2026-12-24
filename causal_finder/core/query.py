@@ -376,3 +376,8 @@ class CampaignEffects(Query):
     """
 
     outcome: Hashable | None = None
+
+
+@dataclass(frozen=True)
+class ABEffects(Query):
+    """The effect of being assigned to each variant of an A/B test, on each of its metrics (docs/design.md, 10.13)."""

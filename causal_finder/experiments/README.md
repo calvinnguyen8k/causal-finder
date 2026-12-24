@@ -31,6 +31,7 @@ It answers:
 | [`CampaignPlan`, `power`](#campaignplan-and-power-before-the-test) | power, minimum detectable effect (MDE) and sample size before the test runs |
 | [`cuped`, `adjust="cupac"`](#variance-reduction-cuped-and-cupac) | narrower intervals from pre-period data |
 | [`report`](#report-one-readout-per-test) | the whole result as one readout, in Markdown or HTML |
+| [`ABTest`, `Metric`, `Ratio`](#abtest-one-control-any-variants-several-metrics) | a plain A/B test: a control, one or more variants, several metrics |
 
 The longer guide is [docs/experiments.md](../../docs/experiments.md).
 
@@ -409,3 +410,71 @@ print(rep.sections["answer"].to_markdown())     # one section
   every warning, first, and never presents a descriptive row as an effect.
   HTML output escapes every value, so names from your data cannot inject
   markup.
+
+## ABTest: one control, any variants, several metrics
+
+For an everyday test: customers were put at random into a control group and one
+or more variants, and you follow several metrics. With rule and model arms, or
+when some customers got the wrong treatment, use
+[`CampaignEstimator`](#campaignestimator) instead: `ABTest` measures the effect
+of being **assigned** to a variant.
+
+```python
+import causal_finder as cf
+from causal_finder.experiments import ABTest, Metric, Ratio
+
+# simulated: offer_a raises conversion and the number of transactions, offer_b the fee per transaction
+ds = cf.simulate.worlds.ab_test(
+    n=60_000, shares={"control": 0.5, "offer_a": 0.25, "offer_b": 0.25},
+    lifts={"offer_a": {"converted": 0.2, "transactions": 0.1}, "offer_b": {"fee": 0.05}}, random_state=0,
+)
+test = ABTest(
+    group="variant", control="control",
+    primary=[Metric("converted")],                  # a mean or a rate, per customer
+    secondary=[Ratio("fees", "transactions")],      # total fees / total transactions
+    planned_shares=ds.planned_shares,
+    adjust="lin",                                   # uses the data's covariates: here transactions before the test
+)
+res = test.fit(ds.data).estimate()
+print(res.table()[["role", "estimate", "ci_low", "ci_high", "lift"]].round(3))
+print(ds.truth.table[["estimate", "lift"]].round(3))   # the true effects (simulation only)
+print(res.row("converted", "offer_a"))                 # one metric, one variant
+print(res.groups)                                      # group sizes against the plan
+print(res.diagnostics.warnings())                      # offer_a changed the number of transactions
+```
+
+With your own data, pass the covariates measured **before** the test:
+`cf.CausalData(df, covariates=[...])`.
+
+- **Table:** one row per metric and variant, with `control_value`,
+  `variant_value`, the difference (`estimate`, `se`, `ci_low`, `ci_high`,
+  `p_value`) and the relative change (`lift`, `lift_ci_low`, `lift_ci_high`).
+  P-values and intervals are per row, not yet corrected for looking at many
+  rows.
+- **Ratios:** customers were randomised, not transactions. Treating each
+  transaction as independent gives errors that are too small; here each
+  customer's contribution is used. The numerator and denominator are reported
+  too (`role` is `component`), because a variant can move the ratio only by
+  changing the denominator.
+- **Options:** `adjust` (`"lin"` or `"cupac"`), `missing="indicator"`
+  (pre-period gaps), `cluster` (branches or households were randomised, or the
+  data have one row per transaction: then name the customer column; a `unit`
+  that repeats in the `CausalData` is used by default), `planned_shares`,
+  `level`.
+- **Assumes:** random assignment; one customer's variant does not affect
+  another's outcome; everyone assigned is in the data; one analysis, at the
+  planned end.
+- **Fails when:**
+  - customers without activity were left out: those who transacted are a
+    selected group. Give them zeros. Missing metric values raise an error.
+  - you look at the results every day and stop when they look good.
+  - a group has few clusters: intervals are too narrow (`clusters` warns below
+    20 in a group).
+  - you read an adjusted interval as one for all future customers although the
+    effect differs a lot between customers: it is for the customers in the test.
+  - the metric is very rare: lifts and ratios are unreliable
+    (`relative_error[metric]` warns).
+
+**Checks:** `group_sizes`, `balance[variant]`, `clusters`, `adjustment`
+(covariates that had to be left out), `relative_error[metric]`, `denominator[ratio, variant]` and
+`variance_reduction[metric]`.

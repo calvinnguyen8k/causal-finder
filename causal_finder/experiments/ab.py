@@ -1,0 +1,575 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The causal-finder authors
+"""General A/B tests: one control, one or more variants, several metrics (docs/design.md, Section 10.13).
+
+Every variant is compared with the control on every metric. The effect is that
+of being **assigned** to the variant.
+
+- **Means and rates**: each group's mean, or its regression-adjusted mean
+  (Lin, 2013), with HC2 errors. With one variant this is the ITT of
+  :class:`~causal_finder.experiments.CampaignEstimator`.
+- **Ratios** such as fees per transaction: total numerator over total
+  denominator in each group. Customers were randomised, not transactions, so
+  the error is computed from each customer's contribution
+  ``(numerator - R * denominator) / mean denominator`` (the delta method; Deng,
+  Knoblich and Lu, 2018).
+
+The groups hold different customers (or clusters), so their estimates are
+independent, and each effect's variance is the sum of its two groups' variances.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Hashable, Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from scipy import linalg, stats
+from sklearn.ensemble import HistGradientBoostingRegressor
+
+from ..core.base import Estimator
+from ..core.crossfit import predict_out_of_fold
+from ..core.data import CausalData
+from ..core.design import design_matrix
+from ..core.graph import Graph
+from ..core.query import ABEffects, Query
+from ..core.result import Assumption, Check, Diagnostics, Result
+from ..validate.balance import balance_check, standardized_mean_differences
+from .cuped import fill_missing
+
+#: Relative standard error of a control mean or denominator above which ratios and lifts are not reliable.
+MAX_RELATIVE_ERROR = 0.1
+#: With fewer clusters than this in a group, cluster-robust intervals are too narrow (docs/design.md, 10.13.2).
+MIN_CLUSTERS = 20
+
+
+@dataclass(frozen=True)
+class Metric:
+    """The mean of a numeric or 0/1 column, per customer."""
+
+    column: Hashable
+
+    @property
+    def name(self) -> str:
+        return str(self.column)
+
+    @property
+    def columns(self) -> tuple[Hashable, ...]:
+        return (self.column,)
+
+
+@dataclass(frozen=True)
+class Ratio:
+    """Total ``numerator`` divided by total ``denominator`` in each group, for example fees per transaction.
+
+    Not the average of the customers' own ratios. Customers with a zero
+    denominator stay in the data.
+    """
+
+    numerator: Hashable
+    denominator: Hashable
+
+    @property
+    def name(self) -> str:
+        return f"{self.numerator} / {self.denominator}"
+
+    @property
+    def columns(self) -> tuple[Hashable, ...]:
+        return (self.numerator, self.denominator)
+
+
+@dataclass(frozen=True)
+class ABResult(Result):
+    """Effects of every variant on every metric, against the control.
+
+    ``estimate`` is a table indexed by ``(metric, variant)``: ``role``
+    (``"primary"``, ``"secondary"``, or ``"component"`` for the numerator and
+    denominator of a ratio), the ``control_value`` and ``variant_value``,
+    the difference (``estimate``, ``se``, ``ci_low``, ``ci_high``, ``p_value``),
+    and the ``lift`` with its interval: the difference relative to the size of
+    the control value. ``groups``:
+    rows (and clusters) per group, with the planned share.
+    """
+
+    groups: pd.DataFrame | None = None
+
+    def table(self) -> pd.DataFrame:
+        return self.estimate
+
+    def row(self, metric: str, variant: Any) -> pd.Series:
+        return self.estimate.loc[(metric, variant)]
+
+
+@dataclass(frozen=True)
+class _Means:
+    """Column means in one group, their robust covariance, and the coefficients fitted per column."""
+
+    mean: np.ndarray
+    cov: np.ndarray
+    n_coef: int = 1
+
+    def value(self, idx: tuple[int, ...]) -> tuple[float, float]:
+        """Value and variance of a metric: a mean, or a ratio of two means by the delta method."""
+        m = self.mean[list(idx)]
+        if len(idx) == 1:
+            return float(m[0]), float(self.cov[idx[0], idx[0]])
+        r = m[0] / m[1]
+        grad = np.array([1.0, -r]) / m[1]
+        return float(r), float(grad @ self.cov[np.ix_(idx, idx)] @ grad)
+
+
+class ABTest(Estimator):
+    """Compare one or more variants with a control on several metrics.
+
+    Parameters
+    ----------
+    group : column
+        The group each customer was randomly assigned to.
+    control : value of ``group``
+        The control group; every other value is a variant.
+    primary, secondary : Metric or Ratio objects
+        The metrics the test is meant to improve, and those that help to
+        understand it. For a ratio, the numerator and denominator are
+        reported too.
+    planned_shares : mapping, optional
+        ``{group: planned share}``, for the group-size check.
+    adjust : None, "lin" or "cupac"
+        Adjustment for the data's covariates, which must be measured before
+        assignment. ``"lin"``: regression adjustment with one slope per group
+        (Lin, 2013). ``"cupac"``: the same on one covariate per outcome
+        column, a cross-fitted prediction of it by ``adjust_learner``. For a
+        ratio, the numerator and denominator are adjusted before dividing.
+        A covariate that is constant within a group, or follows from the
+        others, is left out and named in the ``adjustment`` check. Adjusted
+        intervals are for the customers in the test, not for the population
+        they came from.
+    adjust_learner : scikit-learn regressor, optional
+        For ``"cupac"``. Default ``HistGradientBoostingRegressor``.
+    n_folds : int
+        Cross-fitting folds for ``"cupac"``; a cluster stays in one fold.
+    missing : None or "indicator"
+        ``"indicator"``: fill missing covariate values with the mean and add a
+        missing flag. ``None`` raises. Missing metric values always raise.
+    cluster : column, optional
+        What was randomised, if it was not the row: a branch, a household, or
+        the customer when rows are transactions. Gives cluster-robust errors
+        and a t distribution. Default: the data's ``unit``, if it repeats.
+    srm_alpha : float
+        P-value below which the group-size and balance checks warn.
+    level : float
+        Confidence level of the intervals.
+    random_state : optional
+        Seeds the ``"cupac"`` folds and learner.
+    """
+
+    def __init__(
+        self,
+        group: Hashable,
+        control: Any,
+        primary: Iterable[Metric | Ratio],
+        secondary: Iterable[Metric | Ratio] = (),
+        planned_shares: Mapping[Any, float] | None = None,
+        adjust: str | None = None,
+        adjust_learner: Any = None,
+        n_folds: int = 5,
+        missing: str | None = None,
+        cluster: Hashable | None = None,
+        srm_alpha: float = 0.001,
+        level: float = 0.95,
+        random_state: Any = None,
+    ) -> None:
+        self.group = group
+        self.control = control
+        self.primary = primary
+        self.secondary = secondary
+        self.planned_shares = planned_shares
+        self.adjust = adjust
+        self.adjust_learner = adjust_learner
+        self.n_folds = n_folds
+        self.missing = missing
+        self.cluster = cluster
+        self.srm_alpha = srm_alpha
+        self.level = level
+        self.random_state = random_state
+
+    # ------------------------------------------------------------------ fit
+    def _fit(self, data: CausalData, graph: Graph | None) -> None:
+        if self.adjust not in (None, "lin", "cupac"):
+            raise ValueError("adjust is None, 'lin' or 'cupac'")
+        if self.missing not in (None, "indicator"):
+            raise ValueError("missing is None or 'indicator'")
+        self.metrics_ = self._metric_roles()
+        self.columns_ = list(dict.fromkeys(c for m, _ in self.metrics_ for c in m.columns))
+        frame = data.frame
+        self.cluster_name_ = self.cluster
+        if self.cluster is None and data.unit is not None and frame[data.unit].duplicated().any():
+            self.cluster_name_ = data.unit
+        for c in (self.group, self.cluster_name_, *self.columns_):
+            if c is not None and c not in frame.columns:
+                raise KeyError(f"{c!r} is not a column of the data")
+        self.groups_ = self._group_levels(frame)
+        self.code_ = pd.Index(self.groups_).get_indexer(frame[self.group])
+        self.Y_ = self._outcomes(frame)
+        self.cluster_ = self._cluster_codes(frame)
+
+        covs = [c for c in data.covariates if c not in (self.group, self.cluster_name_)]
+        used = [c for c in covs if c in self.columns_]
+        if used:
+            raise ValueError(f"{used[0]!r} is both a metric and a covariate; covariates are measured before the test")
+        if self.missing == "indicator":
+            data, covs = fill_missing(data, covs)
+        self.X_, self.cov_names_ = design_matrix(data, covs)
+        self.raw_ = self._group_means(self.Y_)
+        self.means_, self.dropped_ = self.raw_, []
+        self.adjusted_ = self.adjust is not None and self.X_.shape[1] > 0
+        if self.adjusted_:
+            self.means_ = self._group_means(self.Y_, self._adjusters(data))
+
+    def _metric_roles(self) -> list[tuple[Metric | Ratio, str]]:
+        """Every metric with its role; a ratio brings its numerator and denominator, unless already listed."""
+        declared = [(m, role) for role in ("primary", "secondary") for m in getattr(self, role)]
+        if not any(role == "primary" for _, role in declared):
+            raise ValueError("name at least one primary metric")
+        for m, _ in declared:
+            if not isinstance(m, Metric | Ratio):
+                raise TypeError(f"metrics are Metric(column) or Ratio(numerator, denominator), not {m!r}")
+        names = [m.name for m, _ in declared]
+        if len(set(names)) < len(names):
+            raise ValueError("a metric is listed twice")
+        out = []
+        for m, role in declared:
+            out.append((m, role))
+            if isinstance(m, Ratio):
+                for part in map(Metric, m.columns):
+                    if part.name not in names:
+                        names.append(part.name)
+                        out.append((part, "component"))
+        return out
+
+    def _group_levels(self, frame: pd.DataFrame) -> list:
+        """The groups in the data, control first."""
+        col = frame[self.group]
+        if col.isna().any():
+            raise ValueError(f"{int(col.isna().sum())} rows have no group in {self.group!r}")
+        levels = sorted(pd.unique(col), key=str)
+        if self.control not in levels:
+            raise ValueError(f"control {self.control!r} is not a value of {self.group!r}")
+        if len(levels) < 2:
+            raise ValueError(f"{self.group!r} holds only the control group")
+        if self.planned_shares is not None:
+            if set(self.planned_shares) != set(levels):
+                raise ValueError(f"planned_shares needs one share for each of the groups {levels}")
+            shares = list(self.planned_shares.values())
+            if min(shares) <= 0 or not np.isclose(sum(shares), 1):
+                raise ValueError("planned_shares must be positive and add up to 1")
+        return [self.control] + [g for g in levels if g != self.control]
+
+    def _outcomes(self, frame: pd.DataFrame) -> np.ndarray:
+        Y = np.empty((len(frame), len(self.columns_)))
+        for j, c in enumerate(self.columns_):
+            Y[:, j] = frame[c].to_numpy(dtype=float)
+            bad = ~np.isfinite(Y[:, j])
+            if bad.any():
+                n = np.bincount(self.code_[bad], minlength=len(self.groups_))
+                per_group = ", ".join(f"{g}: {k}" for g, k in zip(self.groups_, n, strict=True))
+                raise ValueError(
+                    f"metric {c!r} has missing values ({per_group}). If a customer without activity counts as zero, "
+                    "fill in the zeros; do not drop the rows"
+                )
+        for m, _ in self.metrics_:
+            if isinstance(m, Ratio):
+                x = Y[:, self.columns_.index(m.denominator)]
+                if (x < 0).any():
+                    raise ValueError(f"the denominator {m.denominator!r} has negative values")
+                for k, g in enumerate(self.groups_):
+                    if not x[self.code_ == k].any():
+                        raise ValueError(f"the denominator {m.denominator!r} is zero for all of group {g!r}")
+        return Y
+
+    def _cluster_codes(self, frame: pd.DataFrame) -> np.ndarray | None:
+        name = self.cluster_name_
+        if name is None:
+            size, unit = np.bincount(self.code_), "rows"
+            codes = None
+        else:
+            col = frame[name]
+            if col.isna().any():
+                raise ValueError(f"{int(col.isna().sum())} rows have no {name!r}")
+            codes, _ = pd.factorize(col)
+            pairs = np.unique(np.column_stack([codes, self.code_]), axis=0)
+            if len(pairs) > codes.max() + 1:
+                raise ValueError(f"some values of {name!r} appear in several groups, so it was not randomised")
+            size, unit = np.bincount(pairs[:, 1]), f"{name!r} clusters"
+        if size.min() < 2:
+            raise ValueError(f"group {self.groups_[int(size.argmin())]!r} has fewer than 2 {unit}")
+        self.size_ = size  # randomised units per group
+        return codes
+
+    def _adjusters(self, data: CausalData) -> list[np.ndarray]:
+        """Per outcome column, the covariates to adjust it for, centred and scaled."""
+        if self.adjust == "lin":
+            A, kept = self._usable(self.X_)
+            self.dropped_ = [c for j, c in enumerate(self.cov_names_) if j not in kept]
+            return [A] * len(self.columns_)
+        learner = self.adjust_learner
+        if learner is None:
+            learner = HistGradientBoostingRegressor(max_iter=200, random_state=self.random_state)
+        source = data
+        if self.cluster_ is not None:  # rows of one cluster are alike: keep them out of each other's training rows
+            source = CausalData(pd.DataFrame({"cluster": self.cluster_}), unit="cluster")
+        folds = list(source.folds(self.n_folds, random_state=self.random_state))
+        predictions = [predict_out_of_fold(learner, self.X_, y, folds, proba=False)[0] for y in self.Y_.T]
+        return [self._usable(p[:, None])[0] for p in predictions]
+
+    def _usable(self, A: np.ndarray) -> tuple[np.ndarray, list[int]]:
+        """Covariates centred and scaled to unit variance, and which of them can be used.
+
+        Each group has its own fit. A column that is constant there, or a
+        combination of the others, would take over part of the group's mean,
+        so it is dropped for all groups.
+        """
+        sd = A.std(axis=0)
+        kept = [j for j in range(A.shape[1]) if sd[j] > 0]
+        A = (A - A.mean(axis=0)) / np.where(sd > 0, sd, 1.0)
+        for g in range(len(self.groups_)):
+            if kept:
+                within = A[np.ix_(self.code_ == g, kept)]
+                _, R, order = linalg.qr(within - within.mean(axis=0), mode="economic", pivoting=True)
+                size = np.abs(np.diag(R)) / np.sqrt(len(within))
+                kept = sorted(kept[k] for k in order[: len(size)][size > 1e-6])
+        units = "customers" if self.cluster_ is None else "clusters"
+        if self.size_.min() <= len(kept) + 1:
+            raise ValueError(
+                f"group {self.groups_[int(self.size_.argmin())]!r} has {self.size_.min()} {units}, too few to adjust "
+                f"for {len(kept)} covariate columns"
+            )
+        return A[:, kept], kept
+
+    def _group_means(self, Y: np.ndarray, adjusters: list[np.ndarray] | None = None) -> list[_Means]:
+        """Per group, the columns' means at the covariate means of all customers, and their covariance.
+
+        One least squares fit per group and column, on a constant and the
+        covariates. Together the groups' fits are the regression with a full
+        set of group interactions, and give the same HC2 errors.
+        """
+        ones = np.ones((len(Y), 1))
+        designs = [ones] * Y.shape[1] if adjusters is None else [np.column_stack([ones, A]) for A in adjusters]
+        out = []
+        for g in range(len(self.groups_)):
+            rows = self.code_ == g
+            mean, scores = np.empty(Y.shape[1]), np.empty((rows.sum(), Y.shape[1]))
+            for j in range(Y.shape[1]):
+                D, y = designs[j][rows], Y[rows, j]
+                bread = np.linalg.inv(D.T @ D)
+                beta = bread @ (D.T @ y)
+                u = y - D @ beta
+                if self.cluster_ is None:  # HC2; a row that has a coefficient to itself has no residual
+                    spare = 1 - np.einsum("ij,jk,ik->i", D, bread, D)
+                    u = np.where(spare > 1e-10, u / np.sqrt(np.maximum(spare, 1e-10)), 0.0)
+                else:  # counts each coefficient against the clusters: exact for covariates that vary only between them
+                    u = u * np.sqrt(self.size_[g] / (self.size_[g] - D.shape[1]))
+                mean[j], scores[:, j] = beta[0], u * (D @ bread[0])
+            if self.cluster_ is not None:
+                summed = np.zeros((self.cluster_.max() + 1, Y.shape[1]))
+                np.add.at(summed, self.cluster_[rows], scores)
+                scores = summed
+            out.append(_Means(mean, scores.T @ scores, max(D.shape[1] for D in designs)))
+        return out
+
+    # ------------------------------------------------------------------ estimate
+    def _default_query(self) -> Query:
+        return ABEffects()
+
+    def _estimate(self, query: Query) -> Result:
+        if not isinstance(query, ABEffects):
+            raise TypeError("ABTest answers ABEffects queries")
+        rows, checks = [], [self._group_size_check()]
+        checks += [self._balance_check(v) for v in range(1, len(self.groups_))]
+        if self.cluster_ is not None:
+            checks.append(self._cluster_check())
+        if self.dropped_:
+            left_out = ", ".join(self.dropped_)
+            message = f"not adjusted for {left_out}: constant within a group, or a combination of other covariates"
+            checks.append(Check("adjustment", "warn", self.dropped_, message=message))
+        for m, role in self.metrics_:
+            idx = tuple(self.columns_.index(c) for c in m.columns)
+            for v in range(1, len(self.groups_)):
+                rows.append({"metric": m.name, "variant": self.groups_[v], "role": role, **self._effect(idx, v)})
+            checks.append(self._relative_error_check(m, idx))
+            if isinstance(m, Ratio):
+                checks += [self._denominator_check(m, v) for v in range(1, len(self.groups_))]
+            if self.adjusted_:
+                checks.append(self._variance_reduction_check(m, idx))
+        table = pd.DataFrame(rows).set_index(["metric", "variant"])
+
+        diag = Diagnostics()
+        for c in checks:
+            diag.add(c)
+        sizes = np.bincount(self.code_)
+        groups = pd.DataFrame({"rows": sizes, "share": sizes / sizes.sum()}, index=pd.Index(self.groups_, name="group"))
+        if self.cluster_ is not None:
+            groups["clusters"] = self.size_
+            groups["share"] = self.size_ / self.size_.sum()
+        if self.planned_shares is not None:
+            groups["planned_share"] = [self.planned_shares[g] for g in self.groups_]
+        unit = "row" if self.cluster_ is None else f"{self.cluster_name_!r}"
+        assumptions = (
+            Assumption(
+                f"random assignment: each {unit} was put in its group at random",
+                testable=True,
+                status="see group_sizes and balance",
+            ),
+            Assumption("no interference: one customer's variant does not change another's outcome", testable=False),
+            Assumption(
+                "everyone who was assigned is in the data, active or not",
+                testable=False,
+                note="the group-size check notices only a loss that differs between groups",
+            ),
+            Assumption("one analysis, at the planned end of the test", testable=False),
+        )
+        return ABResult(
+            groups=groups,
+            query=query,
+            estimate=table,
+            uncertainty=None,
+            diagnostics=diag,
+            assumptions=assumptions,
+            provenance=self._provenance(),
+        )
+
+    def _distribution(self, va: float, vb: float, v: int, n_coef: int) -> Any:
+        """The reference distribution of variant ``v`` against the control, given their variances.
+
+        With clusters, Student's t with Welch's degrees of freedom, so that a
+        group with few clusters counts as such.
+        """
+        if self.cluster_ is None or va + vb == 0:
+            return stats.norm
+        dof = self.size_[[0, v]] - n_coef
+        return stats.t((va + vb) ** 2 / (va**2 / dof[0] + vb**2 / dof[1]))
+
+    def _effect(self, idx: tuple[int, ...], v: int) -> dict[str, float]:
+        (a, va), (b, vb) = self.means_[0].value(idx), self.means_[v].value(idx)
+        dist = self._distribution(va, vb, v, self.means_[0].n_coef)
+        q = dist.ppf(0.5 + self.level / 2)
+        est, se = b - a, float(np.sqrt(va + vb))
+        lift = lift_se = float("nan")
+        if a != 0:
+            lift, lift_se = est / abs(a), float(np.sqrt(vb + va * (b / a) ** 2) / abs(a))
+        return {
+            "control_value": a,
+            "variant_value": b,
+            "estimate": est,
+            "se": se,
+            "ci_low": est - q * se,
+            "ci_high": est + q * se,
+            "p_value": float(2 * dist.sf(abs(est) / se)) if se > 0 else float("nan"),
+            "lift": lift,
+            "lift_ci_low": lift - q * lift_se,
+            "lift_ci_high": lift + q * lift_se,
+        }
+
+    # ------------------------------------------------------------------ checks
+    def _group_size_check(self) -> Check:
+        if self.planned_shares is None:
+            return Check("group_sizes", "not_run", None, message="give planned_shares to check the group sizes")
+        n = self.size_.sum()
+        planned = np.array([self.planned_shares[g] for g in self.groups_])
+        p = float(stats.chisquare(self.size_, planned * n / planned.sum()).pvalue)
+        bad = p < self.srm_alpha
+        shares = ", ".join(
+            f"{g}: {k / n:.2%} (planned {s:.2%})" for g, k, s in zip(self.groups_, self.size_, planned, strict=True)
+        )
+        return Check(
+            "group_sizes",
+            "warn" if bad else "pass",
+            {"p_value": p},
+            threshold=self.srm_alpha,
+            message=f"{shares}; chi-square p = {p:.2g}"
+            + ("; a mismatch suggests an assignment or data problem" if bad else ""),
+        )
+
+    def _balance_check(self, v: int) -> Check:
+        name = f"balance[{self.groups_[v]}]"
+        if not self.X_.shape[1]:
+            return Check(name, "not_run", None, message="no covariates to compare")
+        smd = standardized_mean_differences(self.X_, self.cov_names_, self.code_ == v, self.code_ == 0)
+        base, own = (self._group_means(self.X_)[g] for g in (0, v))
+        p_values = []
+        for j in range(self.X_.shape[1]):
+            va, vb = base.cov[j, j], own.cov[j, j]
+            t = abs(own.mean[j] - base.mean[j]) / np.sqrt(va + vb) if va + vb > 0 else 0.0
+            p_values.append(2 * self._distribution(va, vb, v, 1).sf(t))
+        p = min(1.0, len(p_values) * float(min(p_values)))  # Bonferroni over the covariates
+        bad = p < self.srm_alpha
+        value = {**balance_check(smd, name, weighted=False).value, "p_value": p}
+        return Check(
+            name,
+            "warn" if bad else "pass",
+            value,
+            threshold=self.srm_alpha,
+            message=f"largest standardised difference {value['max_abs_smd']:.3f}, for {value['worst']!r} (p = {p:.2g})"
+            + ("; the groups differed before the test" if bad else ", as random assignment allows"),
+        )
+
+    def _cluster_check(self) -> Check:
+        few = self.size_.min() < MIN_CLUSTERS
+        return Check(
+            "clusters",
+            "warn" if few else "pass",
+            {str(g): int(k) for g, k in zip(self.groups_, self.size_, strict=True)},
+            threshold=MIN_CLUSTERS,
+            message=f"{self.size_.min()} to {self.size_.max()} clusters per group"
+            + ("; with so few in a group, intervals are somewhat too narrow" if few else ""),
+        )
+
+    def _relative_error_check(self, m: Metric | Ratio, idx: tuple[int, ...]) -> Check:
+        """Lifts divide by the control value, ratios by their denominator: both must be known precisely."""
+        value, var = self.means_[0].value(idx)
+        errors = [np.sqrt(var) / abs(value) if value != 0 else np.inf]
+        if isinstance(m, Ratio):
+            errors += [np.sqrt(g.cov[idx[1], idx[1]]) / g.mean[idx[1]] for g in self.means_]
+        worst = float(max(errors))
+        bad = worst > MAX_RELATIVE_ERROR
+        return Check(
+            f"relative_error[{m.name}]",
+            "warn" if bad else "pass",
+            worst,
+            threshold=MAX_RELATIVE_ERROR,
+            message=f"standard error is {worst:.1%} of the control value"
+            + (" or the denominator" if isinstance(m, Ratio) else "")
+            + ("; too few events or too much spread for a reliable lift or ratio" if bad else ""),
+        )
+
+    def _denominator_check(self, m: Ratio, v: int) -> Check:
+        e = self._effect((self.columns_.index(m.denominator),), v)
+        moved = e["ci_low"] > 0 or e["ci_high"] < 0
+        return Check(
+            f"denominator[{m.name}, {self.groups_[v]}]",
+            "warn" if moved else "pass",
+            {k: e[k] for k in ("estimate", "ci_low", "ci_high")},
+            message=(
+                f"the variant changed {m.denominator} per customer, so {m.name} compares different "
+                f"{m.denominator}; read the numerator and denominator rows"
+                if moved
+                else f"no clear change in {m.denominator} per customer"
+            ),
+        )
+
+    def _variance_reduction_check(self, m: Metric | Ratio, idx: tuple[int, ...]) -> Check:
+        adj, raw = (sum(g.value(idx)[1] for g in means) for means in (self.means_, self.raw_))
+        ratio = float(np.sqrt(adj / raw)) if raw > 0 else float("nan")
+        worse = ratio > 1.02
+        return Check(
+            f"variance_reduction[{m.name}]",
+            "warn" if worse else "pass",
+            {"se_ratio": ratio, "variance_reduction": 1 - ratio**2},
+            threshold=1.02,
+            message=(
+                f"the adjustment made the standard error larger (ratio {ratio:.2f}); use fewer covariates"
+                if worse
+                else f"the adjustment cut the variance by {max(1 - ratio**2, 0):.0%} (standard error ratio {ratio:.2f})"
+            ),
+        )

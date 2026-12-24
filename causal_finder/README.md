@@ -28,7 +28,7 @@ world represents, and what its treatment, outcome and true effect mean, is in
 | [`simulate/`](simulate/README.md) | worlds with known truth: SCMs, temporal and network models, banking worlds | `cf.simulate.SCM`, `cf.simulate.simulate`, `cf.simulate.worlds.churn` |
 | [`discovery/`](discovery/README.md) | learn the causal graph | `PC`, `GES`, `DirectLiNGAM`, `NOTEARS`, `VARLiNGAM`, `Granger` |
 | [`estimation/`](estimation/README.md) | average, conditional and survival effects; instrumental variables | `AIPW`, `DML`, `DRLearner`, `SurvivalAIPW`, `TwoStageLS` |
-| [`experiments/`](experiments/README.md) | campaign tests with holdouts and contamination | `CampaignEstimator` |
+| [`experiments/`](experiments/README.md) | campaign tests with holdouts and contamination; A/B tests with several metrics | `CampaignEstimator`, `ABTest` |
 | [`counterfactual/`](counterfactual/README.md) | unit-level counterfactuals, probabilities of causation, ITE intervals | `FittedSCM`, `PNSBounds`, `ConformalITE` |
 | [`futures/`](futures/README.md) | scenarios over time, backtests, policies under budgets | `TemporalSCM`, `ScenarioSimulator`, `DRPolicyLearner`, `evaluate_policies` |
 | [`agents/`](agents/README.md) | direct and spillover effects on networks; agent dynamics | `HajekExposure`, `TwoStageSaturation`, `NetworkDynamics` |

@@ -40,7 +40,7 @@ mlflow = ["mlflow-skinny>=2.16", "sqlalchemy>=2.0", "alembic>=1.13"]
 # Documentation site (mkdocs build): guides from docs/, API reference from the docstrings.
 docs = ["mkdocs-material>=9.5", "mkdocstrings[python]>=0.26"]
 # Reference libraries for comparisons in tests/benchmarks only; never imported by library code.
-reference = ["pgmpy", "causal-learn", "lingam", "econml", "dowhy", "doubleml", "causalml", "PySensemakr", "linearmodels", "lifelines", "statsmodels"]
+reference = ["pgmpy", "causal-learn", "lingam", "econml", "dowhy", "doubleml", "causalml", "PySensemakr", "linearmodels", "lifelines", "statsmodels", "tea-tasting; python_version >= '3.12'"]
 dev = ["pytest>=8", "pytest-xdist>=3.5", "hypothesis>=6.100", "ruff>=0.6", "networkx>=3.2"]
 
 [project.urls]

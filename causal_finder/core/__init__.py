@@ -33,6 +33,7 @@ from .query import (
     ATT,
     CATE,
     ITE,
+    ABEffects,
     CampaignEffects,
     Counterfactual,
     NetworkEffects,
@@ -63,6 +64,7 @@ from .result import (
 from .variables import VariableSpec, VarKind
 
 __all__ = [
+    "ABEffects",
     "ADMG",
     "Assumption",
     "AssumptionWarning",
