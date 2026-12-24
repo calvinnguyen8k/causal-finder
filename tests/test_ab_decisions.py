@@ -85,12 +85,13 @@ def test_guardrail_distance_and_level():
         g, e = res.guardrails.loc[("complained", v)], own.loc[("complained", v)]
         assert g["level"] == pytest.approx(0.975)
         assert [g["distance"], g["ci_high"]] == pytest.approx([0.01 - e["estimate"], 0.01 - e["ci_low"]])
-        # on the safe side, the variant's spread is that of a rate at the margin
+        # on the safe side, the variant's spread is that of a rate at the margin; the control's own is larger
         f = ds.data.frame
+        assert f.groupby("variant")["complained"].mean().diff().abs().max() < 0.01
         rate = f.loc[f["variant"] == "control", "complained"].mean() + 0.01
-        var = [f.loc[f["variant"] == x, "complained"].var() for x in ("control", v)]
+        var = f.loc[f["variant"] == "control", "complained"].var()
         sizes = [(f["variant"] == x).sum() for x in ("control", v)]
-        se = np.sqrt(var[0] / sizes[0] + rate * (1 - rate) / (sizes[1] - 1))
+        se = np.sqrt(var / sizes[0] + rate * (1 - rate) / (sizes[1] - 1))
         assert (g["distance"] - g["ci_low"]) / se == pytest.approx(2.2414, rel=0.001)
         assert t.loc[("complained", v), "finding"] == g["finding"]
         # relative: the test of variant - 0.95 x control
@@ -116,31 +117,45 @@ def test_relative_margin_is_the_same_harm_when_the_control_is_negative(better, s
 def test_a_guardrail_without_events_holds_only_in_a_large_test():
     """Exactly: a variant at the margin shows no events with a chance of (1 - margin)^n, 2.5% at 3.7 / margin."""
     for n, finding in ((3_000, "unclear"), (8_000, "holds")):  # per group 1,500 and 4,000
-        f = ab_test(n=n, random_state=0).data.frame.assign(closed=0)
-        res = run(f, guardrails=[Metric("closed", better="lower", margin=0.001)])
-        assert res.guardrails["finding"].to_list() == [finding]
+        f = ab_test(n=n, random_state=0).data.frame.assign(closed=False)
+        for better in ("lower", "higher"):
+            res = run(f, guardrails=[Metric("closed", better, margin=0.001)])
+            assert res.guardrails["finding"].to_list() == [finding]
+        # only zeros can also be an amount, whose spread nobody knows
+        for margin in (0.001, 5.0):
+            res = run(f.assign(closed=0), guardrails=[Metric("closed", "lower", margin=margin)])
+            assert res.guardrails["finding"].to_list() == ["unclear"]
 
 
-def pass_rate(control, rate, sizes, margin):
+def pass_rate(metric, control, offer, sizes):
     """The exact chance that a 0/1 guardrail holds: every pair of counts, weighted by its probability."""
     f = pd.DataFrame({"variant": np.repeat(["control", "offer"], sizes)})
     f["converted"] = np.arange(len(f)) % 2
-    test = ABTest("variant", "control", CONVERTED, guardrails=[Metric("event", "lower", margin)])
+    test = ABTest("variant", "control", CONVERTED, guardrails=[metric])
     out = 0.0
-    likely = [stats.binom.pmf(np.arange(n + 1), n, p) for n, p in zip(sizes, (control, rate), strict=True)]
+    likely = [stats.binom.pmf(np.arange(n + 1), n, p) for n, p in zip(sizes, (control, offer), strict=True)]
     counts = [np.flatnonzero(p > 1e-4) for p in likely]
     for i in counts[0]:
         for j in counts[1]:
-            f["event"] = np.r_[np.arange(sizes[0]) < i, np.arange(sizes[1]) < j].astype(float)
+            f["event"] = np.r_[np.arange(sizes[0]) < i, np.arange(sizes[1]) < j]
             if test.fit(cf.CausalData(f, covariates=[])).estimate().guardrails["finding"].item() == "holds":
                 out += likely[0][i] * likely[1][j]
     return out
 
 
-@pytest.mark.parametrize("control, sizes, margin", [(0.001, (2_000, 2_000), 0.002), (0.001, (900, 100), 0.05)])
-def test_a_rare_event_at_the_margin_rarely_passes(control, sizes, margin):
-    """The ordinary interval would pass these in 4.5% and 6.2% of tests."""
-    assert pass_rate(control, control + margin, sizes, margin) <= 0.025
+@pytest.mark.parametrize(
+    "metric, control, offer, sizes",
+    [
+        (Metric("event", "lower", margin=0.002), 0.001, 0.003, (2_000, 2_000)),
+        (Metric("event", "lower", margin=0.05), 0.001, 0.051, (900, 100)),
+        (Metric("event", "higher", margin=0.002), 0.003, 0.001, (2_000, 2_000)),
+        (Metric("event", "higher", margin=0.025), 0.03, 0.005, (200, 1_800)),
+        (Metric("event", "higher", relative_margin=0.5), 0.025, 0.0125, (200, 1_800)),
+    ],
+)
+def test_a_rare_event_at_the_margin_rarely_passes(metric, control, offer, sizes):
+    """With each group's own spread, these pass in 4.4% to 6.4% of tests."""
+    assert pass_rate(metric, control, offer, sizes) <= 0.025
 
 
 @pytest.mark.slow
@@ -380,6 +395,13 @@ def test_a_metric_the_covariates_explain_exactly_decides_nothing(adjust_by):
     assert run(f, **kw).guardrails["finding"].item() == "unclear"
     del kw["guardrails"]
     assert run(f, [Metric("event")], **kw).table()["finding"].item() == "unclear"
+
+
+def test_an_unknown_error_in_the_variant_is_reported():
+    """The covariate explains the metric exactly there, but not in the control."""
+    f = rare(300, 300).assign(same=lambda d: np.where(d["variant"] == "offer", d["event"], d["converted"]))
+    res = run(f, [Metric("event")], covariates=["same"], adjust="lin")
+    assert res.diagnostics["relative_error[event]"].status.value == "warn"
 
 
 def test_an_unknown_error_of_a_ratio_stays_unknown():

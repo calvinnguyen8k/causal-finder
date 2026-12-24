@@ -2469,19 +2469,21 @@ details.
   so 4 events against none in 1,000 customers each is no finding (Fisher's exact
   test: p = 0.12). Without this, a rare metric with no true effect gave a false
   finding in up to 40% of tests when the variant had a tenth of the customers.
-- For a 0/1 guardrail, the safe end of the interval uses the spread the variant
-  would have if its rate were at the margin, when that is larger. With the
-  variant's own spread, a variant that shows few events by luck also gets too
-  small an error. Computed exactly for rates of 0 to 30%, margins of 0.1 to 2
-  points and 500 to 20,000 customers per group, a variant at the margin passed in
-  up to 4.5% of tests with its own spread (8.6% with a tenth of the customers in
-  the variant) and in at most 2.5% with this rule. It costs a harmless variant
-  some power when events are few (20.6% instead of 29.7% at a 0.5% rate, a margin
-  of 0.2 points and 5,000 customers per group), and nothing noticeable in large
-  tests. It also makes "no events at all" informative: with a margin of 0.1
-  points, 0 events in about 3,900 customers or more per group `"holds"`.
-- For amounts and ratios without spread in a group, the error is not known, so a
-  guardrail is never `"holds"`.
+- For a 0/1 guardrail, the safe end of the interval gives each group at least the
+  spread it would have if the harm were exactly the margin, given the other
+  group's rate. With only its own spread, a group that shows few events by luck
+  also gets too small an error. Computed exactly for 1,120 cases (rates of 0 to
+  100%, absolute margins of 0.1 to 2 points and relative ones of 5 to 50%, 500 to
+  20,000 customers per group, splits of 50/50 and 90/10, more or less is better), a
+  variant at the margin passed in up to 8.6% of tests with the groups' own spread
+  and in at most 2.5% with this rule. The price is power for a harmless variant
+  when events are few: at worst 25% instead of 54% in those cases. In large tests
+  it makes no difference.
+- Two groups without any event can then hold too, in a test large enough: with a
+  margin of 0.1 points, from about 3,900 customers per group. This needs a
+  True/False column. Zeros alone could also be an amount, whose spread nobody
+  knows, so then the guardrail is `"unclear"`, as for every amount or ratio
+  without spread in a group.
 - `relative_error[metric]` looks at every group, not only the control: with about
   5 events in the smaller group, ordinary findings are still wrong in 8 to 9% of
   tests with a 90/10 split.

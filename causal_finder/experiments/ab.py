@@ -229,6 +229,10 @@ class _Means:
         return float(r), 0.0 if var <= 1e-12 * np.trace(parts) else float(var)  # 0 if all have the same ratio
 
 
+def _is_yes_no(column: pd.Series, y: np.ndarray) -> bool:
+    return pd.api.types.is_bool_dtype(column) or bool(np.isin(y, (0, 1)).all() and (y != y[0]).any())
+
+
 def _finding(estimate: float, p: float, better: str, alpha: float) -> str:
     if not p <= alpha:  # also when p is missing
         return "unclear"
@@ -342,6 +346,8 @@ class ABTest(Estimator):
         self.groups_ = self._group_levels(frame)
         self.code_ = pd.Index(self.groups_).get_indexer(frame[self.group])
         self.Y_ = self._outcomes(frame)
+        # Yes/no columns. If every value is 0, it could also be an amount, unless the column is True/False.
+        self.yes_no_ = [c for c, y in zip(self.columns_, self.Y_.T, strict=True) if _is_yes_no(frame[c], y)]
         self.cluster_ = self._cluster_codes(frame)
 
         covs = [c for c in data.covariates if c not in (self.group, self.cluster_name_)]
@@ -635,11 +641,10 @@ class ABTest(Estimator):
         A relative margin is tested on ``variant - (1 +- margin) * control``: the
         interval of the lift passes harmful variants too often.
 
-        A variant with few events also has too small an error by luck. So for a
-        0/1 metric the safe end of the interval uses the spread the variant
-        would have if its rate were at the margin, when that is larger. This
-        keeps the promised level for rare events, and says how safe a variant
-        without any events is.
+        A group that shows few events by luck also gets too small an error. So
+        for a 0/1 metric the safe end of the interval gives each group at least
+        the spread it would have if the harm were exactly the margin, given the
+        other group's rate. This keeps the promised level for rare events.
         """
         rows = []
         level = 1 - (1 - self.level) / (len(self.groups_) - 1)
@@ -654,19 +659,18 @@ class ABTest(Estimator):
                     margin, weight = m.margin, 1.0
                 else:  # margin = relative_margin * |a| moves with the control value
                     margin, weight = m.relative_margin * abs(a), 1 - sign * np.sign(a) * m.relative_margin
-                distance, va = sign * (b - a) + margin, weight**2 * va
-                own = [self.means_[g].value(idx)[1] for g in (0, v)]
-                worst, known = vb, min(own) > 0
-                y = self.Y_[self.code_ == v, idx[0]]
-                if isinstance(m, Metric) and np.isin(self.Y_[:, idx[0]], (0, 1)).all():
-                    rate, at_margin = y.mean(), np.clip(a - sign * margin, 0, 1)
-                    spread, limit = rate * (1 - rate), at_margin * (1 - at_margin)
-                    n = self.size_[v] - self.means_[v].n_coef
-                    worst = np.maximum(vb, own[1] * limit / spread if spread > 0 else limit / n)
+                distance, worst = sign * (b - a) + margin, [va, vb]
+                known = min(self.means_[g].value(idx)[1] for g in (0, v)) > 0
+                if m.columns[0] in self.yes_no_ and isinstance(m, Metric):
                     known = True
+                    control_rate = b + sign * margin if m.margin is not None else b / max(weight, 1e-12)
+                    worst = [
+                        np.maximum(va, self._spread_at(control_rate, idx[0], 0)),
+                        np.maximum(vb, self._spread_at(a - sign * margin, idx[0], v)),
+                    ]
                 lo, hi = (
-                    distance + side * stats.t(self._dof(va, var, v)).ppf(0.5 + level / 2) * np.sqrt(va + var)
-                    for side, var in ((-1, worst), (1, vb))
+                    distance + side * stats.t(self._dof(*var, v)).ppf(0.5 + level / 2) * np.sqrt(sum(var))
+                    for side, var in ((-1, (weight**2 * worst[0], worst[1])), (1, (weight**2 * va, vb)))
                 )
                 # Without spread in a group, its error is not known: too little to call anything safe.
                 finding = "holds" if lo > 0 and known else "breached" if hi < 0 and va + vb > 0 else "unclear"
@@ -683,6 +687,13 @@ class ABTest(Estimator):
                     }
                 )
         return pd.DataFrame(rows).set_index(["metric", "variant"]) if rows else None
+
+    def _spread_at(self, rate: float, column: int, g: int) -> float:
+        """The variance group ``g``'s value of a 0/1 column would have if its rate were ``rate``."""
+        own, target = self.Y_[self.code_ == g, column].mean(), np.clip(rate, 0, 1)
+        if own * (1 - own) == 0:
+            return target * (1 - target) / (self.size_[g] - self.means_[g].n_coef)
+        return self.means_[g].cov[column, column] * target * (1 - target) / (own * (1 - own))
 
     def _segment_fits(self) -> list[tuple[Hashable, Any, ABTest | str]]:
         """The same analysis on each segment's customers, or why it is not possible: (column, value, test)."""
@@ -889,7 +900,7 @@ class ABTest(Estimator):
         errors = [np.sqrt(var) / abs(value) if value != 0 else np.inf for value, var in values]
         if isinstance(m, Ratio):
             errors += [np.sqrt(g.cov[idx[1], idx[1]]) / g.mean[idx[1]] for g in self.means_]
-        worst = float(max(errors))
+        worst = float(np.max(errors))  # NaN if one is not known
         bad = not worst <= MAX_RELATIVE_ERROR  # also when it is not known
         return Check(
             f"relative_error[{m.name}]",
