@@ -517,7 +517,8 @@ def test_groups_that_never_overlap_are_not_used():
     f = ab_test(n=4_000, lifts={"offer": {"converted": 0.5}}, random_state=0).data.frame
     f["ios"] = (f["variant"] == "offer").astype(int)
     f["system"] = np.where(f["variant"] == "offer", "ios", "android")
-    for c in ("ios", "system"):
+    f["start"] = 1.7e9 + 1_200 * f["ios"]
+    for c in ("ios", "system", "start"):
         res = run(f, covariates=[c])
         assert res.diagnostics["balance[offer]"].status.value == "warn"
         assert verdict(res)[0] == "do not use"
@@ -588,6 +589,16 @@ def test_the_verdict_says_when_a_ratio_moved_through_its_denominator():
     f = ds.data.frame.assign(active=1.0)
     v, why = verdict(run(f, [Ratio("fees", "active", better="lower")]))
     assert "denominator" not in why
+
+
+def test_the_verdict_names_a_guardrail_that_is_hard_to_judge():
+    ds = ab_test(n=40_000, lifts={"offer": {"converted": 0.3, "transactions": 0.3}}, random_state=0)
+    v, why = verdict(run(ds.data, guardrails=[Ratio("fees", "transactions", relative_margin=0.1)]))
+    assert v == "go" and "through its denominator" in why
+    f = ds.data.frame.assign(refund=0.0)
+    f.loc[f.index[:40], "refund"] = 5.0
+    v, why = verdict(run(f, guardrails=[Metric("refund", "lower", margin=1.0)]))
+    assert v == "go" and "refund rests on few" in why
 
 
 def test_group_names_of_mixed_types():

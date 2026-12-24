@@ -2495,8 +2495,10 @@ details.
   With equal groups it changes nothing; with uneven ones it costs power if the
   smaller group has the smaller spread.
 - `relative_error[metric]` looks at every group, not only the control. If it warns
-  for a primary metric, or the denominator of a primary ratio moved, the reason of a
-  "go" or "no go" says so.
+  for a primary metric or a guardrail, or the denominator of such a ratio moved, the
+  reason of a "go" or "no go" says so. It matters: with a heavy-tailed amount that
+  0.3% of the customers have, or 60 clusters and an event rate of 0.1%, a variant at
+  the margin passed in 5% and 7% of simulated tests.
 - Intervals and tests use Student's t with Welch's degrees of freedom for
   customers too, not only for clusters. In a large test it makes no difference;
   in small segments the normal distribution gave false findings.

@@ -174,7 +174,8 @@ class ABResult(Result):
             found = {f: list(s.index[s == f]) for s in (primary, guard) for f in s.unique() if f != "unclear"}
             unclear = {role: list(s.index[s == "unclear"]) for role, s in (("primary", primary), ("guardrail", guard))}
             broken = self._problems(v)
-            rare = [m for m in primary.index if self.diagnostics[f"relative_error[{m}]"].status is Status.WARN]
+            deciding = [*primary.index, *guard.index]
+            rare = [m for m in deciding if self.diagnostics[f"relative_error[{m}]"].status is Status.WARN]
             bad = [f"{m} got worse" for m in found.get("got worse", [])]
             bad += [f"guardrail {m} is breached" for m in found.get("breached", [])]
             improved = ", ".join(found.get("improved", []))
@@ -189,7 +190,7 @@ class ABResult(Result):
                 verdict = "cannot say"
                 why = [f"{improved} improved"] if improved else ["no clear effect on " + ", ".join(unclear["primary"])]
                 why += [f"guardrail {m} is unclear" for m in unclear["guardrail"]]
-            denominators = [(m, self._per_variant(f"denominator[{m}, ", v)) for m in primary.index]
+            denominators = [(m, self._per_variant(f"denominator[{m}, ", v)) for m in deciding]
             moved = [m for m, check in denominators if check is not None and check.status is Status.WARN]
             if verdict in ("go", "no go"):
                 why = [*why, *(f"{m} rests on few events or customers, see the relative_error check" for m in rare)]
@@ -837,8 +838,9 @@ class ABTest(Estimator):
         """
         (a, va), (b, vb) = ((means or self.means_)[g].value(idx) for g in (0, v))
         if va == vb == 0:
-            if abs(b - a) <= 1e-6 * max(abs(a), abs(b)):
-                return a, 0.0, a, 0.0  # the same constant, up to rounding
+            rounding = 1e-12 if len(idx) == 1 else 1e-6  # as in _Means.value
+            if abs(b - a) <= rounding * max(abs(a), abs(b)):
+                return a, 0.0, a, 0.0  # the same constant
             n, m = self.size_[0], self.size_[v]
             return a, (b - a) ** 2 * m / (n + m) ** 2, b, (b - a) ** 2 * n / (n + m) ** 2
         ratio = self.size_[v] / self.size_[0]

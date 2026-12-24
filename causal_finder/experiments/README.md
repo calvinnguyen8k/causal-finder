@@ -476,9 +476,10 @@ With your own data, pass the covariates measured **before** the test:
   harmful variant whenever the test is small. `holds` means the variant showed
   that any harm is smaller than the margin, `breached` that it is larger,
   `unclear` neither. A harmful variant passes in at most 2.5% of tests, for all
-  variants together. This holds for rare yes/no events too; for amounts and
-  ratios it needs enough customers with activity (`relative_error[metric]`
-  warns).
+  variants together. This holds for rare yes/no events too. For amounts,
+  ratios and clusters it needs enough customers or clusters with activity:
+  otherwise it can be 5 to 9%, `relative_error[metric]` warns, and the verdict's
+  reason says so.
 - **Segments:** the primary metrics' effects within each value of a column, and
   a check, `segment_difference[...]`, whether they differ. Exploratory: use them
   to plan the next test, not to pick a winner in this one. The `segments` check
