@@ -106,6 +106,8 @@ def test_the_sample_ratio_respects_clusters():
     plain, clustered = fit(f), fit(f, cluster="branch")
     assert plain.diagnostics["sample_ratio[a]"].status == "warn"
     assert clustered.diagnostics["sample_ratio[a]"].status == "pass"
+    f.loc[f.index[f["branch"] == 1][0], "z"] = 0  # one customer on the wrong side does not undo the clusters
+    assert fit(f, cluster="branch").diagnostics["sample_ratio[a]"].status == "pass"
     # 20 large branches of 200 hold exactly the planned fifth of the customers
     size = np.r_[np.full(20, 225), np.full(180, 100)]
     f = pd.DataFrame({"branch": np.repeat(np.arange(200), size), "arm": "a"})
@@ -320,7 +322,7 @@ def test_branch_level_covariates_are_counted_against_the_branches():
         t = res.table().loc[[f"campaign effect (a), {e}" for e in ("ITT", "CACE", "rollout")]]
         hits += (t["ci_low"] <= 0) & (0 <= t["ci_high"])
     assert hits.min() / reps >= 0.95 - 3 * np.sqrt(0.95 * 0.05 / reps)  # the ITT's was 0.48
-    assert res.dof["campaign effect (a), ITT"] == 1
+    assert res.dof["campaign effect (a), ITT"] == pytest.approx(1)
     with pytest.raises(ValueError, match="too few to adjust for 5 covariates"):
         est.fit(branch_level(np.random.default_rng(0), 6, 5))
 
@@ -387,7 +389,8 @@ def test_redundant_covariates_of_clusters_count_once():
     f = data.frame.assign(copy=2 * data.frame["x0"] - 1, total=data.frame["x0"] + data.frame["x1"])
     est = CampaignEstimator(DESIGN, adjust="lin", cluster="branch")
     res = est.fit(cf.CausalData(f, outcome="y", covariates=["x0", "x1", "copy", "total"])).estimate()
-    assert res.dof["campaign effect (a), ITT"] == est.fit(data).estimate().dof["campaign effect (a), ITT"] == 3
+    assert res.dof["campaign effect (a), ITT"] == pytest.approx(3)
+    assert est.fit(data).estimate().dof["campaign effect (a), ITT"] == pytest.approx(3)
 
 
 @pytest.mark.parametrize("per_group", [3, 5])
@@ -421,3 +424,49 @@ def test_do_not_use_needs_one_covariate_that_is_both_far_off_and_no_accident():
     data = cf.CausalData(f.assign(age=f["age"] + 0.2 * f["z"]), outcome="y", covariates=["region", "age"])
     res = CampaignEstimator(DESIGN, cluster="branch", estimands=("itt",)).fit(data).estimate()
     assert (res.verdict()["verdict"] == "do not use").all()
+
+
+def test_covariates_that_vary_almost_only_between_branches():
+    est = CampaignEstimator(DESIGN, adjust="lin", cluster="branch", estimands=("itt",))
+    reps, hits = 100, 0
+    for s in range(reps):
+        g = np.random.default_rng(s)
+        data = branch_level(g, 6, 4)
+        f = data.frame.copy()
+        f[list(data.covariates)] += 0.1 * g.normal(size=(len(f), 4))
+        res = est.fit(cf.CausalData(f, outcome="y", covariates=data.covariates)).estimate()
+        row = res.row("campaign effect (a), ITT")
+        hits += row["ci_low"] <= 0 <= row["ci_high"]
+    assert hits / reps >= 0.95 - 3 * np.sqrt(0.95 * 0.05 / reps)  # was 0.61
+    assert 1 < res.dof["campaign effect (a), ITT"] < 1.5
+
+
+def test_redundant_columns_among_few_holdouts():
+    f = customers(np.random.default_rng(20), 5)
+    f = f.assign(x1=2 * f["x"] + 1, x2=-f["x"])
+    data = cf.CausalData(f, outcome="y", covariates=["x", "x1", "x2"])
+    res = CampaignEstimator(DESIGN, adjust="lin").fit(data).estimate()
+    assert res.dof["campaign effect (a), ITT"] == 3  # 5 holdouts, a constant and one slope; was 396
+
+
+def test_first_stage_with_perfect_compliance_stays_infinite():
+    f = pd.DataFrame({"c": np.repeat(np.arange(40), 10)})
+    f["z"], f["w"] = f["c"] % 2, np.random.default_rng(21).normal(size=40)[f["c"]]
+    f["d"], f["y"] = f["z"], np.random.default_rng(22).normal(size=len(f))
+    res = TwoStageLS("z", ["w"], cluster="c").fit(cf.CausalData(f, treatment="d", outcome="y")).estimate()
+    assert res.diagnostics["first_stage"].value["F"] == np.inf
+
+
+def test_a_tiny_arm_does_not_decide_the_pooled_power():
+    arms = {"big": 4_000, "small": 20}
+    plan = CampaignPlan(arms, {"big": 0.5, "small": 0.1}, outcome="continuous", baseline=0.0, sd=1.0, effect=0.15)
+    simulated = power(plan, method="simulate", n_sims=40, random_state=0).table()["power"]
+    assert simulated["campaign effect (pooled), ITT"] > 0.9
+
+
+def test_customers_assigned_one_by_one_in_pairs_are_no_sample_ratio_mismatch():
+    for s in range(20):
+        g = np.random.default_rng(s)
+        f = customers(g, 400)
+        f["household"] = g.permutation(len(f)) // 2  # each arm and group is spread over the households
+        assert fit(f, cluster="household", estimands=("itt",)).diagnostics["sample_ratio[a]"].status == "pass"

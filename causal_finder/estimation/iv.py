@@ -242,28 +242,28 @@ def first_stage(
     return {"coef": coef, "cov": cov, "F": F, "m": len(coef)}
 
 
-def between_clusters(X: np.ndarray, moved: np.ndarray, codes: np.ndarray) -> int:
-    """How many degrees of freedom covariates take from the clusters.
+def between_share(moved: np.ndarray, codes: np.ndarray) -> float:
+    """Share of the variance of the instruments or the assignment that is between clusters, not within them."""
+    moved = centred(moved.reshape(len(codes), -1))
+    moved = moved[:, moved.any(axis=0)]
+    return _between(moved / np.sqrt((moved**2).sum(axis=0)), codes) / max(moved.shape[1], 1)
 
-    Only the clusters tell the coefficient of a column that is constant
-    within them. That costs nothing if ``moved``, the instrument or the
-    assignment, varies mostly within clusters, as with a dummy per store and
-    customers assigned within stores.
+
+def between_clusters(X: np.ndarray, codes: np.ndarray) -> float:
+    """How many of the coefficients on ``X`` only the clusters tell.
+
+    A column that is constant within clusters counts as 1, a column that
+    varies only within them as 0, and others as the share of their variance
+    between clusters. Redundant columns count once.
     """
-    moved = moved.reshape(len(codes), -1)
+    return _between(orthonormal(centred(X))[0], codes) if X.shape[1] else 0.0
+
+
+def _between(U: np.ndarray, codes: np.ndarray) -> float:
+    """Sum over the columns (each with sum of squares 1) of the share of their variance between clusters."""
     size = np.bincount(codes)
-    total = within = 0.0
-    for v in (moved - moved.mean(axis=0)).T:
-        spread = v @ v
-        if spread > 0:
-            total += 1
-            within += 1 - (np.bincount(codes, v) ** 2 / size).sum() / spread
-    if within >= total / 2:
-        return 0
-    X = X[:, np.ptp(X, axis=0) > 0]
-    first = np.unique(codes, return_index=True)[1]
-    constant = (X == X[first][codes]).all(axis=0)
-    return int(orthonormal(centred(X[first][:, constant]))[0].any(axis=0).sum()) if constant.any() else 0
+    size = np.where(size > 0, size, 1)
+    return float(sum((np.bincount(codes, u) ** 2 / size).sum() for u in U.T))
 
 
 def _effective_clusters(x: np.ndarray, codes: np.ndarray) -> float:
@@ -403,7 +403,7 @@ def anderson_rubin(
     m = Z.shape[1]
     fixed = not _own_part(d.reshape(n, 1), W).any()  # everyone treated, say
     if groups is not None:
-        used = 1 + between_clusters(W, Z, codes)
+        used = 1 + (between_clusters(W, codes) if between_share(Z, codes) > 0.5 else 0.0)
         dof = dof + 1 - used
     if m == 0 or fixed or n <= m + W.shape[1] or not dof >= m:
         return ARSet(float("-inf"), float("inf"), "unbounded", level)
@@ -601,15 +601,15 @@ class TwoStageLS(Estimator):
         if self.groups_ is not None:
             own = _own_part(Z, self.W_)
             decides = own @ least_squares(own, self.d_)  # what the estimate is computed from
-            G, taken = self.groups_.max() + 1, between_clusters(self.W_, decides, self.groups_)
+            G, taken = self.groups_.max() + 1, 0.0
+            if between_share(decides, self.groups_) > 0.5:
+                taken = between_clusters(self.W_, self.groups_)
             self.clusters_ = _effective_clusters(decides, self.groups_) - taken
             if taken and self.cov_type == "HC1":  # CR1 counts coefficients against rows
                 factor = (G - 1) / (G - 1 - taken) if G - 1 > taken else np.nan
                 self.fit_["cov"] = self.fit_["cov"] * factor
-                self.first_ |= {
-                    "cov": self.first_["cov"] * factor,
-                    "F": float(np.nan_to_num(self.first_["F"] / factor)),
-                }
+                F = 0.0 if np.isnan(factor) else self.first_["F"] / factor
+                self.first_ |= {"cov": self.first_["cov"] * factor, "F": F}
         self.treatment_, self.outcome_ = t, yname
         self.instruments_, self.covs_ = inst, covs
 

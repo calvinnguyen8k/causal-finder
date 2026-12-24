@@ -985,17 +985,20 @@ def _simulate_power(
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             est = CampaignEstimator(design, estimands=("itt",), adjust=adjust, level=level)
-            tab = est.fit(data).estimate().table()
-        tab["reach"] = (tab["ci_high"] - tab["estimate"]) / tab["se"]  # the standard errors that count as clear
+            res = est.fit(data).estimate()
+        tab, dof = res.table(), res.dof
         for j, q in enumerate(qs):
             if q.kind == "pooled":
                 rows = [tab.loc[f"campaign effect ({a}), ITT"] for a in plan.arms]
                 est = sum(w[a] * r["estimate"] for a, r in zip(plan.arms, rows, strict=True))
-                se = math.sqrt(sum(w[a] ** 2 * r["se"] ** 2 for a, r in zip(plan.arms, rows, strict=True)))
-                reach = max(r["reach"] for r in rows)
+                parts = np.array([w[a] ** 2 * r["se"] ** 2 for a, r in zip(plan.arms, rows, strict=True)])
+                se = math.sqrt(parts.sum())
+                own = np.array([dof[r.name] for r in rows])
+                k = parts.sum() ** 2 / (parts**2 / own).sum() if se > 0 else np.inf  # Welch-Satterthwaite
             else:
                 r = tab.loc[q.name]
-                est, se, reach = r["estimate"], r["se"], r["reach"]
+                est, se, k = r["estimate"], r["se"], dof[q.name]
+            reach = stats.t.ppf(0.5 + level / 2, k)
             above, below = est > reach * se, est < -reach * se
             hits[j] += {"larger": above, "smaller": below, "two-sided": above or below}[alternative]
     return _rejection_rates(pd.Series(hits / n_sims, index=[q.name for q in qs]), n_sims)

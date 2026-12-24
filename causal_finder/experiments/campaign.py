@@ -38,11 +38,11 @@ from ..core.base import Estimator
 from ..core.campaign import FactorialCampaign
 from ..core.crossfit import predict_out_of_fold
 from ..core.data import CausalData
-from ..core.design import HistGradientBoostingRegressor, centred, design_matrix
+from ..core.design import HistGradientBoostingRegressor, centred, design_matrix, orthonormal
 from ..core.graph import Graph
 from ..core.query import CampaignEffects, Query
 from ..core.result import Assumption, Check, Diagnostics, Result, Status
-from ..estimation.iv import anderson_rubin, between_clusters, first_stage, ols, tsls
+from ..estimation.iv import anderson_rubin, between_clusters, between_share, first_stage, ols, tsls
 from ..validate.balance import SMD_THRESHOLD, balance_check, standardized_mean_differences
 from ._power_math import check_alternative, z_for_power
 from ._rollout import (
@@ -351,7 +351,6 @@ class CampaignEstimator(Estimator):
         self.groups_ = pd.factorize(frame[self.cluster], use_na_sentinel=False)[0] if self.cluster is not None else None
         cells = [(arm, g, (self.s_ == arm) & (self.z_ == g)) for arm in self.arms_ for g in (0, 1)]
         self.units_ = {(a, g): int(c.sum()) for a, g, c in cells}
-        self.slopes_ = dict.fromkeys(self.arms_, self.Xadj_.shape[1])  # those that take degrees of freedom
         if self.groups_ is not None:
             self.units_ = {(a, g): len(np.unique(self.groups_[c])) for a, g, c in cells}
             for (arm, g), k in self.units_.items():
@@ -360,15 +359,18 @@ class CampaignEstimator(Estimator):
                     raise ValueError(
                         f"the {group} group of arm {arm!r} is one {self.cluster!r} cluster: need 2 or more"
                     )
-            for arm in self.arms_:
+        # the slopes that take degrees of freedom from each group, if it has its own (the Lin adjustment)
+        cells = [cell for cell in cells if cell[2].any()]
+        self.slopes_ = {(a, g): float(orthonormal(centred(self.Xadj_[c]))[0].any(axis=0).sum()) for a, g, c in cells}
+        if self.groups_ is not None:
+            for arm, g, c in cells:
                 rows = self.s_ == arm
-                self.slopes_[arm] = q = between_clusters(
-                    self.Xadj_[rows], self.z_[rows].astype(float), pd.factorize(self.groups_[rows])[0]
-                )
-                k = min(self.units_[arm, 0], self.units_[arm, 1])
-                if k <= 1 + q and q:
+                whole = between_share(self.z_[rows].astype(float), self.groups_[rows]) > 0.5
+                q = between_clusters(self.Xadj_[c], self.groups_[c]) if whole else 0.0
+                self.slopes_[arm, g], k = q, self.units_[arm, g]
+                if q and k - 1 - q < 1e-6:
                     raise ValueError(
-                        f"a group of arm {arm!r} has {k} clusters, too few to adjust for {q} covariates that vary only "
+                        f"a group of arm {arm!r} has {k} clusters, too few to adjust for {q:.3g} covariates that vary "
                         "between clusters"
                     )
         self.outcome_ = data.outcome
@@ -424,7 +426,7 @@ class CampaignEstimator(Estimator):
         With clusters, only covariates that vary between them count.
         """
         slopes = slopes or self.groups_ is not None
-        dof = [k - 1 - self.slopes_[arm] * slopes for (arm, _), k in self.units_.items() if arm in arms]
+        dof = [k - 1 - self.slopes_[cell] * slopes for cell, k in self.units_.items() if cell[0] in arms]
         return min((d for d in dof if d > 0), default=np.nan)
 
     def _scale(self, slopes: bool) -> np.ndarray | None:
@@ -433,7 +435,7 @@ class CampaignEstimator(Estimator):
             return None
         out = np.empty(len(self.y_))
         for (arm, g), k in self.units_.items():
-            out[(self.s_ == arm) & (self.z_ == g)] = np.sqrt(k / (k - 1 - self.slopes_[arm] * slopes))
+            out[(self.s_ == arm) & (self.z_ == g)] = np.sqrt(k / (k - 1 - self.slopes_[arm, g] * slopes))
         return out
 
     def _reach(self, *arms: Any) -> float:
@@ -1028,11 +1030,14 @@ class CampaignEstimator(Estimator):
             n, k = len(z), int((z == 0).sum())
             p, how = float(stats.binomtest(k, n, share).pvalue), "exact test"
             if self.groups_ is not None:
-                size = np.unique(self.groups_[rows], return_counts=True)[1]
-                clusters = self.units_[arm, 0], self.units_[arm, 1]
-                if len(size) == sum(clusters):  # assigned as a whole: a share of clusters or of customers can be meant
+                size = np.bincount(self.groups_[rows])
+                held = np.bincount(self.groups_[rows], z == 0)[size > 0]
+                size = size[size > 0]
+                chance = (len(size) - 1) / (n - 1)  # the share between clusters if customers were assigned one by one
+                if between_share(z.astype(float), self.groups_[rows]) > (1 + chance) / 2:
+                    # assigned as a whole, up to a few mistakes: a share of clusters or of customers can be meant
                     gap = abs(k - share * n) / np.sqrt(share * (1 - share) * (size.astype(float) ** 2).sum())
-                    exact = stats.binomtest(clusters[0], sum(clusters), share).pvalue
+                    exact = stats.binomtest(int((held > size / 2).sum()), len(size), share).pvalue
                     p, how = float(max(exact, 2 * stats.norm.sf(gap))), "by cluster"
             bad = p < self.srm_alpha
             out.append(

@@ -92,8 +92,8 @@
   customers. A new
   `clusters` check warns below 20 in a group, and one cluster in a group is an
   error.
-- With `cluster=`, covariates that vary only between clusters are counted against
-  the clusters, unless assignment varied within them.
+- With `cluster=`, covariates are counted against the clusters by the share of
+  their variance between clusters, unless assignment varied mostly within them.
   With 6 branches per group and 4 covariates of branches, the ITT's 95% interval
   with `adjust="lin"` held the truth in 48% of 200 simulated tests, now in 99%.
 - `CampaignResult.mde()` and the report use the t distribution too (new:
