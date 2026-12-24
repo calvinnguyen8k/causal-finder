@@ -288,25 +288,28 @@ def cluster_factors(codes: np.ndarray) -> tuple[np.ndarray, float]:
     return (1 / (1 - 2 * p + S))[codes], max(1 / S - 1, 1.0)
 
 
-def _side_scale(Z: np.ndarray, codes: np.ndarray, used: float) -> tuple[np.ndarray, float] | None:
+def _side_scale(Z: np.ndarray, codes: np.ndarray, used: float) -> tuple[np.ndarray, float, float] | None:
     """For one instrument with two values: :func:`cluster_factors` of each side as a scale of the residuals.
 
     ``used`` coefficients, the constant included, are charged to each side's
-    clusters; without clusters left the degrees of freedom are 0. ``None`` for
-    other instruments.
+    clusters. Also the smaller side's degrees of freedom, and Welch's for the
+    difference between the sides if all clusters are equally variable; both
+    are 0 if a side has no clusters left. ``None`` for other instruments.
     """
     sides = _sides(Z)
     if sides is None:
         return None
-    scale, dof = np.empty(len(codes)), np.inf
+    scale, dof, var = np.empty(len(codes)), [], []
     for side in sides:
         k = len(np.unique(codes[side]))
-        if k <= used:
-            return np.ones(len(codes)), 0.0
+        if k - used < 1e-6:
+            return np.ones(len(codes)), 0.0, 0.0
         factor, free = cluster_factors(codes[side])
         left = (k - used) / (k - 1)
-        scale[side], dof = np.sqrt(factor / left), min(dof, free * left)
-    return scale, dof
+        scale[side] = np.sqrt(factor / left)
+        dof.append(free * left)
+        var.append(1 / (free + 1))
+    return scale, min(dof), sum(var) ** 2 / sum(v**2 / k for v, k in zip(var, dof, strict=True))
 
 
 def _effective_clusters(x: np.ndarray, codes: np.ndarray) -> float:
@@ -661,8 +664,8 @@ class TwoStageLS(Estimator):
             # clusters of unequal size: the interval of a binary instrument corrects each side's residuals by cluster
             side = _side_scale(Z, self.groups_, 1.0 + taken) if self.cov_type == "HC1" else None
             self.dof_ = self.clusters_ - 1
-            if side is not None and side[1] > 0:
-                self.dof_ = max(self.dof_, 1.0)
+            if side is not None:
+                self.dof_ = min(max(self.dof_, 1.0), side[2])
                 fair = tsls(self.y_, self.d_, Z, self.W_, "HC1", self.groups_, scale=side[0])["cov"][0, 0]
                 self.reach_ = float(np.sqrt(max(1.0, fair / self.fit_["cov"][0, 0])))
         self.treatment_, self.outcome_ = t, yname

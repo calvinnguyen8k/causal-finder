@@ -10,7 +10,7 @@ from scipy import stats
 import causal_finder as cf
 from causal_finder.core.campaign import FactorialCampaign
 from causal_finder.estimation import TwoStageLS, Wald
-from causal_finder.estimation.iv import anderson_rubin, cluster_factors
+from causal_finder.estimation.iv import _side_scale, anderson_rubin, between_clusters, cluster_factors
 from causal_finder.experiments import ABTest, CampaignEstimator, CampaignPlan, Metric, Ratio, power
 
 DESIGN = FactorialCampaign("arm", "z", contacted="d", holdout=0, campaign=1, planned_holdout_share=0.5)
@@ -652,3 +652,29 @@ def test_guardrail_without_events_counts_unequal_clusters():
     assert est.estimate().guardrails["finding"].iloc[0] == "unclear"
     # a group is worth about 2 branches, so its rate has an error of about sqrt(0.4 * 0.6 / 1.2)
     assert np.sqrt(est._spread_at(0.4, est.columns_.index("complained"), 1, 0)) > 0.4  # was 0.1
+
+
+@pytest.mark.parametrize("few", [[600], [1_000, 10], [400, 400]])
+def test_wald_interval_with_one_or_two_clusters_on_a_side(few):
+    size = np.r_[few, np.full(50, 20)]
+    c = np.repeat(np.arange(len(size)), size)
+    reps, hits = 200, 0
+    for s in range(reps):
+        g = np.random.default_rng(s)
+        f = pd.DataFrame({"c": c, "z": (c < len(few)).astype(int)})
+        f["d"] = (g.random(len(c)) < 0.1 + 0.8 * f["z"]).astype(int)
+        f["y"] = 0.5 * f["d"] + g.normal(size=len(size))[c] + g.normal(size=len(c))
+        res = TwoStageLS("z", (), cluster="c", interval="wald").fit(cf.CausalData(f, treatment="d", outcome="y"))
+        lo, hi = res.estimate().ci(0.95)
+        hits += lo <= 0.5 <= hi
+        assert len(few) > 1 or (lo, hi) == (-np.inf, np.inf)
+    assert hits / reps >= 0.95 - 3 * np.sqrt(0.95 * 0.05 / reps)  # were 0.31 and 0.85 for the first two
+
+
+def test_as_many_coefficients_as_clusters_is_no_matter_of_rounding():
+    size = np.r_[np.full(3, 200), np.full(60, 10)]
+    c = np.repeat(np.arange(63), size)
+    for s in range(20):
+        W = np.random.default_rng(s).normal(size=(63, 2))[c]
+        used = 1 + between_clusters(W, c)
+        assert _side_scale((c < 3).astype(float), c, used)[1:] == (0.0, 0.0)
