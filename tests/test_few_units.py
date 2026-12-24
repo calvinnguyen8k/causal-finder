@@ -10,7 +10,7 @@ from scipy import stats
 import causal_finder as cf
 from causal_finder.core.campaign import FactorialCampaign
 from causal_finder.estimation import TwoStageLS, Wald
-from causal_finder.estimation.iv import _side_scale, anderson_rubin, between_clusters, cluster_factors
+from causal_finder.estimation.iv import _side_scale, anderson_rubin, cluster_factors
 from causal_finder.experiments import ABTest, CampaignEstimator, CampaignPlan, Metric, Ratio, power
 
 DESIGN = FactorialCampaign("arm", "z", contacted="d", holdout=0, campaign=1, planned_holdout_share=0.5)
@@ -599,11 +599,10 @@ def test_covariates_of_clusters_are_charged_once():
     data = cf.CausalData(f, treatment="d", outcome="y")
     est = TwoStageLS("z", ["w0", "w1", "w2"], cluster="branch", interval="wald").fit(data)
     lo, hi = est.estimate().ci(0.95)
-    # 6 clusters a side, less a constant and 3 covariates, against 12 less 1
-    G, n = 12, len(f)
-    plain = est.fit_["cov"][0, 0] * (G - 1 - 3) / (G - 1) * (G - 1) / G * (n - 5) / (n - 1)
-    half = stats.t.ppf(0.975, est.dof_) * np.sqrt(plain * 6 / 2)
-    assert (hi - lo) / 2 == pytest.approx(half, rel=1e-6)
+    # at most 12 clusters less 2 means and 3 slopes, which the sides share
+    assert 2 < est.dof_ <= 7
+    # equal sizes: about the usual clustered error with the same count
+    assert (hi - lo) / 2 == pytest.approx(stats.t.ppf(0.975, est.dof_) * np.sqrt(est.fit_["cov"][0, 0]), rel=0.15)
 
 
 @pytest.mark.parametrize("arms, share, kept", [(100, 0.1, 2), (200, 0.2, 10)])
@@ -671,10 +670,29 @@ def test_wald_interval_with_one_or_two_clusters_on_a_side(few):
     assert hits / reps >= 0.95 - 3 * np.sqrt(0.95 * 0.05 / reps)  # were 0.31 and 0.85 for the first two
 
 
+@pytest.mark.parametrize("few, many, covariates", [(5, 100, 4), (10, 10, 9), (3, 60, 2)])
+def test_shared_slopes_on_covariates_of_clusters(few, many, covariates):
+    """The sides share the slopes, so a side may have fewer clusters than covariates."""
+    c = np.repeat(np.arange(few + many), 10)
+    reps, hits, widths = 200, np.zeros(2), []
+    for s in range(reps):
+        g = np.random.default_rng(s)
+        f = pd.DataFrame(g.normal(size=(few + many, covariates))[c], columns=[f"w{j}" for j in range(covariates)])
+        names = list(f)
+        f["c"], f["z"] = c, (c < few).astype(int)
+        f["d"] = (g.random(len(c)) < 0.1 + 0.8 * f["z"]).astype(int)
+        f["y"] = 0.5 * f["d"] + f[names].sum(axis=1) + 0.5 * g.normal(size=few + many)[c] + g.normal(size=len(c))
+        est = TwoStageLS("z", names, cluster="c", interval="wald").fit(cf.CausalData(f, treatment="d", outcome="y"))
+        lo, hi = est.estimate().ci(0.95)
+        hits += lo <= 0.5 <= hi, est.anderson_rubin().contains(0.5)
+        widths.append(hi - lo)
+    assert hits.min() / reps >= 0.95 - 3 * np.sqrt(0.95 * 0.05 / reps)
+    assert np.median(widths) < 5  # was infinite
+
+
 def test_as_many_coefficients_as_clusters_is_no_matter_of_rounding():
     size = np.r_[np.full(3, 200), np.full(60, 10)]
     c = np.repeat(np.arange(63), size)
     for s in range(20):
-        W = np.random.default_rng(s).normal(size=(63, 2))[c]
-        used = 1 + between_clusters(W, c)
-        assert _side_scale((c < 3).astype(float), c, used)[1:] == (0.0, 0.0)
+        W = np.where(np.arange(63) < 3, np.random.default_rng(s).normal(size=(2, 63)), 0).T[c]  # vary on one side only
+        assert _side_scale((c < 3).astype(float), c, W)[1:] == (0.0, 0.0)

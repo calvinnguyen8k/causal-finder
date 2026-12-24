@@ -288,20 +288,27 @@ def cluster_factors(codes: np.ndarray) -> tuple[np.ndarray, float]:
     return (1 / (1 - 2 * p + S))[codes], max(1 / S - 1, 1.0)
 
 
-def _side_scale(Z: np.ndarray, codes: np.ndarray, used: float) -> tuple[np.ndarray, float, float] | None:
+def _side_scale(Z: np.ndarray, codes: np.ndarray, W: np.ndarray | None) -> tuple[np.ndarray, float, float] | None:
     """For one instrument with two values: :func:`cluster_factors` of each side as a scale of the residuals.
 
-    ``used`` coefficients, the constant included, are charged to each side's
-    clusters. Also the smaller side's degrees of freedom, and Welch's for the
+    Each side's clusters are charged for its mean and, if ``W`` is given, for
+    their part of the slopes on ``W``, which both sides share: the leverage
+    of the side's clusters. Also the smaller side's degrees of freedom, and Welch's for the
     difference between the sides if all clusters are equally variable; both
     are 0 if a side has no clusters left. ``None`` for other instruments.
     """
     sides = _sides(Z)
     if sides is None:
         return None
+    leverage = np.zeros(len(codes))
+    if W is not None:
+        within = W - sum(np.outer(side, W[side].mean(axis=0)) for side in sides)
+        size = np.maximum(np.bincount(codes), 1)
+        for u in orthonormal(within)[0].T:
+            leverage += (np.bincount(codes, u) / size)[codes] ** 2  # sums to the share between clusters
     scale, dof, var = np.empty(len(codes)), [], []
     for side in sides:
-        k = len(np.unique(codes[side]))
+        k, used = len(np.unique(codes[side])), 1 + leverage[side].sum()
         if k - used < 1e-6:
             return np.ones(len(codes)), 0.0, 0.0
         factor, free = cluster_factors(codes[side])
@@ -445,8 +452,9 @@ def anderson_rubin(
     m = Z.shape[1]
     fixed = not _own_part(d.reshape(n, 1), W).any()  # everyone treated, say
     if groups is not None:
-        used = 1 + (between_clusters(W, codes) if between_share(Z, codes) > 0.5 else 0.0)
-        side = _side_scale(given, codes, used)
+        between = between_share(Z, codes) > 0.5
+        used = 1 + (between_clusters(W, codes) if between else 0.0)
+        side = _side_scale(given, codes, W if between else None)
         dof = G - used if side is None else side[1]
     if m == 0 or fixed or n <= m + W.shape[1] or not dof >= m:
         return ARSet(float("-inf"), float("inf"), "unbounded", level)
@@ -655,14 +663,14 @@ class TwoStageLS(Estimator):
             if between_share(decides, self.groups_) > 0.5:
                 taken = between_clusters(self.W_, self.groups_)
             worth = min(_effective_clusters(decides, self.groups_), cluster_factors(self.groups_)[1] + 1)
-            self.clusters_ = worth - taken
+            self.clusters_ = 1 + (worth - 1) * max(G - 1 - taken, 0.0) / max(G - 1, 1)
             if taken and self.cov_type == "HC1":  # CR1 counts coefficients against rows
                 factor = (G - 1) / (G - 1 - taken) if G - 1 > taken else np.nan
                 self.fit_["cov"] = self.fit_["cov"] * factor
                 F = 0.0 if np.isnan(factor) else self.first_["F"] / factor
                 self.first_ |= {"cov": self.first_["cov"] * factor, "F": F}
             # clusters of unequal size: the interval of a binary instrument corrects each side's residuals by cluster
-            side = _side_scale(Z, self.groups_, 1.0 + taken) if self.cov_type == "HC1" else None
+            side = _side_scale(Z, self.groups_, self.W_ if taken else None) if self.cov_type == "HC1" else None
             self.dof_ = self.clusters_ - 1
             if side is not None:
                 self.dof_ = min(max(self.dof_, 1.0), side[2])
