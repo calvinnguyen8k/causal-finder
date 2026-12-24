@@ -30,7 +30,7 @@
 - A customer who alone fixes a coefficient, such as the only holdout of an arm,
   made HC2 standard errors NaN or arbitrary. They now use the residual spread of
   the other customers for that one. `TwoStageLS` returns NaN if everyone was
-  treated.
+  treated, and leaves the effect open if the covariates fix the instrument.
 
 ## 0.4.0 (2026-12-23)
 

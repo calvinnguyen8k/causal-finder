@@ -116,16 +116,17 @@ def tsls(
 
     Instruments are ``Z`` (n x m, m >= p) and ``W``. Returns the coefficients
     (``D`` first, then ``W``), their robust covariance and the residuals. The
-    coefficients are NaN if ``W`` fixes ``D``, as when everyone is treated.
+    coefficient of a column of ``D`` that ``W`` fixes, as when everyone is
+    treated, is NaN.
     """
     D = D.reshape(len(y), -1)
     Z = Z.reshape(len(y), -1)
     if Z.shape[1] < D.shape[1]:
         raise ValueError("need at least as many instruments as endogenous variables")
+    fixed = np.flatnonzero(~_varies(D, W))
+    D = D.copy()
+    D[:, fixed] = 0.0
     X = np.column_stack([D, W])
-    if not _varies(D, W).all():
-        k = X.shape[1]
-        return {"beta": np.full(k, np.nan), "cov": np.full((k, k), np.nan), "resid": np.full(len(y), np.nan)}
     Zf = np.column_stack([Z, W])
     Uz, _ = orthonormal(Zf)
     T = standardiser(X)
@@ -134,8 +135,9 @@ def tsls(
     beta = B @ (U.T @ y)
     resid = y - Xs @ beta
     B = T @ B
-    cov = sandwich(U, resid, np.eye(U.shape[1]), cov_type, groups)
-    return {"beta": T @ beta, "cov": B @ cov @ B.T, "resid": resid}
+    beta, cov = T @ beta, B @ sandwich(U, resid, np.eye(U.shape[1]), cov_type, groups) @ B.T
+    beta[fixed] = cov[fixed] = cov[:, fixed] = np.nan
+    return {"beta": beta, "cov": cov, "resid": resid}
 
 
 def first_stage(
@@ -218,7 +220,10 @@ def anderson_rubin(
         raise ValueError("the Anderson-Rubin set uses cov_type 'HC0' or 'HC1'")
     n = len(y)
     Z = Z.reshape(n, -1)
+    Z = Z[:, _varies(Z, W)]  # an instrument that the covariates fix says nothing
     m = Z.shape[1]
+    if m == 0:
+        return ARSet(float("-inf"), float("inf"), "unbounded", level)
     Zf = np.column_stack([Z, W])
     k = Zf.shape[1]
     Zf, B = orthonormal(Zf)

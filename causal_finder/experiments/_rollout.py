@@ -91,6 +91,7 @@ def joint_covariance(fits: list[dict], cov_type: str, groups: np.ndarray | None)
     Its diagonal blocks equal the covariance :func:`~causal_finder.estimation.iv.ols` gives for each fit.
     """
     scores = []
+    alone = []  # per fit, a customer x coefficient matrix: the influence of those who fix a coefficient alone
     codes = np.unique(np.asarray(groups), return_inverse=True)[1] if groups is not None else None
     for f in fits:
         U, u = f["U"], f["resid"]
@@ -99,7 +100,10 @@ def joint_covariance(fits: list[dict], cov_type: str, groups: np.ndarray | None)
             G = codes.max() + 1
             u = u * (np.sqrt(G / (G - 1) * (n - 1) / (n - k)) if cov_type != "HC0" else 1.0)
         elif cov_type == "HC2":
-            u = hc2_residuals(u, (U**2).sum(axis=1))
+            leverage = (U**2).sum(axis=1)
+            own = leverage > 1 - 1e-10
+            alone.append((U * own[:, None]) @ f["B"].T)
+            u = np.where(own, 0.0, hc2_residuals(u, leverage))
         elif cov_type == "HC1":
             u = u * np.sqrt(n / (n - k))
         s = (U * u[:, None]) @ f["B"].T
@@ -109,7 +113,14 @@ def joint_covariance(fits: list[dict], cov_type: str, groups: np.ndarray | None)
             s = summed
         scores.append(s)
     S = np.column_stack(scores)
-    return S.T @ S
+    V = S.T @ S
+    if alone:
+        # those customers have no residuals: use the other customers' covariance of the fits' residuals
+        P = np.column_stack([f["resid"] / np.sqrt(max(len(f["U"]) - (f["U"] ** 2).sum(), 1.0)) for f in fits])
+        fit_of = np.repeat(np.arange(len(fits)), [A.shape[1] for A in alone])
+        A = np.column_stack(alone)
+        V = V + (A.T @ A) * (P.T @ P)[np.ix_(fit_of, fit_of)]
+    return V
 
 
 def standard_error(grad: np.ndarray, V: np.ndarray) -> float:

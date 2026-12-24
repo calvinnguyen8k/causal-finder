@@ -16,7 +16,7 @@ from causal_finder.core.design import gram_inverse, is_collinear
 from causal_finder.discovery import Granger
 from causal_finder.discovery.lingam import prune
 from causal_finder.estimation import AIPW, DRLearner, RegressionAdjustment, RLearner, TwoStageLS
-from causal_finder.estimation.iv import first_stage, tsls
+from causal_finder.estimation.iv import anderson_rubin, first_stage, tsls
 from causal_finder.experiments import CampaignEstimator, CampaignPlan, cuped
 from causal_finder.futures import ScenarioSimulator
 from causal_finder.simulate.mechanisms import Gaussian, Linear
@@ -362,18 +362,34 @@ def test_cuped_and_sensitivity_do_not_depend_on_units():
 def test_nothing_is_estimated_if_everyone_is_treated():
     rng = np.random.default_rng(0)
     out = tsls(5 + rng.normal(size=500), np.ones(500), np.arange(500) % 2, np.ones((500, 1)))
-    assert np.isnan(out["beta"]).all() and np.isnan(out["cov"]).all()
+    assert np.isnan(out["beta"][0]) and np.isnan(out["cov"][0]).all()
+    # one arm without variation in contact leaves the other arm's estimate alone
+    f = pd.concat([world(1.0).assign(arm="a"), world(1.0).assign(arm="b", contacted=1)], ignore_index=True)
+    r = CampaignEstimator(cf.FactorialCampaign("arm", "group", "contacted"), estimands=("itt", "cace"))
+    cace = r.fit(cf.CausalData(f, outcome="y")).estimate().estimate
+    assert np.isfinite(cace.loc["campaign effect (a), CACE", "se"])
+    assert np.isnan(cace.loc["campaign effect (b), CACE", "estimate"])
+
+
+def test_an_instrument_the_covariates_fix_leaves_the_effect_open():
+    data = two_covariates(1.0).frame
+    data["z"] = 2 * data["act"] + 5
+    est = TwoStageLS("z").fit(cf.CausalData(data, treatment="t", outcome="y", covariates=["act"]))
+    ar = anderson_rubin(est.y_, est.d_, data["z"].to_numpy(), est.W_)
+    assert est.first_["F"] == 0 and ar.as_interval() == (-np.inf, np.inf)
 
 
 def test_one_customer_does_not_count_as_zero_variance():
     """A single holdout has no residual; its error is that of one customer, not of none."""
     rng = np.random.default_rng(0)
-    f = pd.DataFrame({"arm": "a", "group": ["holdout"] + ["campaign"] * 299, "y": rng.normal(size=300)})
-    f["contacted"] = (f["group"] == "campaign").astype(int)
-    r = CampaignEstimator(cf.FactorialCampaign("arm", "group", "contacted")).fit(cf.CausalData(f, outcome="y"))
-    r = r.estimate()
-    for effect in ("campaign effect (a), ITT", "campaign effect (a), rollout"):
-        assert r.row(effect)["se"] == pytest.approx(1.0, rel=0.1)
+    for _ in range(50):
+        f = pd.DataFrame({"arm": "a", "group": ["holdout"] + ["campaign"] * 299})
+        f["contacted"] = np.where(f["group"] == "campaign", rng.random(300) < 0.6, 0)
+        f["y"] = f["contacted"] + rng.normal(size=300)
+        r = CampaignEstimator(cf.FactorialCampaign("arm", "group", "contacted")).fit(cf.CausalData(f, outcome="y"))
+        se = r.estimate().estimate["se"]
+        assert se["campaign effect (a), ITT"] == pytest.approx(1.1, rel=0.15)
+        assert se["campaign effect (a), rollout"] > 0.9
 
 
 def test_coefficients_are_in_the_covariates_own_units():
