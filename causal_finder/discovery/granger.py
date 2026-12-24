@@ -17,7 +17,7 @@ from scipy import stats
 
 from ..core.base import Discoverer
 from ..core.data import CausalData
-from ..core.design import gram_inverse
+from ..core.design import gram_inverse, least_squares
 from ..core.graph import Graph, TimeGraph
 from ..core.query import Query, Structure
 from ..core.result import Assumption, Check, Diagnostics, GraphResult
@@ -55,7 +55,7 @@ def lag_matrices(
 
 
 def _ols(y: np.ndarray, Z: np.ndarray) -> tuple[np.ndarray, float, np.ndarray]:
-    beta, *_ = np.linalg.lstsq(Z, y, rcond=None)
+    beta = least_squares(Z, y)
     r = y - Z @ beta
     return beta, float(r @ r), r
 

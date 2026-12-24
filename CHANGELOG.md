@@ -13,17 +13,20 @@
   on rates, counts, amounts and a ratio.
 
 ### Fixed
-- Columns with very large values next to ordinary ones (such as balances in a
-  currency with large numbers) gave wrong results without a clear warning. From
-  about 1e8, `CampaignEstimator` with `adjust="lin"` (or `"cupac"` on such an
-  outcome) could report an effect of 0 with a standard error of 0;
+- Columns with very large values (a balance in a currency with large numbers, a
+  date or an account number) gave wrong results without a clear warning.
+  From about 1e8, `CampaignEstimator` with `adjust="lin"` (or `"cupac"` on such
+  an outcome) could report an effect of 0 with a standard error of 0;
   `TwoStageLS`, `RegressionAdjustment`, `ExposureRegression`, `Granger`,
-  `ScenarioSimulator` and LiNGAM pruning were affected in the same way. With
-  recent scikit-learn versions the `"linear"` models of `AIPW`, `DML` and the
-  CATE learners, and `CampaignPlan.from_history`, ignored ordinary covariates
-  next to one a million times larger. Results no longer depend on a column's
-  units. Other results change only by rounding, except the standard errors of
-  `ExposureRegression` for unit-level designs, which can move slightly.
+  `ScenarioSimulator`, `linear_sensitivity` and LiNGAM pruning were affected in
+  the same way. With recent scikit-learn versions the `"linear"` models of
+  `AIPW`, `DML` and the CATE learners, and `CampaignPlan.from_history`, ignored
+  ordinary covariates next to one a million times larger. The first-stage F and
+  the Anderson-Rubin interval depended on the units of the instruments. Results
+  no longer depend on a column's units. Other results change only by rounding,
+  except that `ScenarioSimulator` draws different random numbers for the same
+  seed, and standard errors of `ExposureRegression` for unit-level designs can
+  move slightly.
 
 ## 0.4.0 (2026-12-23)
 

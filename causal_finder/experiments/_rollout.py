@@ -171,7 +171,7 @@ def _corrected(rate: float, grad: np.ndarray, missed: float, false: float) -> Ra
 def rollout_value(tau: Rate, p1: Rate, p0: Rate, r: float) -> Rate:
     """``ITT * (1 + r * p0 / (p1 - p0))`` and its gradient; NaN unless ``p1 > p0``."""
     d = p1[0] - p0[0]
-    if not d > 0:
+    if not d > 1e-12:  # equal rates can differ by rounding
         return float("nan"), np.full_like(tau[1], np.nan)
     g = 1 + r * p0[0] / d
     return float(tau[0] * g), g * tau[1] + tau[0] * r * (p1[0] * p0[1] - p0[0] * p1[1]) / d**2
@@ -180,7 +180,7 @@ def rollout_value(tau: Rate, p1: Rate, p0: Rate, r: float) -> Rate:
 def cace_value(tau: Rate, p1: Rate, p0: Rate, r: float = 1.0) -> Rate:
     """``ITT / (p1 - p0)`` and its gradient (``r`` plays no part)."""
     d = p1[0] - p0[0]
-    if not d > 0:
+    if not d > 1e-12:  # equal rates can differ by rounding
         return float("nan"), np.full_like(tau[1], np.nan)
     return float(tau[0] / d), tau[1] / d - tau[0] * (p1[1] - p0[1]) / d**2
 

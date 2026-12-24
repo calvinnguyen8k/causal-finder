@@ -28,7 +28,7 @@ import numpy as np
 from ..core.base import Estimator
 from ..core.crossfit import predict_out_of_fold
 from ..core.data import CausalData
-from ..core.design import column_scale, gram_inverse
+from ..core.design import gram_inverse, is_collinear, standardiser
 from ..core.graph import Graph
 from ..core.query import ATE, Query
 from ..core.random import check_random_state
@@ -120,6 +120,7 @@ class RegressionAdjustment(Estimator):
     def _fit(self, data: CausalData, graph: Graph | None) -> None:
         prep = prepare(data, graph, self.covariates)
         Z = np.column_stack([np.ones(len(prep.y)), prep.X])
+        Z = Z @ standardiser(Z)
         self.coef_, self.bread_, self.rank_deficient_ = {}, {}, []
         for k, _ in enumerate(prep.arms):
             m = prep.t == k
@@ -128,8 +129,7 @@ class RegressionAdjustment(Estimator):
                 raise ValueError(
                     f"arm {prep.arms[k]!r} has {Zk.shape[0]} units for {Zk.shape[1]} coefficients; use fewer covariates"
                 )
-            Zs = Zk * column_scale(Zk)
-            if np.linalg.matrix_rank(Zs.T @ Zs) < Zs.shape[1]:
+            if is_collinear(Zk):
                 self.rank_deficient_.append(prep.arms[k])
             Ginv = gram_inverse(Zk)
             self.coef_[k] = Ginv @ Zk.T @ prep.y[m]

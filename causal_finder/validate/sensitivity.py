@@ -30,7 +30,7 @@ import pandas as pd
 from scipy import optimize, stats
 
 from ..core.data import CausalData
-from ..core.design import design_matrix
+from ..core.design import design_matrix, gram_inverse, is_collinear, least_squares, standardiser
 from ..core.exceptions import NotIdentified
 from ..core.graph import Graph
 from ..core.identify import identify
@@ -106,9 +106,9 @@ def robustness_value(t: float, dof: int, q: float = 1.0, alpha: float | None = N
 
 
 def _ols(y: np.ndarray, X: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
-    beta, *_ = np.linalg.lstsq(X, y, rcond=None)
+    beta = least_squares(X, y)
     resid = y - X @ beta
-    dof = len(y) - np.linalg.matrix_rank(X)
+    dof = len(y) - np.linalg.matrix_rank(X @ standardiser(X))
     return beta, resid, dof
 
 
@@ -204,10 +204,10 @@ def linear_sensitivity(
     n = len(y)
     full = np.column_stack([d, np.ones(n), X])
     beta, resid, dof = _ols(y, full)
-    if np.linalg.matrix_rank(full) < full.shape[1]:
+    if is_collinear(full):
         raise ValueError("the treatment or a covariate is collinear with the others; drop it first")
     sigma2 = float(resid @ resid) / dof
-    cov = sigma2 * np.linalg.inv(full.T @ full)
+    cov = sigma2 * gram_inverse(full)
     est, se = float(beta[0]), float(np.sqrt(cov[0, 0]))
     t = est / se
     r2yd_x = t**2 / (t**2 + dof)

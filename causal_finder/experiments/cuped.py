@@ -26,6 +26,7 @@ import numpy as np
 import pandas as pd
 
 from ..core.data import CausalData
+from ..core.design import least_squares
 
 
 @dataclass(frozen=True)
@@ -120,7 +121,7 @@ def cuped(
         rows = g == lv
         Xw[rows] -= X[rows].mean(axis=0)
         yw[rows] -= y[rows].mean()
-    theta, *_ = np.linalg.lstsq(Xw, yw, rcond=None)
+    theta = least_squares(Xw, yw)
     adjusted = y - (X - X.mean(axis=0)) @ theta
     resid = yw - Xw @ theta
     vr = 1.0 - float(resid @ resid / (yw @ yw)) if yw @ yw > 0 else 0.0

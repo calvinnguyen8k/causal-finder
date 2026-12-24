@@ -49,7 +49,7 @@ from sklearn.linear_model import LassoLarsIC
 
 from ..core.base import Discoverer
 from ..core.data import CausalData
-from ..core.design import LinearRegression, gram_inverse
+from ..core.design import LinearRegression, gram_inverse, least_squares
 from ..core.graph import DAG, Graph, TimeGraph
 from ..core.query import Query, Structure
 from ..core.random import check_random_state
@@ -133,7 +133,7 @@ def prune(target: np.ndarray, predictors: np.ndarray, method: str, alpha: float)
         keep = np.abs(reg.coef_ * w) > 0
     elif method == "ttest":
         Z = np.column_stack([np.ones(len(target)), predictors])
-        beta, *_ = np.linalg.lstsq(Z, target, rcond=None)
+        beta = least_squares(Z, target)
         resid = target - Z @ beta
         dof = max(len(target) - Z.shape[1], 1)
         cov = float(resid @ resid) / dof * gram_inverse(Z)
@@ -387,7 +387,7 @@ class VARLiNGAM(_LiNGAMBase):
         names, d = prep.names, len(prep.names)
         Y, lagged = lag_matrices(data, names, self.lags)
         Z = np.column_stack([np.ones(len(Y)), *lagged])
-        coef, *_ = np.linalg.lstsq(Z, Y, rcond=None)
+        coef = least_squares(Z, Y)
         resid = Y - Z @ coef
         M = [coef[1 + k * d : 1 + (k + 1) * d].T for k in range(self.lags)]  # M[k][i, j]: j at t-k-1 -> i
         order = direct_lingam_order(resid)

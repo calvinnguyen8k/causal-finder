@@ -15,6 +15,7 @@ from causal_finder.agents import Bernoulli, ClusterRandomization, ExposureRegres
 from causal_finder.discovery import Granger
 from causal_finder.discovery.lingam import prune
 from causal_finder.estimation import AIPW, DRLearner, RegressionAdjustment, RLearner, TwoStageLS
+from causal_finder.estimation.iv import first_stage
 from causal_finder.experiments import CampaignEstimator, CampaignPlan
 from causal_finder.futures import ScenarioSimulator
 from causal_finder.simulate.mechanisms import Gaussian, Linear
@@ -133,6 +134,8 @@ def test_time_series_methods():
         order = [p[0] for p in small.design_["y"]]
         back = np.array([1.0] + [unit if p == "x" else 1.0 for p in order])
         assert sim.cov_["y"] * np.outer(back, back) == pytest.approx(small.cov_["y"], rel=1e-6)
+        drawn, _ = sim._draw_parameters(np.random.default_rng(0))["y"]
+        assert drawn.std(axis=0) * back == pytest.approx(np.sqrt(np.diag(small.cov_["y"])), rel=0.15)
         assert set(Granger(lags=2).fit(large).graph_.edges) == set(edges)
 
 
@@ -165,3 +168,62 @@ def test_network_regression(clustered):
     small = effects(1.0)
     for unit in (1e6, 1e8, 1e10):
         assert effects(unit) == pytest.approx(small, rel=1e-6)
+
+
+def test_instruments_in_different_units():
+    rng = np.random.default_rng(0)
+    n = 3_000
+    z = rng.normal(size=(n, 2))
+    hidden = rng.normal(size=n)
+    d = z @ [0.3, 0.1] + hidden + rng.normal(size=n)
+    y = d + hidden + rng.normal(size=n)
+
+    def results(unit):
+        f = pd.DataFrame({"d": d, "y": y, "strong": z[:, 0] * unit, "weak": z[:, 1]})
+        est = TwoStageLS(["strong", "weak"]).fit(cf.CausalData(f, treatment="d", outcome="y"))
+        r = est.estimate()
+        strength = first_stage(d, f[["strong", "weak"]].to_numpy(), np.ones((n, 1)))["F"]
+        return [r.estimate, r.uncertainty.se, strength, *est.anderson_rubin(0.95).as_interval()]
+
+    small = results(1.0)
+    for unit in (1e-6, 1e8, 1e10):
+        assert results(unit) == pytest.approx(small, rel=1e-6)
+
+
+@pytest.mark.parametrize("offset", [2e7, 1e9])
+def test_a_covariate_far_from_zero(offset):
+    """A date or an account number: its spread is tiny next to its size, and it still confounds."""
+    rng = np.random.default_rng(0)
+    n = 4_000
+    x = np.round(rng.normal(size=n), 3)
+    t = (rng.random(n) < 1 / (1 + np.exp(-x))).astype(int)
+    y = t + 3 * x + rng.normal(size=n)
+
+    def results(shift):
+        f = pd.DataFrame({"t": t, "y": y, "x": x + shift, "z": t})
+        data = cf.CausalData(f, treatment="t", outcome="y", covariates=["x"])
+        out = []
+        for est in (RegressionAdjustment(), TwoStageLS("z"), AIPW(outcome_model="linear", random_state=0)):
+            r = est.fit(data).estimate()
+            out += [r.estimate, r.uncertainty.se]
+        return out
+
+    assert results(offset) == pytest.approx(results(0.0), rel=1e-4)
+
+
+def test_collinear_covariates_are_still_reported():
+    data = two_covariates(1e8)
+    f = data.frame.assign(twice=lambda d: 2 * d["balance"] + 5)
+    r = RegressionAdjustment().fit(cf.CausalData(f, treatment="t", outcome="y", covariates=["balance", "act", "twice"]))
+    alone = RegressionAdjustment().fit(data).estimate()
+    r = r.estimate()
+    assert r.diagnostics["collinearity"].status.value == "warn"
+    assert "collinearity" not in alone.diagnostics
+    assert [r.estimate, r.uncertainty.se] == pytest.approx([alone.estimate, alone.uncertainty.se], rel=1e-6)
+
+
+def test_long_data():
+    rng = np.random.default_rng(0)
+    X = rng.uniform(size=(1_000_000, 2)) + 3
+    y = X @ [1.0, 1.0] + rng.uniform(size=len(X))
+    assert prune(y, X * [1e9, 1.0], "ttest", 0.01) * [1e9, 1.0] == pytest.approx([1.0, 1.0], abs=0.01)
