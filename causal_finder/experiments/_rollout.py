@@ -232,6 +232,8 @@ class RolloutFit:
         lo, hi = np.inf, -np.inf
         for (e1, g1), (e0, g0) in product(every(arm), every(ref) if ref is not None else zero):
             est, se = e1 - e0, standard_error(g1 - g0, self.V)
+            if np.isfinite(est) and np.isnan(se):
+                return np.nan, np.nan
             if not np.isfinite(est):
                 return -np.inf, np.inf
             lo, hi = min(lo, est - self.z * se), max(hi, est + self.z * se)

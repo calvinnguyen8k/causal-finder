@@ -26,11 +26,12 @@ from collections.abc import Hashable, Iterable
 from dataclasses import dataclass
 
 import numpy as np
+import pandas as pd
 from scipy import optimize, stats
 
 from ..core.base import Estimator
 from ..core.data import CausalData
-from ..core.design import design_matrix, least_squares, orthonormal, standardiser
+from ..core.design import centred, design_matrix, least_squares, orthonormal, standardiser
 from ..core.graph import Graph
 from ..core.query import ATE, Query
 from ..core.result import Assumption, Check, Diagnostics, EffectResult, Result, Uncertainty
@@ -57,7 +58,7 @@ def hc2(
     own = h > 1 - 1e-10
     S = A * np.where(own, 0.0, u / np.sqrt(np.where(own, 1.0, 1 - h)))[:, fit]
     V = S.T @ S
-    codes = np.zeros(len(A), dtype=int) if blocks is None else np.unique(blocks, return_inverse=True)[1]
+    codes = np.zeros(len(A), dtype=int) if blocks is None else pd.factorize(blocks)[0]
     for c in np.unique(codes[own.any(axis=1)]):
         rows = codes == c
         dof = np.where(own, 0.0, 1 - h)[rows].sum(axis=0)
@@ -125,8 +126,10 @@ def ols(
 
 
 def _varies(Z: np.ndarray, W: np.ndarray) -> np.ndarray:
-    """Per column of ``Z``, whether it varies beyond what ``W`` fixes."""
-    return np.abs(Z - W @ least_squares(W, Z)).max(axis=0) > 1e-10 * np.abs(Z).max(axis=0)
+    """Per column of ``Z``, whether it varies beyond what ``W``, with a constant, fixes."""
+    Zc = centred(Z)
+    rounding = np.maximum(1e-10 * np.abs(Zc).max(axis=0), 1e-12 * np.abs(Z).max(axis=0))
+    return np.abs(Zc - W @ least_squares(W, Zc)).max(axis=0) > rounding
 
 
 def tsls(

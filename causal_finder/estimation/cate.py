@@ -34,7 +34,7 @@ from sklearn.base import clone
 from ..core.base import Estimator
 from ..core.crossfit import predict_out_of_fold
 from ..core.data import CausalData
-from ..core.design import HistGradientBoostingRegressor, LinearRegression, gram_inverse, standardiser
+from ..core.design import HistGradientBoostingRegressor, LinearRegression, standardiser
 from ..core.graph import Graph
 from ..core.query import ATE, CATE, Query, Uplift
 from ..core.random import check_random_state
@@ -528,9 +528,8 @@ class DRLearner(_MetaLearner):
             if linear:
                 beta = self._beta(fm)
                 r = phi - Z @ beta
-                Zs = Z @ T
-                bread = gram_inverse(Zs)
-                self._basis_cov[k] = V = bread @ (Zs.T * r**2) @ Zs @ bread
+                P = np.linalg.pinv(Z @ T, rcond=1e-7)  # duplicated modifiers share the coefficient, as in the fit
+                self._basis_cov[k] = V = (P * r**2) @ P.T
                 self.cov_[k] = T @ V @ T.T
         self.linear_ = linear
 

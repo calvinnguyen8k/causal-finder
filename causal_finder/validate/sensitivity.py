@@ -211,6 +211,8 @@ def linear_sensitivity(
     sigma2 = float(resid @ resid) / dof
     cov = sigma2 * gram_inverse(full)
     est, se = float(beta[0]), float(np.sqrt(cov[0, 0]))
+    if se == 0:
+        raise ValueError(f"{y_name!r} has no variation beyond the treatment and the covariates")
     t = est / se
     r2yd_x = t**2 / (t**2 + dof)
     rv = robustness_value(t, dof, q)

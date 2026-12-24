@@ -653,3 +653,58 @@ def test_a_category_present_in_one_group_only_does_not_take_over_the_effect(grou
         return [*t.loc["campaign effect (all), ITT", ["estimate", "se"]], ra.estimate, ra.uncertainty.se]
 
     assert effects(["balance", "rare"]) == pytest.approx(effects(["balance"]), rel=0.05)
+
+
+def test_arm_labels_of_mixed_types():
+    f = world(1.0)
+    f["arm"] = pd.Series([1, "b"] * (len(f) // 2), index=f.index, dtype=object)
+    est = CampaignEstimator(cf.FactorialCampaign("arm", "group", "contacted"), adjust="lin")
+    r = est.fit(cf.CausalData(f, outcome="y", covariates=["balance"])).estimate()
+    assert np.isfinite(r.estimate["se"]).all()
+
+
+def test_duplicated_modifiers_share_coefficient_and_error():
+    f = two_covariates(1.0).frame
+    f["again"] = 2 * f["act"] + 1
+
+    def slopes(covariates):
+        data = cf.CausalData(f, treatment="t", outcome="y", covariates=["balance", *covariates])
+        return DRLearner(outcome_model="linear", random_state=0).fit(data).coefficients(1)
+
+    both, one = slopes(["act", "again"]), slopes(["act"])
+    assert both.loc["act", "coef"] + 2 * both.loc["again", "coef"] == pytest.approx(one.loc["act", "coef"], rel=1e-3)
+    ratio = both["coef"] / both["se"]
+    assert ratio["again"] == pytest.approx(ratio["act"], rel=1e-6)  # the same information
+    assert both.loc["act", "se"] == pytest.approx(one.loc["act", "se"] / 2, rel=0.01)
+
+
+@pytest.mark.parametrize("cov_type", ["HC1", "HC2"])
+def test_no_interval_without_a_standard_error(cov_type):
+    f = pd.DataFrame({"arm": "a", "group": ["holdout"] * 2 + ["campaign"] * 2, "contacted": [0, 0, 1, 1]})
+    f["x"], f["y"] = [0.1, 1.0, -0.4, 0.7], [0.3, -1.0, 0.2, 0.9]
+    est = CampaignEstimator(cf.FactorialCampaign("arm", "group", "contacted"), adjust="lin", cov_type=cov_type)
+    row = est.fit(cf.CausalData(f, outcome="y", covariates=["x"])).estimate().row("campaign effect (a), rollout")
+    assert row[["se", "ci_low", "ci_high"]].isna().all()
+
+
+@pytest.mark.parametrize("shift", [1e9, 1e11])
+def test_an_instrument_far_from_zero_keeps_its_strength(shift):
+    rng = np.random.default_rng(0)
+    x, z = rng.normal(size=(2, 2_000))
+    d, W = z + x + rng.normal(size=2_000), np.column_stack([np.ones(2_000), x])
+    y = d + x + rng.normal(size=2_000)
+    assert first_stage(d, z + shift, W)["F"] == pytest.approx(first_stage(d, z, W)["F"], rel=1e-3)
+    here, there = anderson_rubin(y, d, z, W), anderson_rubin(y, d, z + shift, W)
+    assert there.as_interval() == pytest.approx(here.as_interval(), rel=1e-3)
+    moved = tsls(y, d + shift, z, W)["beta"][0]
+    assert moved == pytest.approx(tsls(y, d, z, W)["beta"][0], rel=1e-3)
+
+
+def test_linear_sensitivity_without_noise_says_so():
+    f = two_covariates(1.0).frame.assign(y=0.0)
+    data = cf.CausalData(f.head(8), treatment="t", outcome="y", covariates=["act"], types={"y": "continuous"})
+    with pytest.raises(ValueError, match="no variation"):
+        linear_sensitivity(data)
+    few = pd.DataFrame({"t": [0, 1, 0], "act": [0.1, 0.5, 0.9], "y": [1.0, 2.5, 0.3]})
+    with pytest.raises(ValueError, match="too few"):
+        linear_sensitivity(cf.CausalData(few, treatment="t", outcome="y", covariates=["act"]))
