@@ -43,6 +43,9 @@
   arms.
 - `CampaignEstimator` reported a standard error of 0 for a single holdout next to
   customers without conversions. It now uses the spread in the other arms.
+- The first-stage F of `TwoStageLS` and `CampaignEstimator` no longer calls an
+  instrument strong because of a few customers without residuals, such as a
+  level with two customers who were both treated.
 - `SurvivalIPW` and `SurvivalAIPW` no longer depend on the time unit. Their
   results move by less than 0.1%.
 - `CampaignEstimator` reported a relative lift or a rollout effect of about 1e14

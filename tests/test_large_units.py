@@ -9,10 +9,11 @@ import warnings
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.inspection import partial_dependence
 
 import causal_finder as cf
 from causal_finder.agents import Bernoulli, ClusterRandomization, ExposureRegression, stochastic_block
-from causal_finder.core.design import gram_inverse, is_collinear, least_squares
+from causal_finder.core.design import HistGradientBoostingRegressor, gram_inverse, is_collinear, least_squares
 from causal_finder.discovery import Granger
 from causal_finder.discovery.lingam import prune
 from causal_finder.estimation import AIPW, DRLearner, RegressionAdjustment, RLearner, TwoStageLS
@@ -837,3 +838,63 @@ def test_a_group_without_conversions_and_a_rare_category_keeps_its_error():
     data = cf.CausalData(f, covariates=["rare"])
     r = cf.experiments.ABTest("g", "control", [cf.experiments.Metric("y")], adjust="lin").fit(data).estimate()
     assert r.estimate["se"].between(0.02, 0.05).all()
+
+
+@pytest.mark.parametrize("n", [50, 51, 52, 53])
+def test_one_holdout_with_perfect_compliance_has_an_error(n):
+    f = pd.DataFrame({"arm": "a", "group": "campaign", "contacted": 1, "y": np.random.default_rng(n).normal(size=n)})
+    f.loc[0, ["group", "contacted"]] = ["holdout", 0]
+    r = CampaignEstimator(cf.FactorialCampaign("arm", "group", "contacted")).fit(cf.CausalData(f, outcome="y"))
+    table = r.estimate().estimate
+    se = table.loc[["campaign effect (a), ITT", "campaign effect (a), rollout"], "se"]
+    assert (se > 0.5).all()
+
+
+@pytest.mark.parametrize("vips, strong", [(1, False), (2, False), (300, True)])
+def test_a_tiny_instrument_level_does_not_make_a_weak_instrument_strong(vips, strong):
+    rng = np.random.default_rng(0)
+    z = np.repeat(["none", "letter", "vip"], [500, 500, vips])
+    t = np.r_[np.zeros(500), np.arange(500) < 4, np.ones(vips)].astype(int)
+    f = pd.DataFrame({"z": z, "t": t, "y": t + rng.normal(size=len(t))})
+    est = TwoStageLS("z").fit(cf.CausalData(f, treatment="t", outcome="y"))
+    r = est.estimate()
+    assert r.diagnostics["first_stage"].status == ("pass" if strong else "warn")
+    dummies, ones = pd.get_dummies(z).to_numpy(float), np.ones((len(t), 1))
+    F = [first_stage(t.astype(float), np.delete(dummies, base, axis=1), ones)["F"] for base in range(3)]
+    assert F == pytest.approx([est.first_["F"]] * 3) and (F[0] > 10) == strong
+    lo, hi = anderson_rubin(f.y.to_numpy(), t, dummies[:, [0, 2]], ones).as_interval()
+    assert lo < 1.2 and hi > 1
+
+
+def test_holdouts_without_contacts_are_no_sign_of_a_weak_instrument():
+    z = np.repeat([0.0, 1.0], [25, 1000])
+    d = np.r_[np.zeros(25), np.arange(1000) < 100]
+    usual = 0.1**2 / (0.1 * 0.9 / 1000)  # nobody in the holdout varies
+    assert first_stage(d, z, np.ones((1025, 1)), "HC0")["F"] == pytest.approx(usual)
+
+
+def test_an_instrument_of_one_customer_says_nothing():
+    rng = np.random.default_rng(0)
+    z = (np.arange(200) == 0) * 1.0
+    t = np.where(z == 1, 1.0, rng.random(200) < 0.1)
+    y = t + rng.normal(size=200)
+    ones = np.ones((200, 1))
+    assert first_stage(t, z, ones)["F"] < 10
+    assert anderson_rubin(y, t, z, ones).shape == "unbounded"
+
+
+def test_a_policy_learned_on_few_units_carries_to_many():
+    gains = np.column_stack([np.zeros(50), np.linspace(0, 5, 50)])
+    s = cf.futures.solve_assignment(gains, cost=[0, 100], budget_per_unit=1)
+    assert not s.arms.any() and np.isfinite(s.share_prices).all()
+    new = np.array([[0, 1.0], [0, 50.0]])
+    assert rule_arms(new, [0, 100], s.budget_price, s.share_prices, None, 0).tolist() == [0, 1]
+
+
+def test_every_output_of_the_boosting_model_has_the_outcomes_units():
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(500, 2))
+    m = HistGradientBoostingRegressor(random_state=0).fit(X, 1e-3 * X[:, 0])
+    assert list(m.staged_predict(X))[-1] == pytest.approx(m.predict(X))
+    fast, brute = (partial_dependence(m, X, [0], method=k)["average"][0] for k in ("recursion", "brute"))
+    assert np.ptp(fast) == pytest.approx(np.ptp(brute), rel=0.05)

@@ -124,6 +124,8 @@ def ols(
     U, B = orthonormal(X)
     beta = U.T @ y
     resid = y - U @ beta
+    if np.abs(resid).max() <= 1e-12 * np.abs(y).max():
+        resid = np.zeros(len(y))  # an exact fit, up to rounding
     if groups is None and cov_type == "HC2":
         cov = hc2([U @ B.T], [resid], [(U**2).sum(axis=1)], blocks)
     else:
@@ -198,17 +200,37 @@ def first_stage(
     fit = ols(d, np.column_stack([Z, W]), cov_type, groups)
     b, V = fit["beta"][:m], fit["cov"][:m, :m]
     b = np.where(np.abs(b) * np.abs(Z).max(axis=0) > 1e-12 * np.abs(d).max(), b, 0.0)  # else no effect but rounding
-    exact = (b != 0) & (np.diag(V) == 0)  # perfect compliance: no residual, so no error
     coef[own], cov[np.ix_(own, own)] = b, V
-    return {"coef": coef, "cov": cov, "F": np.inf if exact.any() else _wald(b, V) / max(m, 1), "m": len(coef)}
+    if not fit["resid"].any():  # perfect compliance: no residual, so no error
+        F = np.inf if b.any() else 0.0
+    else:
+        F = _wald(b, V, fit["B"][:m], fit["U"], np.max(fit["resid"] ** 2)) / max(m, 1)
+    return {"coef": coef, "cov": cov, "F": F, "m": len(coef)}
 
 
-def _wald(b: np.ndarray, V: np.ndarray) -> float:
-    """``b' V^-1 b``, computed on z statistics so that the units of ``b`` do not matter."""
-    se = np.sqrt(np.diag(V))
-    se = np.where(se > 0, se, np.inf)
-    z = b / se
-    return float(z @ np.linalg.pinv(V / np.outer(se, se)) @ z)
+def _wald(b: np.ndarray, V: np.ndarray, B: np.ndarray, U: np.ndarray, error: float) -> float:
+    """``b' V^-1 b`` for coefficients ``b = B @ U.T @ y`` of an :func:`ols` fit and their robust covariance.
+
+    It is computed on contrasts that would be independent with equal errors,
+    so neither the units of ``b`` nor the reference level of a category
+    matter. A contrast that rests on fewer than about 10 customers can get far
+    too small a robust variance, because they fit themselves: two customers of
+    a level who both took the treatment have no residual. Its variance is at
+    least what the customer with the most influence adds with a squared error
+    of ``error``. So is that of a contrast without any residual, however many
+    customers it has.
+    """
+    size = np.sqrt((B**2).sum(axis=1))
+    own = size > 0
+    if not own.any():
+        return 0.0
+    P, S, R = np.linalg.svd(B[own] / size[own, None], full_matrices=False)
+    r = S > 1e-10 * S[0]
+    T = (P[:, r] / S[r]).T / size[own]
+    w, Q = np.linalg.eigh(T @ V[np.ix_(own, own)] @ T.T)
+    influence = ((U @ R[r].T @ Q) ** 2).max(axis=0)
+    w = np.where((influence > 0.1) | (w <= 1e-8 * error), np.maximum(w, influence * error), w)
+    return float(np.sum((Q.T @ (T @ b[own])) ** 2 / np.where(w > 0, w, np.inf)))
 
 
 # --------------------------------------------------------------------------- Anderson-Rubin
@@ -307,9 +329,11 @@ def anderson_rubin(
     def stat(b0: float) -> float:
         g = a - b0 * b
         V = Vyy - 2 * b0 * Vyd + b0**2 * Vdd
-        return _wald(g, V)
+        return _wald(g, V, B, Zf, np.mean((uy - b0 * ud) ** 2))
 
     if m == 1:
+        if ((Zf @ B[0]) ** 2).max() > 0.99 * (B[0] ** 2).sum():  # one customer has the instrument to itself
+            return ARSet(float("-inf"), float("inf"), "unbounded", level)
         A = float(b[0] ** 2 - c * Vdd[0, 0])
         B = float(a[0] * b[0] - c * Vyd[0, 0])
         C = float(a[0] ** 2 - c * Vyy[0, 0])

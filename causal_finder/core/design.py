@@ -156,6 +156,13 @@ class HistGradientBoostingRegressor(ensemble.HistGradientBoostingRegressor):
     def predict(self, X: Any) -> np.ndarray:
         return super().predict(X) * self.unit_
 
+    def staged_predict(self, X: Any) -> Any:
+        for stage in super().staged_predict(X):
+            yield stage * self.unit_
+
+    def _compute_partial_dependence_recursion(self, grid: Any, target_features: Any) -> np.ndarray:
+        return super()._compute_partial_dependence_recursion(grid, target_features) * self.unit_
+
 
 class LinearRegression(linear_model.LinearRegression):
     """scikit-learn's least squares, made independent of the columns' units.

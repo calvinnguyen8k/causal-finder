@@ -88,10 +88,14 @@ def fit(y: np.ndarray, X: np.ndarray, cov_type: str) -> dict:
 def joint_covariance(fits: list[dict], cov_type: str, groups: np.ndarray | None, arms: np.ndarray) -> np.ndarray:
     """Robust covariance of the stacked coefficients of least squares fits on the same rows.
 
-    Its diagonal blocks equal the covariance :func:`~causal_finder.estimation.iv.ols` gives for each fit.
+    Its diagonal blocks equal the covariance :func:`~causal_finder.estimation.iv.ols` gives for each fit. A fit
+    marked ``"exact"`` has an error of 0, also for a customer who is alone in a group.
     """
     if groups is None and cov_type == "HC2":
-        weights, leverage = [f["U"] @ f["B"].T for f in fits], [(f["U"] ** 2).sum(axis=1) for f in fits]
+        weights, leverage = (
+            [f["U"] @ f["B"].T for f in fits],
+            [(f["U"] ** 2).sum(axis=1) * (not f.get("exact")) for f in fits],
+        )
         return hc2(weights, [f["resid"] for f in fits], leverage, arms)
     scores = []
     codes = np.unique(np.asarray(groups), return_inverse=True)[1] if groups is not None else None

@@ -383,6 +383,8 @@ class CampaignEstimator(Estimator):
         low, high = np.nan_to_num(d, nan=0.0), np.nan_to_num(d, nan=1.0)
         # contact rates per group, missing records counted as not contacted and as contacted
         fits = [itt_fit, fit(low, cells, self.cov_type), fit(high, cells, self.cov_type)]
+        for f in fits[1:]:
+            f["exact"] = not f["resid"].any()  # everyone did as assigned
         bounded = self.binary_ and not any(self.errors_.values())
         if bounded:
             # what a holdout would have done without contact: seen if not contacted, else anything from 0 to 1
