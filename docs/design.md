@@ -2467,8 +2467,24 @@ details.
 - A group without any spread, such as no complaints at all, has a standard error
   of zero, but its rate is not known exactly. It gets the other group's spread,
   so 4 events against none in 1,000 customers each is no finding (Fisher's exact
-  test: p = 0.12). A guardrail can then be `"breached"` or `"unclear"`, never
-  `"holds"`.
+  test: p = 0.12). Without this, a rare metric with no true effect gave a false
+  finding in up to 40% of tests when the variant had a tenth of the customers.
+- For a 0/1 guardrail, the safe end of the interval uses the spread the variant
+  would have if its rate were at the margin, when that is larger. With the
+  variant's own spread, a variant that shows few events by luck also gets too
+  small an error. Computed exactly for rates of 0 to 30%, margins of 0.1 to 2
+  points and 500 to 20,000 customers per group, a variant at the margin passed in
+  up to 4.5% of tests with its own spread (8.6% with a tenth of the customers in
+  the variant) and in at most 2.5% with this rule. It costs a harmless variant
+  some power when events are few (20.6% instead of 29.7% at a 0.5% rate, a margin
+  of 0.2 points and 5,000 customers per group), and nothing noticeable in large
+  tests. It also makes "no events at all" informative: with a margin of 0.1
+  points, 0 events in about 3,900 customers or more per group `"holds"`.
+- For amounts and ratios without spread in a group, the error is not known, so a
+  guardrail is never `"holds"`.
+- `relative_error[metric]` looks at every group, not only the control: with about
+  5 events in the smaller group, ordinary findings are still wrong in 8 to 9% of
+  tests with a 90/10 split.
 - Intervals and tests use Student's t with Welch's degrees of freedom for
   customers too, not only for clusters. In a large test it makes no difference;
   in small segments the normal distribution gave false findings.

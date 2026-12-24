@@ -27,7 +27,8 @@ def standardized_mean_differences(
 
     Means are weighted by ``w_a`` and ``w_b`` (weights of the units in each
     arm) when given; the scale always uses the unweighted variances, so
-    weighting cannot shrink a difference by inflating the denominator.
+    weighting cannot shrink a difference by inflating the denominator. A
+    column that is constant in both arms at different values gives infinity.
     """
     X = np.asarray(X, float)
     in_a, in_b = np.asarray(in_a, bool), np.asarray(in_b, bool)
@@ -37,8 +38,9 @@ def standardized_mean_differences(
     va = Xa.var(axis=0, ddof=1) if len(Xa) > 1 else np.zeros(X.shape[1])
     vb = Xb.var(axis=0, ddof=1) if len(Xb) > 1 else np.zeros(X.shape[1])
     scale = np.sqrt((va + vb) / 2)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        smd = np.where(scale > 0, (ma - mb) / scale, 0.0)
+    rounding = 1e-12 * np.maximum(np.abs(ma), np.abs(mb))
+    with np.errstate(divide="ignore", invalid="ignore"):  # infinite: constant in both arms, at different values
+        smd = np.where(np.abs(ma - mb) > rounding, (ma - mb) / np.where(scale > rounding, scale, 0.0), 0.0)
     return pd.Series(smd, index=list(names), name="smd")
 
 

@@ -58,6 +58,9 @@
   Anderson-Rubin sets that rest on fewer than about 10 customers were too
   narrow: with two, a 95% set held the truth in 61% of 300 simulated datasets,
   now in 96%.
+- Balance checks missed a covariate that is constant in each arm but different
+  between them, such as a feature only one arm has. The standardised difference
+  was 0; it is now infinite, so the check warns.
 - `Result.to_json` writes null for infinite and missing numbers, which JSON does
   not have.
 - `SurvivalIPW` and `SurvivalAIPW` no longer depend on the time unit. Their

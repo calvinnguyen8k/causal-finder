@@ -352,6 +352,8 @@ class ABTest(Estimator):
             data, covs = fill_missing(data, covs)
         self.X_, self.cov_names_ = design_matrix(data, covs)
         self.data_, self.segments_ = data, list(self.segments)
+        if len({str(c) for c in self.segments_}) < len(self.segments_):
+            raise ValueError("a segment is listed twice")
         for c in self.segments_:
             self._check_segment(frame, c)
         self.raw_ = self._group_means(self.Y_)
@@ -359,6 +361,7 @@ class ABTest(Estimator):
         self.adjusted_ = self.adjust is not None and self.X_.shape[1] > 0
         if self.adjusted_:
             self.means_ = self._group_means(self.Y_, self._adjusters(data))
+        self.parts_ = self._segment_fits()
 
     def _metric_roles(self) -> list[tuple[Metric | Ratio, str]]:
         """Every metric with its role; a ratio brings its numerator and denominator, unless already listed."""
@@ -631,6 +634,12 @@ class ABTest(Estimator):
         divided by the number of variants but not by the number of guardrails.
         A relative margin is tested on ``variant - (1 +- margin) * control``: the
         interval of the lift passes harmful variants too often.
+
+        A variant with few events also has too small an error by luck. So for a
+        0/1 metric the safe end of the interval uses the spread the variant
+        would have if its rate were at the margin, when that is larger. This
+        keeps the promised level for rare events, and says how safe a variant
+        without any events is.
         """
         rows = []
         level = 1 - (1 - self.level) / (len(self.groups_) - 1)
@@ -645,12 +654,22 @@ class ABTest(Estimator):
                     margin, weight = m.margin, 1.0
                 else:  # margin = relative_margin * |a| moves with the control value
                     margin, weight = m.relative_margin * abs(a), 1 - sign * np.sign(a) * m.relative_margin
-                distance, var = sign * (b - a) + margin, vb + weight**2 * va
-                q = stats.t(self._dof(weight**2 * va, vb, v)).ppf(0.5 + level / 2)
-                lo, hi = distance - q * np.sqrt(var), distance + q * np.sqrt(var)
-                # A group without spread, such as no events, has no error of its own: too little to call anything safe.
-                own_error = min(self.means_[g].value(idx)[1] for g in (0, v)) > 0
-                finding = "holds" if lo > 0 and own_error else "breached" if hi < 0 and va + vb > 0 else "unclear"
+                distance, va = sign * (b - a) + margin, weight**2 * va
+                own = [self.means_[g].value(idx)[1] for g in (0, v)]
+                worst, known = vb, min(own) > 0
+                y = self.Y_[self.code_ == v, idx[0]]
+                if isinstance(m, Metric) and np.isin(self.Y_[:, idx[0]], (0, 1)).all():
+                    rate, at_margin = y.mean(), np.clip(a - sign * margin, 0, 1)
+                    spread, limit = rate * (1 - rate), at_margin * (1 - at_margin)
+                    n = self.size_[v] - self.means_[v].n_coef
+                    worst = np.maximum(vb, own[1] * limit / spread if spread > 0 else limit / n)
+                    known = True
+                lo, hi = (
+                    distance + side * stats.t(self._dof(va, var, v)).ppf(0.5 + level / 2) * np.sqrt(va + var)
+                    for side, var in ((-1, worst), (1, vb))
+                )
+                # Without spread in a group, its error is not known: too little to call anything safe.
+                finding = "holds" if lo > 0 and known else "breached" if hi < 0 and va + vb > 0 else "unclear"
                 rows.append(
                     {
                         "metric": m.name,
@@ -665,14 +684,12 @@ class ABTest(Estimator):
                 )
         return pd.DataFrame(rows).set_index(["metric", "variant"]) if rows else None
 
-    def _segment_effects(self) -> tuple[pd.DataFrame | None, list[Check]]:
-        """The primary metrics' effects within each segment, and whether they differ between segments."""
-        if not self.segments_:
-            return None, []
+    def _segment_fits(self) -> list[tuple[Hashable, Any, ABTest | str]]:
+        """The same analysis on each segment's customers, or why it is not possible: (column, value, test)."""
         primary = [m for m, role in self.metrics_ if role == "primary"]
         params = {**self.get_params(deep=False), "secondary": (), "guardrails": (), "segments": ()}
         params |= {"primary": primary, "planned_shares": None, "cluster": self.cluster_name_}
-        rows, left_out, weak = [], [], {}
+        out = []
         for c in self.segments_:
             values = self.data_[c]
             for value in sorted(values.unique(), key=str):
@@ -682,22 +699,32 @@ class ABTest(Estimator):
                     if part.groups_ != self.groups_:
                         raise ValueError("a group has no customers")
                 except ValueError as error:
-                    left_out.append(f"{c} = {value}: {error}")
-                    continue
-                own = []
-                if self.cluster_ is not None and part.size_.min() < MIN_CLUSTERS:
-                    own.append(f"fewer than {MIN_CLUSTERS} clusters in a group, so intervals are somewhat too narrow")
-                own += [f"not adjusted for {name}" for name in part.dropped_ if name not in self.dropped_]
-                for m in primary:
-                    idx = part._positions(m)
-                    if part._relative_error_check(m, idx).status is Status.WARN:
-                        own.append(f"{m.name} is too rare or too spread out for a reliable lift or ratio")
-                    for v in range(1, len(self.groups_)):
-                        key = {"segment": str(c), "value": value, "metric": m.name, "variant": self.groups_[v]}
-                        _, va, _, vb = part._compare(idx, v)
-                        rows.append({**key, **part._effect(idx, v), "dof": part._dof(va, vb, v)})
-                for problem in own:
-                    weak.setdefault(problem, []).append(f"{c} = {value}")
+                    part = str(error)
+                out.append((c, value, part))
+        return out
+
+    def _segment_effects(self) -> tuple[pd.DataFrame | None, list[Check]]:
+        """The primary metrics' effects within each segment, and whether they differ between segments."""
+        primary = [m for m, role in self.metrics_ if role == "primary"]
+        rows, left_out, weak = [], [], {}
+        for c, value, part in self.parts_:
+            if isinstance(part, str):
+                left_out.append(f"{c} = {value}: {part}")
+                continue
+            own = []
+            if self.cluster_ is not None and part.size_.min() < MIN_CLUSTERS:
+                own.append(f"fewer than {MIN_CLUSTERS} clusters in a group, so intervals are somewhat too narrow")
+            own += [f"not adjusted for {name}" for name in part.dropped_ if name not in self.dropped_]
+            for m in primary:
+                idx = part._positions(m)
+                if part._relative_error_check(m, idx).status is Status.WARN:
+                    own.append(f"{m.name} is too rare or too spread out for a reliable lift or ratio")
+                for v in range(1, len(self.groups_)):
+                    key = {"segment": str(c), "value": value, "metric": m.name, "variant": self.groups_[v]}
+                    _, va, _, vb = part._compare(idx, v)
+                    rows.append({**key, **part._effect(idx, v), "dof": part._dof(va, vb, v)})
+            for problem in own:
+                weak.setdefault(problem, []).append(f"{c} = {value}")
         checks = []
         if left_out or weak:
             message = [f"{problem}: {', '.join(where)}" for problem, where in weak.items()]
@@ -751,14 +778,20 @@ class ABTest(Estimator):
     def _positions(self, m: Metric | Ratio) -> tuple[int, ...]:
         return tuple(self.columns_.index(c) for c in m.columns)
 
-    def _compare(self, idx: tuple[int, ...], v: int) -> tuple[float, float, float, float]:
+    def _compare(
+        self, idx: tuple[int, ...], v: int, means: list[_Means] | None = None
+    ) -> tuple[float, float, float, float]:
         """Value and variance of a metric in the control and in variant ``v``.
 
         A group without any spread, such as no events, has a variance of 0,
         but that does not mean its rate is known exactly: it gets the other
-        group's spread.
+        group's spread. If neither has any but they differ, both get the spread
+        of all their customers together.
         """
-        (a, va), (b, vb) = self.means_[0].value(idx), self.means_[v].value(idx)
+        (a, va), (b, vb) = ((means or self.means_)[g].value(idx) for g in (0, v))
+        if va == vb == 0 and abs(b - a) > 1e-9 * max(abs(a), abs(b)):
+            n, m = self.size_[0], self.size_[v]
+            return a, (b - a) ** 2 * m / (n + m) ** 2, b, (b - a) ** 2 * n / (n + m) ** 2
         ratio = self.size_[v] / self.size_[0]
         return a, vb * ratio if va == 0 else va, b, va / ratio if vb == 0 else vb
 
@@ -819,11 +852,11 @@ class ABTest(Estimator):
         if not self.X_.shape[1]:
             return Check(name, "not_run", None, message="no covariates to compare")
         smd = standardized_mean_differences(self.X_, self.cov_names_, self.code_ == v, self.code_ == 0)
-        base, own = (self._group_means(self.X_)[g] for g in (0, v))
+        means = self._group_means(self.X_)
         p_values = []
         for j in range(self.X_.shape[1]):
-            va, vb = base.cov[j, j], own.cov[j, j]
-            t = abs(own.mean[j] - base.mean[j]) / np.sqrt(va + vb) if va + vb > 0 else 0.0
+            a, va, b, vb = self._compare((j,), v, means)
+            t = abs(b - a) / np.sqrt(va + vb) if va + vb > 0 else 0.0
             p_values.append(2 * stats.t(self._dof(va, vb, v, n_coef=1)).sf(t))
         p_values = np.array(p_values) * len(p_values)  # Bonferroni over the covariates
         p = min(1.0, float(p_values.min()))
@@ -851,9 +884,9 @@ class ABTest(Estimator):
         )
 
     def _relative_error_check(self, m: Metric | Ratio, idx: tuple[int, ...]) -> Check:
-        """Lifts divide by the control value, ratios by their denominator: both must be known precisely."""
-        value, var = self.means_[0].value(idx)
-        errors = [np.sqrt(var) / abs(value) if value != 0 else np.inf]
+        """Lifts and ratios divide by a value that must be known; few events make a group's own error unsure."""
+        values = [g.value(idx) for g in self.means_]
+        errors = [np.sqrt(var) / abs(value) if value != 0 else np.inf for value, var in values]
         if isinstance(m, Ratio):
             errors += [np.sqrt(g.cov[idx[1], idx[1]]) / g.mean[idx[1]] for g in self.means_]
         worst = float(max(errors))
@@ -863,7 +896,7 @@ class ABTest(Estimator):
             "warn" if bad else "pass",
             worst,
             threshold=MAX_RELATIVE_ERROR,
-            message=f"standard error is {worst:.1%} of the control value"
+            message=f"the largest standard error is {worst:.1%} of its group's value"
             + (" or the denominator" if isinstance(m, Ratio) else "")
             + ("; too few events or too much spread for a reliable lift or ratio" if bad else ""),
         )

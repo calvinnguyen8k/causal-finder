@@ -472,9 +472,10 @@ With your own data, pass the covariates measured **before** the test:
   control value); there is no default, because "no significant harm" passes a
   harmful variant whenever the test is small. `holds` means the variant showed
   that any harm is smaller than the margin, `breached` that it is larger,
-  `unclear` neither. If a group has no events at all, a guardrail never `holds`:
-  there is too little to call anything safe. A harmful variant passes in at most 2.5% of tests, for all
-  variants together.
+  `unclear` neither. A harmful variant passes in at most 2.5% of tests, for all
+  variants together. This holds for rare yes/no events too; for amounts and
+  ratios it needs enough customers with activity (`relative_error[metric]`
+  warns).
 - **Segments:** the primary metrics' effects within each value of a column, and
   a check, `segment_difference[...]`, whether they differ. Exploratory: use them
   to plan the next test, not to pick a winner in this one. The `segments` check

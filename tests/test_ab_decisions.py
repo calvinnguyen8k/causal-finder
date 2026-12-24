@@ -6,6 +6,7 @@ import warnings
 import numpy as np
 import pandas as pd
 import pytest
+from scipy import stats
 from sklearn.linear_model import LinearRegression
 
 import causal_finder as cf
@@ -83,12 +84,16 @@ def test_guardrail_distance_and_level():
     for v in ("a", "b"):
         g, e = res.guardrails.loc[("complained", v)], own.loc[("complained", v)]
         assert g["level"] == pytest.approx(0.975)
-        assert [g["distance"], g["ci_low"], g["ci_high"]] == pytest.approx(
-            [0.01 - e["estimate"], 0.01 - e["ci_high"], 0.01 - e["ci_low"]]
-        )
+        assert [g["distance"], g["ci_high"]] == pytest.approx([0.01 - e["estimate"], 0.01 - e["ci_low"]])
+        # on the safe side, the variant's spread is that of a rate at the margin
+        f = ds.data.frame
+        rate = f.loc[f["variant"] == "control", "complained"].mean() + 0.01
+        var = [f.loc[f["variant"] == x, "complained"].var() for x in ("control", v)]
+        sizes = [(f["variant"] == x).sum() for x in ("control", v)]
+        se = np.sqrt(var[0] / sizes[0] + rate * (1 - rate) / (sizes[1] - 1))
+        assert (g["distance"] - g["ci_low"]) / se == pytest.approx(2.2414, rel=0.001)
         assert t.loc[("complained", v), "finding"] == g["finding"]
         # relative: the test of variant - 0.95 x control
-        f = ds.data.frame
         a, b = (f.loc[f["variant"] == x, "transactions"] for x in ("control", v))
         g = res.guardrails.loc[("transactions", v)]
         assert g["distance"] == pytest.approx(b.mean() - 0.95 * a.mean())
@@ -108,11 +113,34 @@ def test_relative_margin_is_the_same_harm_when_the_control_is_negative(better, s
         assert row["distance"] == pytest.approx(10 * margin - 0.8, abs=0.05)
 
 
-def test_guardrail_without_events_is_unclear():
-    ds = ab_test(n=2_000, random_state=0)
-    f = ds.data.frame.assign(closed=0)
-    res = run(f, guardrails=[Metric("closed", better="lower", margin=0.001)])
-    assert res.guardrails["finding"].to_list() == ["unclear"]
+def test_a_guardrail_without_events_holds_only_in_a_large_test():
+    """Exactly: a variant at the margin shows no events with a chance of (1 - margin)^n, 2.5% at 3.7 / margin."""
+    for n, finding in ((3_000, "unclear"), (8_000, "holds")):  # per group 1,500 and 4,000
+        f = ab_test(n=n, random_state=0).data.frame.assign(closed=0)
+        res = run(f, guardrails=[Metric("closed", better="lower", margin=0.001)])
+        assert res.guardrails["finding"].to_list() == [finding]
+
+
+def pass_rate(control, rate, sizes, margin):
+    """The exact chance that a 0/1 guardrail holds: every pair of counts, weighted by its probability."""
+    f = pd.DataFrame({"variant": np.repeat(["control", "offer"], sizes)})
+    f["converted"] = np.arange(len(f)) % 2
+    test = ABTest("variant", "control", CONVERTED, guardrails=[Metric("event", "lower", margin)])
+    out = 0.0
+    likely = [stats.binom.pmf(np.arange(n + 1), n, p) for n, p in zip(sizes, (control, rate), strict=True)]
+    counts = [np.flatnonzero(p > 1e-4) for p in likely]
+    for i in counts[0]:
+        for j in counts[1]:
+            f["event"] = np.r_[np.arange(sizes[0]) < i, np.arange(sizes[1]) < j].astype(float)
+            if test.fit(cf.CausalData(f, covariates=[])).estimate().guardrails["finding"].item() == "holds":
+                out += likely[0][i] * likely[1][j]
+    return out
+
+
+@pytest.mark.parametrize("control, sizes, margin", [(0.001, (2_000, 2_000), 0.002), (0.001, (900, 100), 0.05)])
+def test_a_rare_event_at_the_margin_rarely_passes(control, sizes, margin):
+    """The ordinary interval would pass these in 4.5% and 6.2% of tests."""
+    assert pass_rate(control, control + margin, sizes, margin) <= 0.025
 
 
 @pytest.mark.slow
@@ -283,6 +311,16 @@ def test_guardrails_need_a_margin_and_only_guardrails_have_one():
         run(data, secondary=[SAFE])
 
 
+def test_segment_effects_do_not_change_between_calls():
+    data = ab_test(n=600, random_state=0).data
+    learner = LinearRegression()
+    test = ABTest("variant", "control", CONVERTED, segments=["region"], adjust="cupac", adjust_learner=learner)
+    test.fit(data)
+    assert test.estimate().segments.equals(test.estimate().segments)
+    with pytest.raises(ValueError, match="listed twice"):
+        run(data, segments=["region", "region"])
+
+
 def test_unsuitable_segments_are_refused():
     f = ab_test(n=200, random_state=0).data.frame
     f["id"], f["gap"] = range(200), f["region"].where(f["region"] == "north")
@@ -312,13 +350,23 @@ def rare(control, offer, n=1_000, name="event"):
 
 def test_no_events_in_one_group():
     crashed = Metric("event", better="lower", margin=0.001)
-    # clear harm is a breach, although the control had none; a clean variant is not proven safe
+    # clear harm is a breach, although the control had none
     res = run(rare(0, 500, n=10_000), guardrails=[crashed])
     assert res.guardrails["finding"].item() == "breached" and verdict(res)[0] == "no go"
-    assert run(rare(0, 1, n=10_000), guardrails=[crashed]).guardrails["finding"].item() == "unclear"
-    assert run(rare(0, 0, n=10_000), guardrails=[crashed]).guardrails["finding"].item() == "unclear"
+    res = run(rare(0, 2_000, n=2_000), guardrails=[crashed])  # the most extreme harm: no spread in either group
+    assert res.guardrails["finding"].item() == "breached" and verdict(res)[0] == "no go"
+    assert run(rare(0, 1, n=1_000), guardrails=[crashed]).guardrails["finding"].item() == "unclear"
+    # for amounts, no spread says nothing about the error
+    amount = run(rare(0, 0, n=10_000).assign(event=0.3), guardrails=[Metric("event", "lower", margin=0.1)])
+    assert amount.guardrails["finding"].item() == "unclear"
     # a handful of events against none is no finding (Fisher's exact test: p = 0.12), many are
-    for a, b, finding in ((0, 4, "unclear"), (4, 0, "unclear"), (0, 40, "improved"), (40, 0, "got worse")):
+    for a, b, finding in (
+        (0, 4, "unclear"),
+        (4, 0, "unclear"),
+        (0, 40, "improved"),
+        (40, 0, "got worse"),
+        (0, 1_000, "improved"),
+    ):
         assert run(rare(a, b), [Metric("event")]).table()["finding"].item() == finding
 
 
@@ -361,6 +409,17 @@ def test_balance_needs_one_covariate_that_is_both_clear_and_large():
     assert verdict(res)[0] != "do not use"
     res = run(f.assign(clear=f["clear"] + 0.5 * offer), cluster="branch", covariates=["large", "clear"])
     assert verdict(res)[0] == "do not use"
+
+
+def test_groups_that_never_overlap_are_not_used():
+    f = ab_test(n=4_000, lifts={"offer": {"converted": 0.5}}, random_state=0).data.frame
+    f["ios"] = (f["variant"] == "offer").astype(int)
+    f["system"] = np.where(f["variant"] == "offer", "ios", "android")
+    for c in ("ios", "system"):
+        res = run(f, covariates=[c])
+        assert res.diagnostics["balance[offer]"].status.value == "warn"
+        assert verdict(res)[0] == "do not use"
+        json.loads(res.to_json())
 
 
 @pytest.mark.parametrize("name", ["primary", "secondary", "guardrails", "segments"])
