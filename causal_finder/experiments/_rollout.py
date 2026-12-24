@@ -82,8 +82,7 @@ def check_contact_errors(value: Any, arms: list) -> dict:
 
 # ---------------------------------------------------------------------- estimates and their covariance
 def fit(y: np.ndarray, X: np.ndarray, cov_type: str) -> dict:
-    out = ols(y, X, cov_type)
-    return {"X": X, "beta": out["beta"], "resid": out["resid"], "bread": out["bread"]}
+    return ols(y, X, cov_type)
 
 
 def joint_covariance(fits: list[dict], cov_type: str, groups: np.ndarray | None) -> np.ndarray:
@@ -94,16 +93,17 @@ def joint_covariance(fits: list[dict], cov_type: str, groups: np.ndarray | None)
     scores = []
     codes = np.unique(np.asarray(groups), return_inverse=True)[1] if groups is not None else None
     for f in fits:
-        X, u = f["X"], f["resid"]
-        n, k = X.shape
+        U, u = f["U"], f["resid"]
+        n, k = U.shape
         if codes is not None:
             G = codes.max() + 1
             u = u * (np.sqrt(G / (G - 1) * (n - 1) / (n - k)) if cov_type != "HC0" else 1.0)
         elif cov_type == "HC2":
-            u = u / np.sqrt(1 - np.einsum("ij,jk,ik->i", X, f["bread"], X))
+            spare = 1 - (U**2).sum(axis=1)  # as in iv.sandwich
+            u = np.where(spare > 1e-10, u / np.sqrt(np.maximum(spare, 1e-10)), 0.0)
         elif cov_type == "HC1":
             u = u * np.sqrt(n / (n - k))
-        s = (X * u[:, None]) @ f["bread"]
+        s = (U * u[:, None]) @ f["B"].T
         if codes is not None:
             summed = np.zeros((codes.max() + 1, k))
             np.add.at(summed, codes, s)

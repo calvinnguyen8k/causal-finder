@@ -27,7 +27,7 @@ import pandas as pd
 from scipy import stats
 
 from ..core.data import CausalData
-from ..core.design import gram_inverse
+from ..core.design import centred, gram_inverse
 from ..core.graph import Graph
 from ..core.random import check_random_state
 from ..core.result import Check, Result, check_no_leakage
@@ -91,7 +91,7 @@ def cate_calibration(
     phi = psi + ate  # the doubly robust pseudo-outcome of each unit
 
     # best linear predictor with heteroskedasticity-robust errors
-    sc = scores - scores.mean()
+    sc = centred(scores)
     Z = np.column_stack([np.ones(len(sc)), sc])
     bread = gram_inverse(Z)
     beta = bread @ Z.T @ phi

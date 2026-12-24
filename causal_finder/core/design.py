@@ -51,11 +51,6 @@ _ROUNDING = 1e-12
 _COLLINEAR = 3e-8
 
 
-def column_scale(X: np.ndarray) -> np.ndarray:
-    """Factors that bring large columns down to a root mean square of 1; smaller columns keep theirs."""
-    return 1 / np.maximum(1.0, np.sqrt(np.mean(X**2, axis=0)))
-
-
 def centred(X: np.ndarray) -> np.ndarray:
     """``X`` minus its column means; a constant column becomes exactly 0, not rounding noise."""
     Xc = X - X.mean(axis=0)
@@ -63,10 +58,10 @@ def centred(X: np.ndarray) -> np.ndarray:
 
 
 def standardiser(X: np.ndarray) -> np.ndarray:
-    """A square ``T`` such that ``X @ T`` spans the same space, without columns that hide the others.
+    """A square ``T`` such that ``X @ T`` spans the same space with columns of the same size.
 
-    Large columns get a root mean square of 1; smaller ones keep theirs. If
-    a column is constant, the others are centred first. Least squares on
+    The columns get a root mean square of 1. If one of them is constant, the
+    others are centred first. Least squares on
     ``X @ T`` is accurate where on ``X`` rounding hides an ordinary column
     behind a balance of 1e8, or the spread of a date behind its size. With
     ``b`` the coefficients there and ``V`` their covariance, ``T @ b`` and
@@ -80,17 +75,19 @@ def standardiser(X: np.ndarray) -> np.ndarray:
         T[c] = -mean / mean[c]
         T[c, c] = 1.0
     Xc = X @ T
-    noise = np.abs(Xc).max(axis=0) <= _ROUNDING * size
-    return T * np.where(noise, 0.0, column_scale(Xc))
+    rms = np.sqrt(np.mean(Xc**2, axis=0))
+    return T / np.where(np.abs(Xc).max(axis=0) > _ROUNDING * size, rms, np.inf)
 
 
-def orthonormal(X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def orthonormal(X: np.ndarray, standardise: bool = True) -> tuple[np.ndarray, np.ndarray]:
     """``U, B`` with ``U = X @ B``, whose columns are orthonormal and span those of ``X``.
 
     Collinear directions become columns of zeros. Coefficients on ``U`` are
     ``U.T @ y``; ``B`` turns them and their covariance into those of ``X``.
+    Without ``standardise``, a column that is small next to the others counts
+    as zero.
     """
-    T = standardiser(X)
+    T = standardiser(X) if standardise else np.eye(X.shape[1])
     Xs = X @ T
     k = X.shape[1]
     _, found, V = np.linalg.svd(np.linalg.qr(Xs, mode="r"))
@@ -101,7 +98,7 @@ def orthonormal(X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def gram_inverse(X: np.ndarray) -> np.ndarray:
-    """A generalised inverse of ``X.T @ X`` that does not depend on large units."""
+    """A generalised inverse of ``X.T @ X`` that does not depend on the columns' units."""
     _, B = orthonormal(X)
     return B @ B.T
 
@@ -119,7 +116,7 @@ def least_squares(X: np.ndarray, y: np.ndarray) -> np.ndarray:
 
 
 class LinearRegression(linear_model.LinearRegression):
-    """scikit-learn's least squares, made independent of large units.
+    """scikit-learn's least squares, made independent of the columns' units.
 
     Recent versions drop directions below 1e-6 of the largest (``tol``), so
     next to a balance in the millions they would ignore every ordinary column.
@@ -127,7 +124,8 @@ class LinearRegression(linear_model.LinearRegression):
 
     def fit(self, X: Any, y: Any, sample_weight: Any = None) -> LinearRegression:
         X = np.asarray(X, dtype=float)
-        scale = column_scale(X - X.mean(axis=0))
+        sd = centred(X).std(axis=0)
+        scale = 1 / np.where(sd > 0, sd, 1.0)
         super().fit(X * scale, y, sample_weight)
         self.coef_ = self.coef_ * scale
         return self

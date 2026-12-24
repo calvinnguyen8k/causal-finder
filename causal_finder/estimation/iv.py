@@ -65,7 +65,8 @@ def sandwich(
     if cov_type == "HC2":
         if leverage is None:
             raise ValueError("HC2 needs the leverage of each row")
-        u2 = resid**2 / (1 - leverage)
+        spare = 1 - leverage  # 0 for a row with a coefficient to itself, which has no residual
+        u2 = np.where(spare > 1e-10, resid**2 / np.maximum(spare, 1e-10), 0.0)
     elif cov_type in ("HC0", "HC1"):
         u2 = resid**2
     else:
@@ -82,7 +83,7 @@ def ols(y: np.ndarray, X: np.ndarray, cov_type: str = "HC1", groups: np.ndarray 
     beta = U.T @ y
     resid = y - U @ beta
     cov = sandwich(U, resid, np.eye(U.shape[1]), cov_type, groups, (U**2).sum(axis=1))
-    return {"beta": B @ beta, "cov": B @ cov @ B.T, "resid": resid, "bread": B @ B.T}
+    return {"beta": B @ beta, "cov": B @ cov @ B.T, "resid": resid, "U": U, "B": B}
 
 
 def tsls(
@@ -107,7 +108,7 @@ def tsls(
     Uz, _ = orthonormal(Zf)
     T = standardiser(X)
     Xs = X @ T
-    U, B = orthonormal(Uz @ (Uz.T @ Xs))
+    U, B = orthonormal(Uz @ (Uz.T @ Xs), standardise=False)  # a small column here means weak instruments
     beta = B @ (U.T @ y)
     resid = y - Xs @ beta
     B = T @ B

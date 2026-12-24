@@ -22,6 +22,8 @@ from causal_finder.futures import ScenarioSimulator
 from causal_finder.simulate.mechanisms import Gaussian, Linear
 from causal_finder.validate import linear_sensitivity
 
+UNITS = (1e-10, 1e6, 1e8, 1e10)
+
 
 @pytest.fixture(autouse=True)
 def _quiet():
@@ -76,7 +78,7 @@ def dr_learner(f):
 )
 def test_large_units_change_nothing(estimate):
     small = estimate(world(1.0))
-    for unit in (1e6, 1e8, 1e10):
+    for unit in UNITS:
         assert estimate(world(unit)) == pytest.approx(small, rel=1e-6)
 
 
@@ -100,7 +102,7 @@ def test_an_ordinary_modifier_survives_next_to_a_large_one(learner):
     small = effects(1.0)
     act = two_covariates(1.0).frame["act"]
     assert np.polyfit(act, small[: len(act)], 1)[0] == pytest.approx(1.0, abs=0.15)
-    for unit in (1e6, 1e8, 1e10):
+    for unit in UNITS:
         assert effects(unit) == pytest.approx(small, rel=1e-6, abs=1e-6)
 
 
@@ -130,7 +132,7 @@ def test_time_series_methods():
     graph, data = panel(1.0)
     small = ScenarioSimulator(graph).fit(data)
     edges = Granger(lags=2).fit(data).graph_.edges
-    for unit in (1e6, 1e8, 1e10):
+    for unit in UNITS:
         _, large = panel(unit)
         sim = ScenarioSimulator(graph).fit(large)
         order = [p[0] for p in small.design_["y"]]
@@ -148,7 +150,7 @@ def test_lingam_pruning(method):
     y = X @ [1.0, 1.0] + rng.uniform(size=2_000)
     small = prune(y, X, method, 0.01)
     assert (small > 0.8).all()
-    for unit in (1e6, 1e8, 1e10):
+    for unit in UNITS:
         assert prune(y, X * [unit, 1.0], method, 0.01) * [unit, 1.0] == pytest.approx(small, rel=1e-6)
 
 
@@ -168,7 +170,7 @@ def test_network_regression(clustered):
         return np.concatenate([r.estimate.to_numpy(float), r.uncertainty.se.to_numpy(float)])
 
     small = effects(1.0)
-    for unit in (1e6, 1e8, 1e10):
+    for unit in UNITS:
         assert effects(unit) == pytest.approx(small, rel=1e-6)
 
 
@@ -188,7 +190,7 @@ def test_instruments_in_different_units():
         return [r.estimate, r.uncertainty.se, strength, *est.anderson_rubin(0.95).as_interval()]
 
     small = results(1.0)
-    for unit in (1e-6, 1e8, 1e10):
+    for unit in UNITS:
         assert results(unit) == pytest.approx(small, rel=1e-6)
 
 
@@ -330,3 +332,28 @@ def test_cuped_with_a_missing_group_label():
     f.loc[0, "group"] = np.nan
     some = cuped(cf.CausalData(f, outcome="y", covariates=["balance"]), groups="group").theta
     assert np.ravel(some) == pytest.approx(np.ravel(whole), rel=0.1)
+
+
+def test_a_group_of_two_customers_gives_finite_errors():
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        f = pd.DataFrame({"arm": np.repeat(["a", "b"], 200), "x": rng.normal(size=400)})
+        f["group"] = np.where(rng.random(400) < 0.5, "campaign", "holdout")
+        f.loc[f["arm"] == "b", "group"] = ["holdout"] * 2 + ["campaign"] * 198
+        f["contacted"] = np.where(f["group"] == "campaign", 1, rng.random(400) < 0.1).astype(int)
+        f["y"] = f["contacted"] + f["x"] + rng.normal(size=400)
+        est = CampaignEstimator(cf.FactorialCampaign("arm", "group", "contacted"), adjust="lin")
+        r = est.fit(cf.CausalData(f, outcome="y", covariates=["x"])).estimate()
+        assert np.isfinite(r.row("campaign effect (a), rollout")["se"])
+
+
+def test_cuped_and_sensitivity_do_not_depend_on_units():
+    def results(unit):
+        data = two_covariates(unit)
+        s = linear_sensitivity(data)
+        c = cuped(data)
+        return [s.estimate, s.se, c.variance_reduction]
+
+    small = results(1.0)
+    for unit in UNITS:
+        assert results(unit) == pytest.approx(small, rel=1e-6)
