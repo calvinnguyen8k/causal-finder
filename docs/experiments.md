@@ -113,7 +113,8 @@ clusters, per group, 95% intervals of the ITT, CACE and model effect held the
 truth in 94% to 100%. A holdout group too small for an error of its own (one
 customer, or with `adjust="lin"` no more customers than fitted coefficients)
 gets the campaign group's spread: that is an assumption, not something its data
-show. The `clusters` check warns below 20 clusters in a group.
+show. Covariates that vary only between clusters, such as a branch's size, take a
+degree of freedom each. The `clusters` check warns below 20 clusters in a group.
 
 ## When holdouts were contacted: which number decides
 

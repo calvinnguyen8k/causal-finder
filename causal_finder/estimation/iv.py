@@ -128,21 +128,29 @@ def ols(
     cov_type: str = "HC1",
     groups: np.ndarray | None = None,
     blocks: np.ndarray | None = None,
+    scale: np.ndarray | None = None,
 ) -> dict:
-    """Least squares with a robust covariance; ``X`` includes the constant."""
+    """Least squares with a robust covariance; ``X`` includes the constant.
+
+    ``scale``, with ``groups``: what to multiply each row's residual by, in
+    place of the CR1 correction.
+    """
     U, B = orthonormal(X)
     beta = U.T @ y
     yc = _centred_outcome(y)
     resid = yc - U @ (U.T @ yc)
     if np.abs(resid).max() <= 1e-12 * np.abs(yc).max():
         resid = np.zeros(len(y))  # an exact fit, up to rounding
-    return {"beta": B @ beta, "cov": _robust(U, B, resid, cov_type, groups, blocks), "resid": resid, "U": U, "B": B}
+    cov = _robust(U, B, resid, cov_type, groups, blocks, scale)
+    return {"beta": B @ beta, "cov": cov, "resid": resid, "U": U, "B": B, "scale": scale}
 
 
-def _robust(U, B, resid, cov_type, groups, blocks) -> np.ndarray:
+def _robust(U, B, resid, cov_type, groups, blocks, scale) -> np.ndarray:
     """Robust covariance of ``B @ U.T @ y``, for orthonormal ``U``."""
     if groups is None and cov_type == "HC2":
         return hc2([U @ B.T], [resid], [(U**2).sum(axis=1)], blocks)
+    if groups is not None and scale is not None:
+        resid, cov_type = resid * scale, "HC0"
     return B @ sandwich(U, resid, np.eye(U.shape[1]), cov_type, groups) @ B.T
 
 
@@ -166,6 +174,7 @@ def tsls(
     cov_type: str = "HC1",
     groups: np.ndarray | None = None,
     blocks: np.ndarray | None = None,
+    scale: np.ndarray | None = None,
 ) -> dict:
     """Two-stage least squares of ``y`` on endogenous ``D`` (n x p) and exogenous ``W`` (with the constant).
 
@@ -174,7 +183,8 @@ def tsls(
     coefficient of a column of ``D`` is NaN if ``W`` fixes it, as when everyone
     is treated, or if the instruments add nothing to ``W``. ``"HC2"`` takes
     the leverage in the second stage, which with one binary instrument gives
-    the delta method's error of the ratio; ``blocks`` as in :func:`hc2`.
+    the delta method's error of the ratio; ``blocks`` as in :func:`hc2`,
+    ``scale`` as in :func:`ols`.
     """
     D = D.reshape(len(y), -1)
     Z = Z.reshape(len(y), -1)
@@ -189,7 +199,7 @@ def tsls(
     beta = B @ (U.T @ y)
     resid = y - Xs @ beta
     B = T @ B
-    beta, cov = T @ beta, _robust(U, B, resid, cov_type, groups, blocks)
+    beta, cov = T @ beta, _robust(U, B, resid, cov_type, groups, blocks, scale)
     k = W.shape[1]
     unknown = k + np.flatnonzero((U[:, k:] == 0).all(axis=0))
     beta[unknown] = cov[unknown] = cov[:, unknown] = np.nan
@@ -198,7 +208,12 @@ def tsls(
 
 
 def first_stage(
-    d: np.ndarray, Z: np.ndarray, W: np.ndarray, cov_type: str = "HC1", groups: np.ndarray | None = None
+    d: np.ndarray,
+    Z: np.ndarray,
+    W: np.ndarray,
+    cov_type: str = "HC1",
+    groups: np.ndarray | None = None,
+    scale: np.ndarray | None = None,
 ) -> dict:
     """Coefficients of the excluded instruments on ``d`` and their robust Wald F statistic.
 
@@ -214,7 +229,7 @@ def first_stage(
     if len(d) <= m + W.shape[1] or (groups is not None and len(np.unique(groups)) <= m):
         coef[own] = least_squares(np.column_stack([Z, W]), d)[:m]
         return {"coef": coef, "cov": np.full_like(cov, np.nan), "F": 0.0, "m": len(coef)}
-    fit = ols(d, np.column_stack([Z, W]), cov_type, groups)
+    fit = ols(d, np.column_stack([Z, W]), cov_type, groups, scale=scale)
     b, V = fit["beta"][:m], fit["cov"][:m, :m]
     rounding = max(1e-12 * np.abs(_centred_outcome(d)).max(), 8 * np.finfo(float).eps * np.abs(d).max())
     b = np.where(np.abs(b) * np.abs(Z).max(axis=0) > rounding, b, 0.0)
@@ -225,6 +240,25 @@ def first_stage(
         u2 = fit["resid"] ** 2
         F = _Wald(fit["B"][:m], fit["U"], groups is not None)(b, V, u2.mean(), u2.max()) / max(m, 1)
     return {"coef": coef, "cov": cov, "F": F, "m": len(coef)}
+
+
+def between_clusters(X: np.ndarray, codes: np.ndarray) -> int:
+    """How many columns vary only between clusters: only the clusters tell their coefficients."""
+    X = X[:, np.ptp(X, axis=0) > 0]
+    first = np.unique(codes, return_index=True)[1]
+    return int((X == X[first][np.unique(codes, return_inverse=True)[1]]).all(axis=0).sum())
+
+
+def _fewest_clusters(Z: np.ndarray, groups: np.ndarray) -> int | None:
+    """The clusters at the rarest value of the binary (or one-hot) columns of ``Z``; None if there are none."""
+    columns = [Z[:, j] for j in range(Z.shape[1]) if len(np.unique(Z[:, j])) == 2]
+    if not columns:
+        return None
+    high = np.column_stack([c == c.max() for c in columns])
+    levels = [*high.T, *(~high).T]
+    if high.sum(axis=1).max() == 1 and not high.any(axis=1).all():
+        levels.append(~high.any(axis=1))  # the reference level of a categorical instrument
+    return min(len(np.unique(groups[rows])) for rows in levels)
 
 
 def _sides(Z: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
@@ -332,7 +366,8 @@ def anderson_rubin(
     own spread, and the smaller side's number gives the degrees of freedom.
     For other instruments the covariance comes from the clusters' residuals
     under the tested ``b0``, because the residuals of the regression itself
-    are too small when a few clusters decide the fit.
+    are too small when a few clusters decide the fit. Covariates that vary
+    only between clusters take a degree of freedom each.
     The test statistic is a ratio of quadratics in ``b0``: the set is solved
     exactly for one instrument and by root finding for several.
     """
@@ -347,6 +382,8 @@ def anderson_rubin(
         if sides is not None:
             per_side = np.array([len(np.unique(codes[s])) for s in sides])
             dof = per_side.min() - 1
+        used = 1 + between_clusters(W, codes)
+        dof = dof + 1 - used
     Z = Z.reshape(n, -1)
     Z = _own_part(Z, W)
     Z = Z[:, Z.any(axis=0)]  # an instrument that the covariates fix says nothing
@@ -376,7 +413,7 @@ def anderson_rubin(
             u = [v - W @ least_squares(W, v) for v in (y, d)]
             c = G * c / (G - 1 + c)  # the same test, for a covariance that is not centred on the estimate
         else:
-            u = np.array([uy, ud]) * (np.sqrt(per_side / (per_side - 1)) @ np.array(sides, dtype=float))
+            u = np.array([uy, ud]) * (np.sqrt(per_side / (per_side - used)) @ np.array(sides, dtype=float))
         scores = np.zeros((2, G, m))
         for s, v in zip(scores, u, strict=True):
             np.add.at(s, codes, (Zf @ B.T) * v[:, None])
@@ -477,8 +514,9 @@ class TwoStageLS(Estimator):
         Cluster identifier, for example the customer when one appears in
         several waves. Intervals then use the t distribution with the number
         of clusters minus 1 degrees of freedom, and the ``clusters`` check
-        warns below 40. With one binary instrument the clusters at its rarer
-        value count, and the check warns below 20.
+        warns below 40. With a binary or categorical instrument the clusters
+        at its rarest value count, and the check warns below 20. Covariates
+        that vary only between clusters are counted against them.
     weak_f : float
         First-stage F below which the instrument is called weak and the
         interval is the Anderson-Rubin set (default 10, the Staiger-Stock
@@ -540,6 +578,17 @@ class TwoStageLS(Estimator):
         self.groups_ = frame[self.cluster].to_numpy() if self.cluster is not None else None
         self.fit_ = tsls(self.y_, self.d_, Z, self.W_, self.cov_type, self.groups_)
         self.first_ = first_stage(self.d_, Z, self.W_, self.cov_type, self.groups_)
+        self.between_ = 0
+        if self.groups_ is not None:
+            self.between_ = between_clusters(self.W_, self.groups_)
+            if self.between_ and self.cov_type == "HC1":  # CR1 counts coefficients against rows
+                G = len(np.unique(self.groups_))
+                factor = (G - 1) / (G - 1 - self.between_) if G - 1 > self.between_ else np.nan
+                self.fit_["cov"] = self.fit_["cov"] * factor
+                self.first_ |= {
+                    "cov": self.first_["cov"] * factor,
+                    "F": float(np.nan_to_num(self.first_["F"] / factor)),
+                }
         self.treatment_, self.outcome_ = t, yname
         self.instruments_, self.covs_ = inst, covs
 
@@ -606,11 +655,9 @@ class TwoStageLS(Estimator):
             )
         )
         if self.groups_ is not None:
-            sides = _sides(self.Z_)
-            enough = MIN_CLUSTERS if sides is None else MIN_CLUSTERS // 2
-            G = len(np.unique(self.groups_))
-            if sides is not None:
-                G = min(len(np.unique(self.groups_[s])) for s in sides)
+            rarest = _fewest_clusters(self.Z_, self.groups_)
+            enough = MIN_CLUSTERS if rarest is None else MIN_CLUSTERS // 2
+            G = (len(np.unique(self.groups_)) if rarest is None else rarest) - self.between_
             checks.append(
                 Check(
                     "clusters",
@@ -618,7 +665,11 @@ class TwoStageLS(Estimator):
                     G,
                     threshold=enough,
                     message=f"{G} clusters"
-                    + (" at the rarer value of the instrument" if sides is not None else "")
+                    + (" at the rarest value of the instrument" if rarest is not None else "")
+                    + (
+                        f", not counting {self.between_} for covariates that vary only between them"
+                        * (self.between_ > 0)
+                    )
                     + ("; with so few, intervals can be too narrow" if G < enough else ""),
                 )
             )

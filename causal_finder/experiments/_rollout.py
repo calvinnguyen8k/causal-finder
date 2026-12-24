@@ -81,8 +81,8 @@ def check_contact_errors(value: Any, arms: list) -> dict:
 
 
 # ---------------------------------------------------------------------- estimates and their covariance
-def fit(y: np.ndarray, X: np.ndarray, cov_type: str) -> dict:
-    return ols(y, X, cov_type)
+def fit(y: np.ndarray, X: np.ndarray, cov_type: str, scale: np.ndarray | None) -> dict:
+    return ols(y, X, cov_type, scale=scale)
 
 
 def joint_covariance(fits: list[dict], cov_type: str, groups: np.ndarray | None, arms: np.ndarray) -> np.ndarray:
@@ -103,8 +103,7 @@ def joint_covariance(fits: list[dict], cov_type: str, groups: np.ndarray | None,
         U, u = f["U"], f["resid"]
         n, k = U.shape
         if codes is not None:
-            G = codes.max() + 1
-            u = u * (np.sqrt(G / (G - 1) * (n - 1) / (n - k) if n > k else np.nan) if cov_type != "HC0" else 1.0)
+            u = u * (1.0 if f["scale"] is None else f["scale"])
         elif cov_type == "HC1":
             u = u * np.sqrt(n / (n - k) if n > k else np.nan)
         s = (U * u[:, None]) @ f["B"].T

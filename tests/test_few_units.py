@@ -285,3 +285,87 @@ def test_planned_power_is_that_of_the_estimators_own_interval():
     assert formula.diagnostics["small_cells"].status == "warn" and formula.table()["power"].iloc[0] > 0.79
     simulated = power(plan, method="simulate", n_sims=300, random_state=0).table()["power"].iloc[0]
     assert 0.4 < simulated < 0.68  # 0.54 of 600 tests; the normal quantile gave 0.77
+
+
+def branch_level(g, per_group, covariates):
+    """Covariates that differ between branches only, and no effect."""
+    f = branches(g, per_group).drop(columns="x")
+    f["y"] -= 0.5 * f["d"]
+    for j in range(covariates):
+        f[f"x{j}"] = g.normal(size=4 * per_group)[f["branch"]]
+    return cf.CausalData(f, outcome="y", covariates=[f"x{j}" for j in range(covariates)])
+
+
+def test_branch_level_covariates_are_counted_against_the_branches():
+    est = CampaignEstimator(DESIGN, adjust="lin", cluster="branch")
+    reps, hits = 100, 0
+    for s in range(reps):
+        res = est.fit(branch_level(np.random.default_rng(s), 6, 4)).estimate()
+        t = res.table().loc[[f"campaign effect (a), {e}" for e in ("ITT", "CACE", "rollout")]]
+        hits += (t["ci_low"] <= 0) & (0 <= t["ci_high"])
+    assert hits.min() / reps >= 0.95 - 3 * np.sqrt(0.95 * 0.05 / reps)  # the ITT's was 0.48
+    assert res.dof["campaign effect (a), ITT"] == 1
+    with pytest.raises(ValueError, match="too few to adjust for 5 covariates"):
+        est.fit(branch_level(np.random.default_rng(0), 6, 5))
+
+
+def test_a_rare_level_of_a_categorical_instrument():
+    reps, hits = 100, 0
+    for s in range(reps):
+        g = np.random.default_rng(s)
+        f = pd.DataFrame({"b": np.repeat(np.arange(62), 20)})
+        f["z"] = np.select([f["b"] < 2, f["b"] < 32], ["c", "a"], "b")
+        f["d"] = (g.random(len(f)) < np.where(f["z"] == "c", 0.9, 0.1)).astype(int)
+        f["y"] = 0.5 * g.normal(size=62)[f["b"]] + g.normal(size=len(f)) + 0.5 * f["d"]
+        data = cf.CausalData(f, treatment="d", outcome="y")
+        res = TwoStageLS("z", covariates=(), cluster="b", interval="wald").fit(data).estimate()
+        lo, hi = res.uncertainty.ci()
+        hits += lo <= 0.5 <= hi
+    assert hits / reps >= 0.95 - 3 * np.sqrt(0.95 * 0.05 / reps)  # was 0.72
+    assert res.diagnostics["clusters"].status == "warn" and res.diagnostics["clusters"].value == 2
+
+
+def test_two_stage_least_squares_with_covariates_of_clusters():
+    g = np.random.default_rng(16)
+    y, d, z, c = clustered_instrument(g, 12, 1)
+    f = pd.DataFrame({"y": y, "d": d, "z": z[:, 0], "c": c, "own": g.normal(size=len(y)), "w": g.normal(size=12)[c]})
+    data = cf.CausalData(f, treatment="d", outcome="y")
+    own = TwoStageLS("z", ["own"], cluster="c", interval="wald").fit(data).estimate()
+    both = TwoStageLS("z", ["own", "w"], cluster="c", interval="wald").fit(data).estimate()
+    for res, dof in ((own, 11), (both, 10)):
+        lo, hi = res.uncertainty.ci()
+        assert (hi - lo) / 2 == pytest.approx(stats.t.ppf(0.975, dof) * res.uncertainty.se)
+    assert "not counting 1 for covariates" in both.diagnostics["clusters"].message
+
+
+@pytest.mark.parametrize("per_group", [3, 5])
+def test_detectable_effect_is_detected_as_often_as_said(per_group):
+    """The MDE at the true standard error, 80% power."""
+    data = branches(np.random.default_rng(0), per_group)
+    res = fit(data, cluster="branch", estimands=("itt",))
+    row = "campaign effect (a), ITT"
+    reach = res.mde().loc[row, "mde"] / res.mde().loc[row, "se"]
+    assert reach == pytest.approx(stats.t.ppf(0.975, per_group - 1) + stats.t.ppf(0.8, per_group - 1), rel=1e-4)
+    reps, found = 200, 0
+    for s in range(reps):
+        f = branches(np.random.default_rng(s), per_group)
+        f["y"] += reach * np.sqrt((0.25 + 1.16 / 20) * 2 / per_group) * f["z"] - 0.5 * f["d"]
+        found += fit(f, cluster="branch", estimands=("itt",)).row(row)["ci_low"] > 0
+    assert found / reps >= 0.8 - 3 * np.sqrt(0.8 * 0.2 / reps)  # with the normal's 2.80: 0.28 and 0.57
+
+
+def test_do_not_use_needs_one_covariate_that_is_both_far_off_and_no_accident():
+    g = np.random.default_rng(17)
+    b = np.repeat(np.arange(40), 2_000)
+    f = pd.DataFrame({"arm": np.where(b < 20, "a", "b"), "z": b % 2, "branch": b, "y": g.normal(size=len(b))})
+    f["d"] = f["z"]
+    f["region"] = (np.arange(40) % 7 == 1)[b] * 1.0  # a chance difference between few branches
+    f["age"] = g.normal(size=len(b)) + 0.07 * f["z"]  # certain, and negligible
+    data = cf.CausalData(f, outcome="y", covariates=["region", "age"])
+    res = CampaignEstimator(DESIGN, cluster="branch", estimands=("itt",)).fit(data).estimate()
+    balance = res.diagnostics["holdout_balance[a]"]
+    assert balance.status == "warn" and balance.value["p_value"] < 0.001 and balance.value["clear_smd"] < 0.1
+    assert (res.verdict()["verdict"] != "do not use").all()
+    data = cf.CausalData(f.assign(age=f["age"] + 0.2 * f["z"]), outcome="y", covariates=["region", "age"])
+    res = CampaignEstimator(DESIGN, cluster="branch", estimands=("itt",)).fit(data).estimate()
+    assert (res.verdict()["verdict"] == "do not use").all()

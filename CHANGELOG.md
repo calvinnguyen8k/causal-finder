@@ -90,6 +90,14 @@
   about 63% of tests, and balanced groups could be called "do not use". A new
   `clusters` check warns below 20 in a group, and one cluster in a group is an
   error.
+- Covariates that vary only between clusters are counted against the clusters.
+  With 6 branches per group and 4 covariates of branches, the ITT's 95% interval
+  with `adjust="lin"` held the truth in 48% of 200 simulated tests, now in 99%.
+- `CampaignResult.mde()` and the report use the t distribution too (new:
+  `CampaignResult.dof`): with 3 clusters per group, the effect they gave for 80%
+  power was found in 28% of simulated tests.
+- `CampaignResult.verdict()` says "do not use" for unbalanced groups only if one
+  covariate has both a large and a statistically clear difference.
 - Anderson-Rubin sets and Wald intervals of `TwoStageLS` were too narrow with few
   clusters: with 20 clusters and three instruments a 95% set held the truth in
   75% of simulated datasets, now in 95%; with 2 of 62 clusters at one value of a
