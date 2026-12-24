@@ -12,6 +12,7 @@ import pytest
 
 import causal_finder as cf
 from causal_finder.agents import Bernoulli, ClusterRandomization, ExposureRegression, stochastic_block
+from causal_finder.core.design import gram_inverse, is_collinear
 from causal_finder.discovery import Granger
 from causal_finder.discovery.lingam import prune
 from causal_finder.estimation import AIPW, DRLearner, RegressionAdjustment, RLearner, TwoStageLS
@@ -292,3 +293,40 @@ def test_no_first_stage_is_not_rescaled_into_one():
     r = r.estimate()
     assert r.arms["first_stage_F"].to_list() == [0.0]
     assert [c.status.value for c in r.diagnostics if c.name.startswith("first_stage")] == ["warn"]
+
+
+@pytest.mark.parametrize("eps", [1e-7, 1e-8, 1e-9, 1e-10, 0.0])
+def test_nearly_identical_covariates_leave_the_treatment_effect_alone(eps):
+    """One amount in two currencies, say, equal up to rounding."""
+    f = world(1.0)
+    f["again"] = f["balance"] + eps * np.random.default_rng(1).normal(size=len(f))
+    design = cf.FactorialCampaign("arm", "group", "contacted")
+
+    def results(covariates):
+        t = CampaignEstimator(design, adjust="lin").fit(cf.CausalData(f, outcome="y", covariates=covariates)).estimate()
+        out = list(t.table().loc[lambda t: t["causal"], ["estimate", "se"]].to_numpy().ravel())
+        data = cf.CausalData(f, treatment="contacted", outcome="y", covariates=covariates)
+        for est in (RegressionAdjustment(), TwoStageLS("z")):
+            r = est.fit(data).estimate()
+            out += [r.estimate, r.uncertainty.se]
+        return out
+
+    assert results(["balance", "again"]) == pytest.approx(results(["balance"]), rel=0.02)
+
+
+def test_more_columns_than_rows():
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(20, 30))
+    assert X @ gram_inverse(X) @ X.T @ X == pytest.approx(X)
+    assert is_collinear(X) and not is_collinear(X[:, :10])
+    f = pd.DataFrame(X, columns=[f"x{i}" for i in range(30)]).assign(t=np.arange(20) % 2, y=X[:, 0])
+    with pytest.raises(ValueError, match="collinear"):
+        linear_sensitivity(cf.CausalData(f, treatment="t", outcome="y", covariates=[f"x{i}" for i in range(30)]))
+
+
+def test_cuped_with_a_missing_group_label():
+    f = world(1.0)
+    whole = cuped(cf.CausalData(f, outcome="y", covariates=["balance"]), groups="group").theta
+    f.loc[0, "group"] = np.nan
+    some = cuped(cf.CausalData(f, outcome="y", covariates=["balance"]), groups="group").theta
+    assert np.ravel(some) == pytest.approx(np.ravel(whole), rel=0.1)

@@ -30,7 +30,7 @@ import pandas as pd
 from scipy import optimize, stats
 
 from ..core.data import CausalData
-from ..core.design import design_matrix, gram_inverse, is_collinear, least_squares, standardiser
+from ..core.design import design_matrix, gram_inverse, is_collinear, orthonormal
 from ..core.exceptions import NotIdentified
 from ..core.graph import Graph
 from ..core.identify import identify
@@ -106,10 +106,10 @@ def robustness_value(t: float, dof: int, q: float = 1.0, alpha: float | None = N
 
 
 def _ols(y: np.ndarray, X: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
-    beta = least_squares(X, y)
-    resid = y - X @ beta
-    dof = len(y) - np.linalg.matrix_rank(X @ standardiser(X))
-    return beta, resid, dof
+    U, B = orthonormal(X)
+    coef = U.T @ y
+    rank = int((U != 0).any(axis=0).sum())
+    return B @ coef, y - U @ coef, len(y) - rank
 
 
 def _partial_r2(y: np.ndarray, full: np.ndarray, cols: Sequence[int]) -> float:

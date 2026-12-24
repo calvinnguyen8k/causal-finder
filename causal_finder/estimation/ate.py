@@ -28,7 +28,7 @@ import numpy as np
 from ..core.base import Estimator
 from ..core.crossfit import predict_out_of_fold
 from ..core.data import CausalData
-from ..core.design import gram_inverse, is_collinear, standardiser
+from ..core.design import gram_inverse, is_collinear, least_squares, standardiser
 from ..core.graph import Graph
 from ..core.query import ATE, Query
 from ..core.random import check_random_state
@@ -131,9 +131,8 @@ class RegressionAdjustment(Estimator):
                 )
             if is_collinear(Zk):
                 self.rank_deficient_.append(prep.arms[k])
-            Ginv = gram_inverse(Zk)
-            self.coef_[k] = Ginv @ Zk.T @ prep.y[m]
-            self.bread_[k] = Ginv
+            self.coef_[k] = least_squares(Zk, prep.y[m])
+            self.bread_[k] = gram_inverse(Zk)
         self.Z_ = Z
         self.prep_ = prep
 

@@ -30,7 +30,7 @@ from scipy import optimize, stats
 
 from ..core.base import Estimator
 from ..core.data import CausalData
-from ..core.design import design_matrix, gram_inverse, least_squares, standardiser
+from ..core.design import design_matrix, least_squares, orthonormal, standardiser
 from ..core.graph import Graph
 from ..core.query import ATE, Query
 from ..core.result import Assumption, Check, Diagnostics, EffectResult, Result, Uncertainty
@@ -78,14 +78,11 @@ def sandwich(
 
 def ols(y: np.ndarray, X: np.ndarray, cov_type: str = "HC1", groups: np.ndarray | None = None) -> dict:
     """Least squares with a robust covariance; ``X`` includes the constant."""
-    T = standardiser(X)
-    Xs = X @ T
-    bread = gram_inverse(Xs)
-    beta = bread @ Xs.T @ y
-    resid = y - Xs @ beta
-    lev = np.einsum("ij,jk,ik->i", Xs, bread, Xs) if cov_type == "HC2" and groups is None else None
-    cov = sandwich(Xs, resid, bread, cov_type, groups, lev)
-    return {"beta": T @ beta, "cov": T @ cov @ T.T, "resid": resid, "bread": T @ bread @ T.T}
+    U, B = orthonormal(X)
+    beta = U.T @ y
+    resid = y - U @ beta
+    cov = sandwich(U, resid, np.eye(U.shape[1]), cov_type, groups, (U**2).sum(axis=1))
+    return {"beta": B @ beta, "cov": B @ cov @ B.T, "resid": resid, "bread": B @ B.T}
 
 
 def tsls(
@@ -107,15 +104,15 @@ def tsls(
         raise ValueError("need at least as many instruments as endogenous variables")
     X = np.column_stack([D, W])
     Zf = np.column_stack([Z, W])
-    Zs = Zf @ standardiser(Zf)
+    Uz, _ = orthonormal(Zf)
     T = standardiser(X)
     Xs = X @ T
-    Xh = Zs @ (gram_inverse(Zs) @ Zs.T @ Xs)
-    bread = gram_inverse(Xh)
-    beta = bread @ Xh.T @ y
+    U, B = orthonormal(Uz @ (Uz.T @ Xs))
+    beta = B @ (U.T @ y)
     resid = y - Xs @ beta
-    cov = sandwich(Xh, resid, bread, cov_type, groups)
-    return {"beta": T @ beta, "cov": T @ cov @ T.T, "resid": resid}
+    B = T @ B
+    cov = sandwich(U, resid, np.eye(U.shape[1]), cov_type, groups)
+    return {"beta": T @ beta, "cov": B @ cov @ B.T, "resid": resid}
 
 
 def first_stage(
@@ -202,13 +199,11 @@ def anderson_rubin(
     m = Z.shape[1]
     Zf = np.column_stack([Z, W])
     k = Zf.shape[1]
-    T = standardiser(Zf)
-    Zf = Zf @ T
-    bread = gram_inverse(Zf)
-    a = (T @ bread @ Zf.T @ y)[:m]
-    b = (T @ bread @ Zf.T @ d)[:m]
-    uy = y - Zf @ (bread @ Zf.T @ y)
-    ud = d - Zf @ (bread @ Zf.T @ d)
+    Zf, B = orthonormal(Zf)
+    B = B[:m]
+    a, b = B @ (Zf.T @ y), B @ (Zf.T @ d)
+    uy = y - Zf @ (Zf.T @ y)
+    ud = d - Zf @ (Zf.T @ d)
 
     def meat_cov(u1, u2):
         if groups is not None:
@@ -224,7 +219,7 @@ def anderson_rubin(
             meat = (Zf * (u1 * u2)[:, None]).T @ Zf
             if cov_type == "HC1":
                 meat *= n / (n - k)
-        return (T @ bread @ meat @ bread @ T.T)[:m, :m]
+        return B @ meat @ B.T
 
     Vyy, Vdd = meat_cov(uy, uy), meat_cov(ud, ud)
     Vyd = meat_cov(uy, ud)

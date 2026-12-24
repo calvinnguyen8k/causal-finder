@@ -46,8 +46,9 @@ def design_matrix(data: CausalData, columns: Iterable[Hashable]) -> tuple[np.nda
 
 #: A column whose spread is below this share of its size is constant; the rest is rounding.
 _ROUNDING = 1e-12
-#: A direction of a standardised design below this share of the largest counts as collinear.
-_COLLINEAR = 1e-10
+#: A direction of a standardised design below this share of the largest counts as collinear. A smaller share
+#: would keep directions whose squares, about 1e15 times the others', leave no digits for the others.
+_COLLINEAR = 3e-8
 
 
 def column_scale(X: np.ndarray) -> np.ndarray:
@@ -58,7 +59,7 @@ def column_scale(X: np.ndarray) -> np.ndarray:
 def centred(X: np.ndarray) -> np.ndarray:
     """``X`` minus its column means; a constant column becomes exactly 0, not rounding noise."""
     Xc = X - X.mean(axis=0)
-    return np.where(np.abs(Xc).max(axis=0) > _ROUNDING * np.abs(X).max(axis=0), Xc, 0.0)
+    return np.where(np.abs(Xc).max(axis=0, initial=0) > _ROUNDING * np.abs(X).max(axis=0, initial=0), Xc, 0.0)
 
 
 def standardiser(X: np.ndarray) -> np.ndarray:
@@ -83,30 +84,38 @@ def standardiser(X: np.ndarray) -> np.ndarray:
     return T * np.where(noise, 0.0, column_scale(Xc))
 
 
-def _axes(X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Singular values and right singular vectors of a standardised design."""
-    return np.linalg.svd(np.linalg.qr(X, mode="r"))[1:]
+def orthonormal(X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``U, B`` with ``U = X @ B``, whose columns are orthonormal and span those of ``X``.
+
+    Collinear directions become columns of zeros. Coefficients on ``U`` are
+    ``U.T @ y``; ``B`` turns them and their covariance into those of ``X``.
+    """
+    T = standardiser(X)
+    Xs = X @ T
+    k = X.shape[1]
+    _, found, V = np.linalg.svd(np.linalg.qr(Xs, mode="r"))
+    s = np.zeros(k)  # fewer values than columns if there are fewer rows
+    s[: len(found)] = found
+    A = V.T / np.where(s > _COLLINEAR * s.max(initial=0.0), s, np.inf)
+    return Xs @ A, T @ A
 
 
 def gram_inverse(X: np.ndarray) -> np.ndarray:
-    """Pseudo-inverse of ``X.T @ X`` that does not depend on large units."""
-    T = standardiser(X)
-    s, V = _axes(X @ T)
-    keep = s > _COLLINEAR * s.max(initial=0.0)
-    A = T @ V[keep].T / s[keep]
-    return A @ A.T
+    """A generalised inverse of ``X.T @ X`` that does not depend on large units."""
+    _, B = orthonormal(X)
+    return B @ B.T
 
 
 def is_collinear(X: np.ndarray) -> bool:
-    """Whether a column is a combination of the others, by the cutoff of :func:`gram_inverse`."""
-    s, _ = _axes(X @ standardiser(X))
-    return bool(s[-1] <= _COLLINEAR * s[0])
+    """Whether a column is a combination of the others, by the cutoff of :func:`orthonormal`."""
+    U, _ = orthonormal(X)
+    return bool((U == 0).all(axis=0).any())
 
 
 def least_squares(X: np.ndarray, y: np.ndarray) -> np.ndarray:
     """Coefficients of ``y`` on ``X``, accurate next to columns with large units."""
-    T = standardiser(X)
-    return T @ np.linalg.lstsq(X @ T, y, rcond=None)[0]
+    U, B = orthonormal(X)
+    return B @ (U.T @ y)
 
 
 class LinearRegression(linear_model.LinearRegression):
