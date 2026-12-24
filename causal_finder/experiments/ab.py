@@ -120,6 +120,10 @@ def _check_metric(m: Metric | Ratio) -> None:
     size = m.relative_margin if m.margin is None else m.margin
     if size is not None and not (np.isfinite(size) and size > 0):
         raise ValueError(f"{m.name}: a margin is a positive number, the largest harm you would accept")
+    if m.better == "higher" and (m.relative_margin or 0) >= 1:
+        raise ValueError(
+            f"{m.name}: relative_margin is a share of the control value, 0.05 for 5%; 1 accepts losing it all"
+        )
 
 
 @dataclass(frozen=True)
@@ -859,13 +863,8 @@ class ABTest(Estimator):
 
     def _effect(self, idx: tuple[int, ...], v: int, level: float | None = None) -> dict[str, float]:
         a, va, b, vb = self._compare(idx, v)
-        dist = stats.t(self._dof(va, vb, v))
-        q = dist.ppf(0.5 + (self.level if level is None else level) / 2)
+        q = stats.t(self._dof(va, vb, v)).ppf(0.5 + (self.level if level is None else level) / 2)
         est, se = b - a, float(np.sqrt(va + vb))
-        p = float(2 * dist.sf(abs(est) / se)) if se > 0 else float("nan")
-        if se > 0:
-            same = self._equal_spread(va, vb, v)
-            p = np.maximum(p, float(2 * stats.t(self._dof(*same, v)).sf(abs(est) / np.sqrt(sum(same)))))
         lift = lift_se = float("nan")
         if a != 0:
             lift, lift_se = est / abs(a), float(np.sqrt(vb + va * (b / a) ** 2) / abs(a))
@@ -876,11 +875,20 @@ class ABTest(Estimator):
             "se": se,
             "ci_low": est - q * se,
             "ci_high": est + q * se,
-            "p_value": p,
+            "p_value": self._p_value(est, va, vb, v),
             "lift": lift,
             "lift_ci_low": lift - q * lift_se,
             "lift_ci_high": lift + q * lift_se,
         }
+
+    def _p_value(self, difference: float, va: float, vb: float, v: int, n_coef: int | None = None) -> float:
+        """The larger p-value of Welch's t test and Student's, which assumes equal spread."""
+        if not va + vb > 0:
+            return float("nan")
+        tests = ((va, vb), self._equal_spread(va, vb, v))
+        return max(
+            float(2 * stats.t(self._dof(x, y, v, n_coef)).sf(abs(difference) / np.sqrt(x + y))) for x, y in tests
+        )
 
     def _equal_spread(self, va: float, vb: float, v: int) -> tuple[float, float]:
         """The two variances if every customer had the same spread, as in Student's t test.
@@ -922,8 +930,7 @@ class ABTest(Estimator):
         p_values = []
         for j in range(self.X_.shape[1]):
             a, va, b, vb = self._compare((j,), v, means)
-            t = abs(b - a) / np.sqrt(va + vb) if va + vb > 0 else 0.0
-            p_values.append(2 * stats.t(self._dof(va, vb, v, n_coef=1)).sf(t))
+            p_values.append(1.0 if va + vb == 0 else self._p_value(b - a, va, vb, v, n_coef=1))
         p_values = np.nan_to_num(p_values, nan=0.0) * len(p_values)  # Bonferroni over the covariates
         p = min(1.0, float(p_values.min()))
         bad = p < self.srm_alpha

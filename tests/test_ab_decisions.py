@@ -350,7 +350,13 @@ def test_a_broken_test_is_not_used():
 
 # --------------------------------------------------------------------------- refusals
 def test_guardrails_need_a_margin_and_only_guardrails_have_one():
-    for kw in ({"margin": 0.0}, {"margin": -1}, {"margin": 0.1, "relative_margin": 0.1}, {"better": "up"}):
+    for kw in (
+        {"margin": 0.0},
+        {"margin": -1},
+        {"relative_margin": 5},
+        {"margin": 0.1, "relative_margin": 0.1},
+        {"better": "up"},
+    ):
         with pytest.raises(ValueError):
             Metric("converted", **kw)
         with pytest.raises(ValueError):
@@ -511,6 +517,19 @@ def test_balance_needs_one_covariate_that_is_both_clear_and_large():
     assert verdict(res)[0] != "do not use"
     res = run(f.assign(clear=f["clear"] + 0.5 * offer), cluster="branch", covariates=["large", "clear"])
     assert verdict(res)[0] == "do not use"
+
+
+@pytest.mark.slow
+def test_a_sound_uneven_test_is_not_thrown_away():
+    """Randomised 95/5, with spending that 5% of the customers have as covariate; Welch's test alone: 8%."""
+    rng, reps = np.random.default_rng(0), 1_000
+    f = pd.DataFrame({"variant": np.repeat(["control", "offer"], [1_900, 100])})
+    f["converted"] = rng.integers(0, 2, 2_000)
+    thrown_away = 0
+    for _ in range(reps):
+        f["spend"] = rng.gamma(2, 50, 2_000) * (rng.random(2_000) < 0.05)
+        thrown_away += verdict(run(f, covariates=["spend"]))[0] == "do not use"
+    assert thrown_away / reps <= 0.005
 
 
 def test_groups_that_never_overlap_are_not_used():
