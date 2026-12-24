@@ -739,3 +739,42 @@ def test_one_dominant_cluster_and_any_instrument(cov_type, m):
         lo, hi = est.estimate().ci(0.95) if m < 2 else (-1, 1)
         hits += (lo <= 0 <= hi) and (m == 0 or est.anderson_rubin().contains(0.0))
     assert hits / reps >= 0.95 - 3 * np.sqrt(0.95 * 0.05 / reps)  # were 0.58, 0.79 and 0.88
+
+
+def test_a_dominant_cluster_does_not_make_a_useless_instrument_strong():
+    size = np.tile(np.r_[1_000, np.full(24, 20)], 2)
+    c, reps, strong = np.repeat(np.arange(50), size), 100, 0
+    for s in range(reps):
+        g = np.random.default_rng(s)
+        f = pd.DataFrame({"c": c, "z": (c < 25).astype(int), "d": g.normal(size=50)[c] + g.normal(size=len(c))})
+        f["y"] = g.normal(size=len(c))
+        res = TwoStageLS("z", (), cluster="c").fit(cf.CausalData(f, treatment="d", outcome="y")).estimate()
+        strong += res.diagnostics["first_stage"].status == "pass"
+    assert strong <= 5  # was 31%
+
+
+def test_an_irrelevant_covariate_changes_little_with_two_clusters_on_a_side():
+    g = np.random.default_rng(31)
+    c = np.repeat(np.arange(42), np.r_[200, 200, np.full(40, 20)])
+    W = np.ones((len(c), 1))
+    z = (c >= 2).astype(float)
+    d = z + 0.1 * g.normal(size=len(c))
+    y = d + 0.05 * g.normal(size=42)[c] + 0.1 * g.normal(size=len(c))
+    ends = [
+        anderson_rubin(y, d, z, w, groups=c).as_interval() for w in (W, np.column_stack([W, g.normal(size=len(c))]))
+    ]
+    assert np.isfinite(ends).all() and np.ptp(ends[1]) == pytest.approx(np.ptp(ends[0]), rel=0.2)
+
+
+def test_ab_test_charges_covariates_within_clusters_to_the_rows():
+    size = np.tile(np.r_[1_000, np.full(11, 20)], 2)
+    c, g = np.repeat(np.arange(24), size), np.random.default_rng(32)
+    names = [f"x{j}" for j in range(9)]
+    f = pd.DataFrame(g.normal(size=(len(c), 9)), columns=names).assign(c=c, group=np.where(c < 12, "old", "new"))
+    f["y"] = 0.3 * g.normal(size=24)[c] + g.normal(size=len(c))
+    data = cf.CausalData(f, covariates=names)
+    width = []
+    for adjust in (None, "lin"):
+        row = ABTest("group", "old", [Metric("y")], cluster="c", adjust=adjust).fit(data).estimate().table().iloc[0]
+        width.append(row["ci_high"] - row["ci_low"])
+    assert width[1] < 1.5 * width[0]  # was 1,900 times

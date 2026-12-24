@@ -326,7 +326,7 @@ def _side_scale(
         factor, free = cluster_factors(codes[side])
         left = (k - used) / (k - 1)
         scale[side] = np.sqrt(factor / left)
-        dof.append(free * left)
+        dof.append(max(free * left, 1.0))
         var.append(1 / (free + 1))
     return scale, min(dof), sum(var) ** 2 / sum(v**2 / k for v, k in zip(var, dof, strict=True))
 
@@ -671,6 +671,7 @@ class TwoStageLS(Estimator):
         self.groups_ = cluster_codes(frame, self.cluster) if self.cluster is not None else None
         self.fit_ = tsls(self.y_, self.d_, Z, self.W_, self.cov_type, self.groups_)
         self.first_ = first_stage(self.d_, Z, self.W_, self.cov_type, self.groups_)
+        self.strength_ = self.first_["F"]
         self.reach_ = 1.0  # how much wider the interval is than its standard error says
         if self.groups_ is not None:
             own = _own_part(Z, self.W_)
@@ -682,8 +683,8 @@ class TwoStageLS(Estimator):
             if taken and self.cov_type == "HC1":  # CR1 counts coefficients against rows
                 factor = (G - 1) / (G - 1 - taken) if G - 1 > taken else np.nan
                 self.fit_["cov"] = self.fit_["cov"] * factor
-                F = 0.0 if np.isnan(factor) else self.first_["F"] / factor
-                self.first_ |= {"cov": self.first_["cov"] * factor, "F": F}
+                self.strength_ = 0.0 if np.isnan(factor) else self.first_["F"] / factor
+                self.first_ |= {"cov": self.first_["cov"] * factor, "F": self.strength_}
             # clusters of unequal size: the interval of a binary instrument corrects each side's residuals by cluster
             side = _side_scale(Z, self.groups_, whole, self.W_)
             self.dof_ = self.clusters_ - 1
@@ -691,6 +692,8 @@ class TwoStageLS(Estimator):
                 self.dof_ = min(max(self.dof_, 1.0), side[2])
                 fair = tsls(self.y_, self.d_, Z, self.W_, "HC1", self.groups_, scale=side[0])["cov"][0, 0]
                 self.reach_ = float(np.sqrt(max(1.0, fair / self.fit_["cov"][0, 0])))
+                fair = first_stage(self.d_, Z, self.W_, "HC1", self.groups_, side[0])["F"]
+                self.strength_ = min(self.strength_, fair)
         self.treatment_, self.outcome_ = t, yname
         self.instruments_, self.covs_ = inst, covs
 
@@ -726,7 +729,7 @@ class TwoStageLS(Estimator):
         coef = float(self.fit_["beta"][0])
         se = float(np.sqrt(self.fit_["cov"][0, 0]))
         est = coef * delta
-        F = self.first_["F"]
+        F = self.strength_
         weak = F < self.weak_f
         # with few or very unequal clusters, only the interval of a binary instrument is corrected for them. The set of
         # one instrument is the better choice for others; that of several can be empty, for other reasons

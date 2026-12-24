@@ -39,7 +39,7 @@ from ..core.design import HistGradientBoostingRegressor, design_matrix
 from ..core.graph import Graph
 from ..core.query import ABEffects, Query
 from ..core.result import Assumption, Check, Diagnostics, Result, Status, _jsonable
-from ..estimation.iv import cluster_factors, hc2
+from ..estimation.iv import between_clusters, cluster_factors, hc2
 from ..validate.balance import SMD_THRESHOLD, balance_check, standardized_mean_differences
 from ..validate.multiplicity import adjust
 from .cuped import fill_missing
@@ -239,7 +239,7 @@ class _Means:
 
     mean: np.ndarray
     cov: np.ndarray
-    n_coef: int = 1
+    n_coef: float = 1  # with clusters, those that the clusters tell
 
     def value(self, idx: tuple[int, ...]) -> tuple[float, float]:
         """Value and variance of a metric: a mean, or a ratio of two means by the delta method."""
@@ -569,13 +569,17 @@ class ABTest(Estimator):
                     resid[:, j] = np.nan  # the covariates explain it exactly: what is left is rounding, not an error
             if self.cluster_ is None:
                 V = hc2(np.hsplit(weights, Y.shape[1]), list(resid.T), list(leverage.T))
-            else:  # counts each coefficient against the clusters: exact for covariates that vary only between them
-                k = np.array([D.shape[1] for D in designs])
-                more = np.sqrt(self.factors_[rows, None] * (self.size_[g] - 1) / (self.size_[g] - k))
+                k = max(D.shape[1] for D in designs)
+            else:  # counts each coefficient against the clusters as far as only they tell it, and else against the rows
+                codes = pd.factorize(self.cluster_[rows])[0]
+                own = np.array([1 + between_clusters(D[rows][:, 1:], codes) for D in designs])
+                rest = np.array([D.shape[1] for D in designs]) - own
+                more = (self.size_[g] - 1) / (self.size_[g] - own) * (rows.sum() - 1) / (rows.sum() - 1 - rest)
+                more, k = np.sqrt(self.factors_[rows, None] * more), own.max()
                 scores = np.zeros((self.cluster_.max() + 1, Y.shape[1]))
                 np.add.at(scores, self.cluster_[rows], weights * resid * more)
                 V = scores.T @ scores
-            out.append(_Means(mean, V, max(D.shape[1] for D in designs)))
+            out.append(_Means(mean, V, k))
         return out
 
     # ------------------------------------------------------------------ estimate
@@ -893,8 +897,8 @@ class ABTest(Estimator):
     def _free(self, v: int, n_coef: int | None) -> np.ndarray:
         """Degrees of freedom of the control group and of variant ``v``."""
         size, worth = self.size_[[0, v]], self.worth_[[0, v]]
-        free = size - (self.means_[0].n_coef if n_coef is None else n_coef)
-        return free if self.cluster_ is None else free * (worth - 1) / (size - 1)
+        free = size - ([self.means_[g].n_coef for g in (0, v)] if n_coef is None else n_coef)
+        return free if self.cluster_ is None else np.maximum(free * (worth - 1) / (size - 1), 1.0)
 
     def _effect(self, idx: tuple[int, ...], v: int, level: float | None = None) -> dict[str, float]:
         a, va, b, vb = self._compare(idx, v)

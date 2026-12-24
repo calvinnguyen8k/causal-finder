@@ -449,11 +449,11 @@ class CampaignEstimator(Estimator):
         """
         slopes = slopes or self.groups_ is not None
         dof = [
-            self.free_[cell] * (1 - self.slopes_[cell] * slopes / (k - 1))
+            max(self.free_[cell] * left, 1.0)
             for cell, k in self.units_.items()
-            if cell[0] in arms and k > 1
+            if cell[0] in arms and k > 1 and (left := 1 - self.slopes_[cell] * slopes / (k - 1)) > 0
         ]
-        return min((d for d in dof if d > 0), default=np.nan)
+        return min(dof, default=np.nan)
 
     def _scale(self, slopes: bool) -> np.ndarray | None:
         """With clusters: what makes each residual count its group's clusters, less the coefficients they tell."""
