@@ -523,12 +523,17 @@ def one_big(g, sides, rest=19, big=400):
 
 
 def test_one_very_large_cluster_in_the_campaign():
-    reps, hits = 100, 0
+    reps, hits, unusable = 100, 0, 0
     for s in range(reps):
         f = one_big(np.random.default_rng(s), 4)
-        res = CampaignEstimator(DESIGN, cluster="branch").fit(cf.CausalData(f, outcome="y")).estimate()
-        t = res.table().loc[["campaign effect (a), ITT", "campaign effect (a), CACE", "model effect (b - a), ITT"]]
-        hits += (t["ci_low"] <= [0.4, 0.5, 0.0]) & ([0.4, 0.5, 0.0] <= t["ci_high"])
+        f["x"] = np.random.default_rng(1000 + s).normal(size=f["branch"].max() + 1)[f["branch"]]
+        res = fit(f, cluster="branch")
+        rows = ["campaign effect (a), ITT", "campaign effect (a), CACE", "model effect (b - a), ITT"]
+        t = res.table().loc[[*rows, "selection difference (b - a), holdouts", "campaign groups (b - a)"]]
+        truth = [0.4, 0.5, 0.0, 0.0, 0.0]
+        hits += (t["ci_low"] <= truth) & (truth <= t["ci_high"])
+        unusable += (res.verdict()["verdict"] == "do not use").any()
+    assert unusable <= 2  # was 27% of rows with a branch of 1,000
     assert hits.min() / reps >= 0.95 - 3 * np.sqrt(0.95 * 0.05 / reps)  # the ITT's was 0.76
     assert res.diagnostics["clusters"].status == "warn"
     assert res.diagnostics["clusters"].value["effective"] < 4
@@ -584,3 +589,18 @@ def test_planner_warns_about_small_groups_for_yes_no_outcomes():
     assert power(plan).diagnostics["small_cells"].status == "warn"
     large = CampaignPlan({"a": 480}, outcome="binary", baseline=0.5, effect=0.0, holdout_share=0.5)
     assert power(large).diagnostics["small_cells"].status == "pass"
+
+
+def test_covariates_of_clusters_are_charged_once():
+    g = np.random.default_rng(26)
+    f = branches(g, 3)  # 6 branches on each side
+    for j in range(3):
+        f[f"w{j}"] = g.normal(size=12)[f["branch"]]
+    data = cf.CausalData(f, treatment="d", outcome="y")
+    est = TwoStageLS("z", ["w0", "w1", "w2"], cluster="branch", interval="wald").fit(data)
+    lo, hi = est.estimate().ci(0.95)
+    # 6 clusters a side, less a constant and 3 covariates, against 12 less 1
+    G, n = 12, len(f)
+    plain = est.fit_["cov"][0, 0] * (G - 1 - 3) / (G - 1) * (G - 1) / G * (n - 5) / (n - 1)
+    half = stats.t.ppf(0.975, est.dof_) * np.sqrt(plain * 6 / 2)
+    assert (hi - lo) / 2 == pytest.approx(half, rel=1e-6)

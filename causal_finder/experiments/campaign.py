@@ -868,22 +868,26 @@ class CampaignEstimator(Estimator):
         return note if self.exact_records_ else note + " and the missing or doubtful contact records"
 
     # ------------------------------------------------------------------ comparisons
-    def _spread(self, v: np.ndarray, a: np.ndarray, b: np.ndarray) -> tuple[int, int, float, float, float]:
+    def _spread(self, v: np.ndarray, a: np.ndarray, b: np.ndarray) -> tuple[float, float, float, float, float]:
         """Of the means of ``v`` among rows ``a`` and ``b``: independent units, variances and covariance.
 
-        The units are customers or clusters. One unit does not show how much
+        The units are customers or clusters, of which unequal ones count as
+        fewer (see ``cluster_factors``). One unit does not show how much
         units differ: its variance is NaN.
         """
         counts, sums = [], []
         for side in (a, b):
             dev = (v[side] - v[side].mean()) / side.sum()
-            if self.groups_ is None:
-                k = len(dev)
-            else:
-                k = int(np.count_nonzero(np.bincount(self.groups_[side])))
+            k = len(dev) if self.groups_ is None else len(np.unique(self.groups_[side]))
+            factor = k / (k - 1) if k > 1 else np.nan
+            if self.groups_ is not None and k > 1:
+                factor, free = cluster_factors(pd.factorize(self.groups_[side])[0])
+                k = free + 1
+            dev = dev * np.sqrt(factor)
+            if self.groups_ is not None:
                 dev = np.bincount(self.groups_[side], dev, self.groups_.max() + 1)
             counts.append(k)
-            sums.append(dev * np.sqrt(k / (k - 1) if k > 1 else np.nan))
+            sums.append(dev)
         cov = 0.0 if self.groups_ is None else float(sums[0] @ sums[1])
         return *counts, float(sums[0] @ sums[0]), float(sums[1] @ sums[1]), cov
 
@@ -894,7 +898,7 @@ class CampaignEstimator(Estimator):
         return float(v[a].mean() - v[b].mean()), *self._welch(*self._spread(v, a, b))
 
     @staticmethod
-    def _welch(ka: int, kb: int, va: float, vb: float, cov: float) -> tuple[float, float]:
+    def _welch(ka: float, kb: float, va: float, vb: float, cov: float) -> tuple[float, float]:
         """Error of the difference and degrees of freedom."""
         dof = (va + vb) ** 2 / (va**2 / (ka - 1) + vb**2 / (kb - 1)) if va + vb > 0 else np.inf
         return float(np.sqrt(max(va + vb - 2 * cov, 0.0))), float(dof)

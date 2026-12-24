@@ -653,6 +653,11 @@ class TwoStageLS(Estimator):
                 taken = between_clusters(self.W_, self.groups_)
             worth = min(_effective_clusters(decides, self.groups_), cluster_factors(self.groups_)[1] + 1)
             self.clusters_ = worth - taken
+            if taken and self.cov_type == "HC1":  # CR1 counts coefficients against rows
+                factor = (G - 1) / (G - 1 - taken) if G - 1 > taken else np.nan
+                self.fit_["cov"] = self.fit_["cov"] * factor
+                F = 0.0 if np.isnan(factor) else self.first_["F"] / factor
+                self.first_ |= {"cov": self.first_["cov"] * factor, "F": F}
             # clusters of unequal size: the interval of a binary instrument corrects each side's residuals by cluster
             side = _side_scale(Z, self.groups_, 1.0 + taken) if self.cov_type == "HC1" else None
             self.dof_ = self.clusters_ - 1
@@ -660,11 +665,6 @@ class TwoStageLS(Estimator):
                 self.dof_ = max(self.dof_, 1.0)
                 fair = tsls(self.y_, self.d_, Z, self.W_, "HC1", self.groups_, scale=side[0])["cov"][0, 0]
                 self.reach_ = float(np.sqrt(max(1.0, fair / self.fit_["cov"][0, 0])))
-            if taken and self.cov_type == "HC1":  # CR1 counts coefficients against rows
-                factor = (G - 1) / (G - 1 - taken) if G - 1 > taken else np.nan
-                self.fit_["cov"] = self.fit_["cov"] * factor
-                F = 0.0 if np.isnan(factor) else self.first_["F"] / factor
-                self.first_ |= {"cov": self.first_["cov"] * factor, "F": F}
         self.treatment_, self.outcome_ = t, yname
         self.instruments_, self.covs_ = inst, covs
 
