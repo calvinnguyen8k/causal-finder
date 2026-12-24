@@ -10,6 +10,7 @@ import warnings
 import numpy as np
 import pandas as pd
 import pytest
+from scipy import stats
 
 import causal_finder as cf
 from causal_finder.experiments import ABTest, CampaignEstimator, Metric, Ratio
@@ -106,7 +107,10 @@ def test_means_match_statsmodels():
             row = res.row("fees", g)
             assert row["estimate"] == pytest.approx(ref.params[j], rel=1e-8)
             assert row["se"] == pytest.approx(ref.bse[j], rel=1e-8)
-            assert row["p_value"] == pytest.approx(ref.pvalues[j], rel=1e-6)
+            if adjust is None:  # the more careful of Welch's and Student's t test
+                fees = [f.loc[f["variant"] == v, "fees"] for v in (g, "control")]
+                p = [stats.ttest_ind(*fees, equal_var=equal).pvalue for equal in (False, True)]
+                assert row["p_value"] == pytest.approx(max(p), rel=1e-3)
 
 
 @pytest.mark.reference
@@ -114,7 +118,7 @@ def test_ratio_matches_tea_tasting():
     tt = pytest.importorskip("tea_tasting")
     f = ab_test(n=5_000, lifts={"offer": {"fee": 0.1}}, random_state=4).data.frame
     f["variant"] = (f["variant"] == "offer").astype(int)
-    metric = tt.RatioOfMeans("fees", "transactions", use_t=False, equal_var=False)
+    metric = tt.RatioOfMeans("fees", "transactions", use_t=True, equal_var=False)
     ref = tt.Experiment(m=metric).analyze(f[["variant", "fees", "transactions"]])["m"]
     row = run(f, [FEE], control=0).row(FEE.name, 1)
     assert row["estimate"] == pytest.approx(ref.effect_size, rel=1e-8)

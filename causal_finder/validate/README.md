@@ -1,6 +1,6 @@
 # `causal_finder.validate`: check whether an estimate can be trusted
 
-Four kinds of check:
+Five kinds of check:
 
 | Question | Tools |
 |---|---|
@@ -8,6 +8,7 @@ Four kinds of check:
 | Does the estimator find effects where there are none, or hinge on a few rows? | [`refute`](#refute) and the four refuters |
 | Do treated and control units overlap, and are covariates balanced? | [`overlap_checks`](#overlap-and-balance), [`overlap_weights`](#overlap-and-balance), [`effective_sample_size`](#overlap-and-balance), [`standardized_mean_differences`](#overlap-and-balance), [`balance_check`](#overlap-and-balance) |
 | Do the intervals cover the truth as often as they claim? | [`coverage_study`](#coverage_study), [`binomial_band`](#binomial_band) |
+| Which of many tested effects are findings, and which are luck? | [`adjust`](#adjust) |
 
 The estimators already run the overlap and balance checks and put them in
 `result.diagnostics`; the functions here are for your own estimators and for
@@ -270,3 +271,35 @@ from causal_finder import validate
 
 print(validate.binomial_band(500, level=0.95))    # about (0.924, 0.974)
 ```
+
+---
+
+## Many tests at once
+
+### adjust
+
+With 10 independent tests at 5% and no effect anywhere, at least one looks like
+a finding 40% of the time. `adjust` returns p-values that allow for that: an
+effect is a finding at 5% when its adjusted p-value is at most 0.05.
+
+```python
+import pandas as pd
+
+from causal_finder import validate
+
+p = pd.Series({"converted": 0.004, "fees": 0.03, "visits": 0.04, "complaints": 0.6})
+print(validate.adjust(p, "holm"))    # converted 0.016, fees 0.09, visits 0.09, complaints 0.6
+print(validate.adjust(p, "bh"))      # converted 0.016, fees 0.053, visits 0.053, complaints 0.6
+```
+
+- `"holm"`: limits the chance of **any** false finding. For the few effects a
+  decision rests on. `"bonferroni"` is simpler and never finds more.
+- `"bh"` (Benjamini-Hochberg): limits the average **share** of false findings
+  among those reported. For exploring many effects. Finds more than Holm.
+- `"by"` (Benjamini-Yekutieli): the same for any dependence between the tests,
+  at a cost in power. `"bh"` assumes they are independent or positively related.
+- **Assumes:** you pass every test you ran, not only the promising ones, and
+  each p-value is valid on its own.
+- A missing p-value stays missing but still counts as a test.
+
+`experiments.ABTest` already does this for its metrics and segments.

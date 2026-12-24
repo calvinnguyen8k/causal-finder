@@ -360,7 +360,8 @@ or more variants, and several metrics are compared.
 - **True effects:** you set them as relative changes in `lifts=`, for
   `"converted"`, `"complained"`, `"transactions"` and `"fee"` (per transaction).
 - **Complications:** `n_branches=` randomises whole branches,
-  `actual_shares=` breaks the planned split.
+  `actual_shares=` breaks the planned split, `only_in="north"` limits the
+  effects to one `region`.
 
 Returns an `ABDataset` with `data`, `planned_shares` and `truth` (an `ABTruth`).
 
@@ -370,4 +371,5 @@ from causal_finder import simulate as sim
 ab = sim.worlds.ab_test(n=10_000, lifts={"offer": {"converted": 0.2, "fee": 0.05}}, random_state=0)
 print(ab.truth.table)                    # exact values per metric and variant
 print(ab.truth["converted", "offer"])    # the true difference
+print(ab.truth.by_region)                # the same per region
 ```

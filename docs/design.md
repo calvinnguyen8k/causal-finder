@@ -2455,7 +2455,64 @@ result table and `validate.adjust` cover it.
   warns by chance in small ones. "Do not use" (part 2) still needs both.
 - `relative_error[metric]` is the check for rare and heavy-tailed metrics.
 - `ab_test` draws customers from a population whose means have a closed form, so
-  the truth is exact. Segments follow in part 2.
+  the truth is exact.
+
+**Part 2: findings, guardrails, segments and the verdict.** As above, with these
+details.
+
+- Findings are `"improved"`, `"got worse"` or `"unclear"`, by `better=` on the
+  metric. The parts of a ratio (`"component"`) get no finding.
+- With a confidence `level` other than 95%, every rule scales with it: findings
+  use `1 - level`, guardrails half of that divided by the number of variants.
+- A group without any spread, such as no complaints at all, has a standard error
+  of zero, but its rate is not known exactly. It gets the other group's spread,
+  so 4 events against none in 1,000 customers each is no finding (Fisher's exact
+  test: p = 0.12). Without this, a rare metric with no true effect gave a false
+  finding in up to 40% of tests when the variant had a tenth of the customers.
+- For a 0/1 guardrail, each group gets at least the spread it would have if the harm were exactly the margin, given the other
+  group's rate. With only its own spread, a group that shows few events by luck
+  also gets too small an error. Computed exactly for 1,120 cases (rates of 0 to
+  100%, absolute margins of 0.1 to 2 points and relative ones of 5 to 50%, 500 to
+  20,000 customers per group, splits of 50/50 and 90/10, more or less is better), a
+  variant at the margin passed in up to 8.6% of tests with the groups' own spread,
+  and was called breached in up to 7.7%; with this rule both are at most 2.5%. The
+  price is power when events are few: a harmless variant holds in 25% of tests
+  instead of 54% in the worst of those cases. In large tests it makes no
+  difference.
+- Two groups without any event can then hold too, in a test large enough: with a
+  margin of 0.1 points, from about 3,900 customers per group. This needs a
+  True/False column. Zeros alone could also be an amount, whose spread nobody
+  knows, so then the guardrail is `"unclear"`, as for every amount or ratio
+  without spread in a group.
+- A finding has to pass two tests: Welch's, with each group's own spread, and
+  Student's, with equal spread. Each alone fails for rare events with an uneven
+  split, one on low counts and the other on high ones. For 0/1 metrics each gave up
+  to 3.7 and 4.1 times the promised false findings in 108 cases at two levels,
+  computed exactly (rates of 0.05% to 99.9%, 500 to 20,000 customers, splits from
+  50/50 to 95/5); both together at most 1.07 times. For amounts and ratios with
+  about 5 active customers in the smaller group, Welch's test alone gave false
+  findings in 14% and 20% of 4,000 simulated tests, both together in 0.2% and 6%.
+  With equal groups it changes nothing; with uneven ones it costs power if the
+  smaller group has the smaller spread.
+- `relative_error[metric]` looks at every group, not only the control. If it warns
+  for a primary metric or a guardrail, or the denominator of such a ratio moved, the
+  reason of a "go" or "no go" says so. It matters: with a heavy-tailed amount that
+  0.3% of the customers have, or 60 clusters and an event rate of 0.1%, a variant at
+  the margin passed in 5% and 7% of simulated tests.
+- Intervals and tests use Student's t with Welch's degrees of freedom for
+  customers too, not only for clusters. In a large test it makes no difference;
+  in small segments the normal distribution gave false findings.
+- "Do not use" for imbalance needs one covariate that is both clearly and largely
+  different.
+- Each segment is analysed as a test of its own, with the same adjustment. A
+  segment that cannot be, for example because a group has no customers there, is
+  named in the `segments` check. A column needs at most 20 values, none missing.
+  The check also names segments with few clusters, dropped covariates or a
+  metric too rare for a lift.
+- Whether the effect differs between segments is tested with Cochran's Q and
+  Welch's (1951) correction for small segments, per
+  metric and variant, Benjamini-Hochberg adjusted over all of them. It is not run
+  when clusters span several segments, because their effects are then related.
 
 ---
 

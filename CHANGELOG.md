@@ -9,8 +9,15 @@
   method). Lin or CUPAC adjustment, cluster-robust errors, and checks for group
   sizes, balance, few clusters, rare metrics and moving denominators.
   Design: docs/design.md, Section 10.13.
+- `ABTest` findings allow for the number of effects tested (Holm for primary
+  metrics, Benjamini-Hochberg for secondary metrics and segments), and
+  `guardrails=` tests that a variant does no more harm than a stated margin.
+  `ABResult.verdict()` gives "go", "no go", "cannot say" or "do not use" per
+  variant, by fixed rules.
+- `cf.validate.adjust`: Holm, Bonferroni, Benjamini-Hochberg and
+  Benjamini-Yekutieli adjusted p-values.
 - `cf.simulate.worlds.ab_test`: a simulated A/B test with exactly known effects
-  on rates, counts, amounts and a ratio.
+  on rates, counts, amounts and a ratio, overall and per region.
 
 ### Fixed
 - Columns with very large values (a balance in a currency with large numbers, a
@@ -51,6 +58,9 @@
   Anderson-Rubin sets that rest on fewer than about 10 customers were too
   narrow: with two, a 95% set held the truth in 61% of 300 simulated datasets,
   now in 96%.
+- Balance checks missed a covariate that is constant in each arm but different
+  between them, such as a feature only one arm has. The standardised difference
+  was 0; it is now infinite, so the check warns.
 - `Result.to_json` writes null for infinite and missing numbers, which JSON does
   not have.
 - `SurvivalIPW` and `SurvivalAIPW` no longer depend on the time unit. Their
