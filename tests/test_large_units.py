@@ -763,6 +763,18 @@ def test_an_unaffordable_arm_does_not_use_up_the_budget():
     gains = np.column_stack([np.zeros(10), 1 + np.arange(10) / 100, np.full(10, 1e4)])
     s = cf.futures.solve_assignment(gains, cost=[0, 1, 1e5], budget_per_unit=0.5)
     assert s.shares.tolist() == [0.5, 0.5, 0.0]
+    assert rule_arms(gains, [0, 1, 1e5], s.budget_price, s.share_prices, None, 0).tolist() == s.arms.tolist()
+
+
+def test_a_learned_policy_ignores_an_unaffordable_arm():
+    rng = np.random.default_rng(0)
+    n = 1200
+    x, t = rng.normal(size=n), rng.choice(["a", "b", "c"], n)
+    f = pd.DataFrame({"x": x, "t": t, "y": (t == "b") * x + 1000.0 * (t == "c") + rng.normal(size=n)})
+    data = cf.CausalData(f, treatment="t", outcome="y", covariates=["x"])
+    query = cf.Policy("t", "y", cost={"b": 1.0, "c": 1e3}, budget_per_unit=0.3)
+    arms = cf.futures.DRPolicyLearner(random_state=0).fit(data).estimate(query).assign(f)
+    assert 0.25 < (arms == "b").mean() <= 0.3 and not (arms == "c").any()
 
 
 def test_the_rule_with_an_unaffordable_arm_still_treats():

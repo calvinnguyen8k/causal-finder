@@ -76,7 +76,8 @@ class Assignment:
     ``arms`` are arm codes per unit; ``budget_price`` (``lambda``) and
     ``share_prices`` (``nu``, one per arm) are the dual prices of the
     constraints, so ``argmax_k gain_k - lambda cost_k - nu_k`` is the rule
-    the solution came from; ``n_fractional`` units were split between arms
+    the solution came from. The share price is infinite for an arm that costs
+    more for one unit than the whole budget: nobody can get it. ``n_fractional`` units were split between arms
     by the linear programme and were given the control arm.
     """
 
@@ -109,6 +110,8 @@ def rule_arms(gains: np.ndarray, cost, budget_price: float, share_prices, allowe
     K = G.shape[1]
     c, _, ok = _vectors(K, cost, None, allowed, control)
     nu = np.zeros(K) if share_prices is None else np.asarray(share_prices, dtype=float)
+    ok = ok & np.isfinite(nu)
+    c, nu = np.where(ok, c, 0.0), np.where(ok, nu, 0.0)
     adj = G - budget_price * c - nu
     size = np.abs(G) + np.abs(budget_price * c) + np.abs(nu)  # adj is rounded relative to these
     adj[:, ~ok] = -np.inf
@@ -217,9 +220,12 @@ def solve_assignment(
     for j, (k, _) in enumerate(rows_q):
         nu[k] = duals[len(rows_b) + j] * unit
     lam, nu = max(lam, 0.0), np.maximum(nu, 0.0)
-    for k in np.flatnonzero(ok & ~fits):  # the price at which the rule gives nobody an arm that was left out
-        needed = (gain[:, [k]] - gain[:, fits] + nu[fits] - nu[k]) / (c[k] - c[fits])
-        lam = max(lam, float(needed.min(axis=1).max()))
+    out = ok & ~fits
+    if budget_per_unit == 0 and out.any():  # every arm with a cost is out: the price at which nobody would take one
+        free = (gain - nu)[:, fits].max(axis=1, keepdims=True)
+        lam = max(lam, float((((gain - nu)[:, out] - free) / c[out]).max()))
+    else:
+        nu[out] = np.inf
     return _assignment(G, arms, c, K, lam, nu, int(frac.sum()))
 
 
