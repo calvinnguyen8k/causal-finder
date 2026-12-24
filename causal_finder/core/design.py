@@ -134,9 +134,12 @@ def least_squares(X: np.ndarray, y: np.ndarray) -> np.ndarray:
     return beta + B @ (U.T @ (y - X @ beta))  # the second step repairs rounding if y or X is far from 0
 
 
-def unit_of(y: np.ndarray) -> float:
+def unit_of(y: np.ndarray, weight: np.ndarray | None = None) -> float:
     """The power of two nearest to the spread of ``y``: dividing by it changes no digits. 1 if ``y`` is constant."""
-    sd = np.std(y, dtype=float)
+    if weight is None:
+        sd = np.std(y, dtype=float)
+    else:
+        sd = np.sqrt(np.average((y - np.average(y, weights=weight)) ** 2, weights=weight))
     return float(2.0 ** np.round(np.log2(sd))) if sd > 0 else 1.0
 
 
@@ -150,7 +153,7 @@ class HistGradientBoostingRegressor(ensemble.HistGradientBoostingRegressor):
 
     def fit(self, X: Any, y: Any, sample_weight: Any = None) -> HistGradientBoostingRegressor:
         y = np.asarray(y, dtype=float)
-        self.unit_ = unit_of(y)
+        self.unit_ = unit_of(y, sample_weight)
         return super().fit(X, y / self.unit_, sample_weight)
 
     def predict(self, X: Any) -> np.ndarray:

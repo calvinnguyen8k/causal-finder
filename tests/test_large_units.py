@@ -926,3 +926,18 @@ def test_every_output_of_the_boosting_model_has_the_outcomes_units():
     assert list(m.staged_predict(X))[-1] == pytest.approx(m.predict(X))
     fast, brute = (partial_dependence(m, X, [0], method=k)["average"][0] for k in ("recursion", "brute"))
     assert np.ptp(fast) == pytest.approx(np.ptp(brute), rel=0.05)
+
+
+def test_rlearner_with_boosting_in_other_units():
+    rng = np.random.default_rng(0)
+    x, t = rng.normal(size=3000), rng.integers(0, 2, 3000)
+    y = t * (1 + 0.5 * x) + x + rng.normal(size=3000)
+
+    def effects(unit):
+        f = pd.DataFrame({"x": x, "t": t, "y": y * unit})
+        m = RLearner(final_model="boosting", outcome_model="linear", random_state=0)
+        r = m.fit(cf.CausalData(f, treatment="t", outcome="y", covariates=["x"]))
+        return r.estimate(cf.CATE("t", "y", (1, 0), by=("x",))).estimate.to_numpy() / unit
+
+    for unit in (1.5, 3.0, 1e-3):
+        assert effects(unit) == pytest.approx(effects(1.0), rel=1e-6)
