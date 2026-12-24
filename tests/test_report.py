@@ -289,3 +289,26 @@ def test_ab_report_without_guardrails_or_segments():
     for kw in ({"better": "lower"}, {"alpha": 0.1}, {"uplift": pd.DataFrame()}):
         with pytest.raises(ValueError, match="title and target_power only"):
             report(res, **kw)
+
+
+def test_ab_report_says_what_the_test_could_have_found():
+    """Not known without any spread, and more than 2.8 standard errors with few branches or uneven groups."""
+    ds = ab_test(n=5_000, random_state=0)
+    f = ds.data.frame.assign(nothing=0)
+    res = ABTest("variant", "control", [Metric("nothing")]).fit(cf.CausalData(f)).estimate()
+    assert "not known" in report(res).sections["sensitivity"].to_markdown()
+
+    rng = np.random.default_rng(0)
+    group = np.repeat(["c", "v"], [900, 100])
+    y = np.where(group == "c", rng.normal(0, 2, 1_000), rng.normal(0, 1, 1_000))  # small spread in the small group
+    few = np.repeat(np.arange(8), 125)
+    for frame, cluster in (
+        (pd.DataFrame({"g": group, "y": y}), None),
+        (pd.DataFrame({"g": np.where(few % 2, "v", "c"), "y": rng.normal(size=8)[few] + y, "b": few}), "b"),
+    ):
+        test = ABTest("g", "c", [Metric("y")], cluster=cluster)
+        res = test.fit(cf.CausalData(frame)).estimate()
+        reach = float(report(res).sections["sensitivity"].blocks[1][2][0][3])
+        row = res.row("y", "v")
+        assert reach > 1.1 * (1.96 + 0.84) * row["se"]
+        assert reach > (row["ci_high"] - row["ci_low"]) / 2

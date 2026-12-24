@@ -16,9 +16,9 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 
 from ..core.result import Status
-from ._power_math import z_for_power
 from .ab import ABResult
 from .campaign import CampaignResult
 from .power import CampaignPlan
@@ -610,8 +610,15 @@ def _ab_sensitivity(result: ABResult, fmt, target_power: float) -> ReportSection
     t = result.table()
     t = t[t["role"] == "primary"]
     alpha = (1 - result.level) / len(t)
-    x = z_for_power(target_power, alpha)
-    rows = [[m, v, fmt(m).effect(r["se"], False), fmt(m).effect(x * r["se"], False)] for (m, v), r in t.iterrows()]
+    rows = []
+    for (m, v), r in result.tests.loc[t.index].iterrows():
+        # a finding has to pass Welch's and Student's t test
+        reach = max(
+            float(stats.t.isf(alpha / 2, r[dof]) + stats.t.ppf(target_power, r[dof])) * r[se]
+            for se, dof in (("se", "dof"), ("se_equal", "dof_equal"))
+        )
+        known = r["se"] > 0  # not if every customer has the same value, or a covariate explains the metric exactly
+        rows.append([m, v, *(fmt(m).effect(x, False) if known else "not known" for x in (r["se"], reach))])
     words = (
         f"The smallest effect on a primary metric this test could detect with {target_power:.0%} power, from its own "
         "standard errors and allowing for the number of primary effects tested (Bonferroni). An effect smaller than "

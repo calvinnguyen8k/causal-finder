@@ -250,6 +250,10 @@ class CampaignPlan:
         frame = history.frame
         skip = set(design.columns()) if design is not None else set()
         if ratio is not None:
+            if history.unit is not None and frame[history.unit].duplicated().any():
+                raise ValueError(
+                    f"{history.unit!r} repeats: a ratio is planned per customer, so sum the rows of each first"
+                )
             y_all, binary = frame[list(ratio)].to_numpy(dtype=float), False
             skip |= set(ratio)
         elif history.outcome is None:
@@ -769,6 +773,8 @@ def power(
         raise ValueError("alpha must be between 0 and 1")
     if method not in ("analytic", "simulate"):
         raise ValueError("method is 'analytic' or 'simulate'")
+    if not 0 < target_power < 1:
+        raise ValueError("target_power must be between 0 and 1")
     if estimand not in ("itt", "rollout"):
         raise ValueError("estimand is 'itt' or 'rollout'")
     if better not in ("higher", "lower"):
@@ -957,7 +963,9 @@ def _simulate_power(
     adjust = "lin" if any(float(plan.get("r2", a)) > 0 for a in plan.arms) else None
     if response is not None:
         return _simulate_rollout_power(plan, alpha, alternative, rngs, adjust, response)
-    qs = [q for q in _quantities(plan) if margin is None or q.kind == "arm"]
+    if margin is not None:
+        return _simulate_guardrail_power(plan, alpha, rngs, adjust, margin, better)
+    qs = _quantities(plan)
     w = {a: n / plan.total for a, n in plan.arms.items()}
     hits = np.zeros(len(qs))
     for rng in rngs:
@@ -973,13 +981,31 @@ def _simulate_power(
             else:
                 r = tab.loc[q.name]
                 est, se = r["estimate"], r["se"]
-            if margin is None:
-                hits[j] += _rejects(est / se, alpha, alternative)
-            else:
-                usual, tested = _guardrail_errors(plan, q.arm, margin, better)
-                distance = (est if better == "higher" else -est) + margin
-                hits[j] += _rejects(distance / (se * tested / usual), alpha / 2, "larger")
+            hits[j] += _rejects(est / se, alpha, alternative)
     return _rejection_rates(pd.Series(hits / n_sims, index=[q.name for q in qs]), n_sims)
+
+
+def _simulate_guardrail_power(plan, alpha, rngs, adjust, margin, better) -> pd.DataFrame:
+    """How often :class:`~causal_finder.experiments.ABTest` says that the guardrail holds."""
+    import warnings
+
+    from .ab import ABTest, Metric  # here, to keep the module import order simple
+
+    metric = Metric("y", better=better, margin=margin)
+    test = ABTest("group", "holdout", [Metric("primary")], guardrails=[metric], adjust=adjust, level=1 - alpha)
+    qs = [q for q in _quantities(plan) if q.kind == "arm"]
+    holds = np.zeros(len(qs))
+    for rng in rngs:
+        data = simulate_plan(plan, rng)[0]
+        frame = data.frame.assign(primary=0.0)
+        if plan.outcome == "binary":
+            frame["y"] = frame["y"].astype(bool)
+        for j, q in enumerate(qs):
+            arm = CausalData(frame[frame["selection_arm"] == q.arm], covariates=data.covariates)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                holds[j] += test.fit(arm).estimate().guardrails["finding"].item() == "holds"
+    return _rejection_rates(pd.Series(holds / len(rngs), index=[q.name for q in qs]), len(rngs))
 
 
 def _simulate_rollout_power(plan, alpha, alternative, rngs, adjust, response) -> pd.DataFrame:

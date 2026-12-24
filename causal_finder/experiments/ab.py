@@ -153,6 +153,7 @@ class ABResult(Result):
     segments: pd.DataFrame | None = None
     level: float = 0.95
     rates: tuple[str, ...] = ()  # metrics that are 0/1 columns
+    tests: pd.DataFrame | None = None  # standard errors and degrees of freedom of the two tests a finding has to pass
 
     def table(self) -> pd.DataFrame:
         return self.estimate
@@ -576,7 +577,7 @@ class ABTest(Estimator):
     def _estimate(self, query: Query) -> Result:
         if not isinstance(query, ABEffects):
             raise TypeError("ABTest answers ABEffects queries")
-        rows, checks = [], [self._group_size_check()]
+        rows, tests, checks = [], [], [self._group_size_check()]
         checks += [self._balance_check(v) for v in range(1, len(self.groups_))]
         if self.cluster_ is not None:
             checks.append(self._cluster_check())
@@ -588,6 +589,9 @@ class ABTest(Estimator):
             idx = self._positions(m)
             for v in range(1, len(self.groups_)):
                 rows.append({"metric": m.name, "variant": self.groups_[v], "role": role, **self._effect(idx, v)})
+                _, va, _, vb = self._compare(idx, v)
+                (se, dof), (se_equal, dof_equal) = self._tests(va, vb, v)
+                tests.append((m.name, self.groups_[v], se, dof, se_equal, dof_equal))
             checks.append(self._relative_error_check(m, idx))
             if isinstance(m, Ratio):
                 checks += [self._denominator_check(m, v) for v in range(1, len(self.groups_))]
@@ -630,6 +634,9 @@ class ABTest(Estimator):
             guardrails=guardrails,
             segments=segments,
             level=self.level,
+            tests=pd.DataFrame(tests, columns=["metric", "variant", "se", "dof", "se_equal", "dof_equal"]).set_index(
+                ["metric", "variant"]
+            ),
             rates=tuple(m.name for m, _ in self.metrics_ if isinstance(m, Metric) and m.column in self.yes_no_),
             query=query,
             estimate=table,
@@ -897,8 +904,12 @@ class ABTest(Estimator):
         """The larger p-value of Welch's t test and Student's, which assumes equal spread."""
         if not va + vb > 0:
             return float("nan")
-        tests = ((va, vb, self._dof(va, vb, v, n_coef)), self._equal_spread(va, vb, v, n_coef))
-        return max(float(2 * stats.t(dof).sf(abs(difference) / np.sqrt(x + y))) for x, y, dof in tests)
+        return max(float(2 * stats.t(dof).sf(abs(difference) / se)) for se, dof in self._tests(va, vb, v, n_coef))
+
+    def _tests(self, va: float, vb: float, v: int, n_coef: int | None = None) -> list[tuple[float, float]]:
+        """Standard error and degrees of freedom of Welch's and of Student's t test."""
+        x, y, dof = self._equal_spread(va, vb, v, n_coef)
+        return [(np.sqrt(va + vb), self._dof(va, vb, v, n_coef)), (np.sqrt(x + y), dof)]
 
     def _equal_spread(self, va: float, vb: float, v: int, n_coef: int | None = None) -> tuple[float, float, float]:
         """The two variances and the degrees of freedom if every customer had the same spread: Student's t test.

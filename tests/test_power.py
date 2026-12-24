@@ -327,10 +327,25 @@ def test_guardrail_power_matches_the_rate_at_which_abtest_guardrails_hold(n, bas
     assert sim["power"].iloc[0] == pytest.approx(expected, abs=3.5 * sim["power_se"].iloc[0])
 
 
+def test_simulated_guardrail_power_for_a_very_rare_event():
+    """In 14% of these tests nobody has the event. That is too little to show a margin of 0.15 points."""
+    p = CampaignPlan(arms={"offer": 4_000}, holdout_share=0.5, baseline=0.0005)
+    res = power(p, margin=0.0015, better="lower", method="simulate", n_sims=100, random_state=0).table()
+    assert res["power"].iloc[0] < 0.1
+
+
+def test_guardrail_power_for_several_arms_and_a_covariate():
+    p = CampaignPlan(arms={"a": 4_000, "b": 2_000}, holdout_share=0.5, baseline=0.1, r2=0.3)
+    t = power(p, margin=0.025, better="lower", method="simulate", n_sims=200, random_state=0).table()
+    assert ((t["power"] - t["power_analytic"]).abs() < 4 * t["power_se"]).all()
+    assert t["power"].iloc[0] > t["power"].iloc[1]
+
+
 def test_guardrail_errors():
     for kw in (
         {"margin": 0},
         {"margin": -0.1},
+        {"margin": 0.1, "target_power": 80},
         {"margin": 0.1, "better": "up"},
         {"margin": 0.1, "alternative": "larger"},
         {"margin": 0.1, "estimand": "rollout"},
@@ -357,6 +372,9 @@ def test_from_history_ratio_predicts_the_tests_standard_error():
         assert row["se"] == pytest.approx(predicted, rel=0.05)
     with pytest.raises(ValueError, match="outcome= role, or give ratio="):
         CampaignPlan.from_history(before, arms={"offer": 100})
+    with pytest.raises(ValueError, match="repeats"):
+        rows = cf.CausalData(f.assign(customer=np.arange(len(f)) // 2), unit="customer")
+        CampaignPlan.from_history(rows, arms={"offer": 100}, ratio=ratio)
     empty = cf.CausalData(f.assign(transactions=0))
     with pytest.raises(ValueError, match="must be positive"):
         CampaignPlan.from_history(empty, arms={"offer": 100}, ratio=ratio)
