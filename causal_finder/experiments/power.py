@@ -764,7 +764,9 @@ def power(
         the chance to show that any harm is smaller than ``margin`` (an
         absolute difference), one-sided at ``alpha / 2``. The plan's
         ``effect`` is what you expect the variant to do to the guardrail
-        metric, usually nothing.
+        metric, usually nothing. A yes/no metric is taken to be a True/False
+        column: with 0 and 1, ``ABTest`` cannot tell "no events" from an
+        amount of zero, and says "unclear" if nobody has the event.
     better : "higher" or "lower"
         With ``margin``: which direction is good for the guardrail metric.
     """

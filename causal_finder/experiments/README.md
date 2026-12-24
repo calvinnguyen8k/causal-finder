@@ -522,7 +522,9 @@ With your own data, pass the covariates measured **before** the test:
   harmful variant whenever the test is small. `holds` means the variant showed
   that any harm is smaller than the margin, `breached` that it is larger,
   `unclear` neither. A harmful variant passes in at most 2.5% of tests, for all
-  variants together. This holds for rare yes/no events too. For amounts,
+  variants together. This holds for rare yes/no events too. Pass
+  those as a True/False column: if nobody has the event, zeros could also be an
+  amount, and the guardrail is then `unclear` at any size. For amounts,
   ratios and clusters it needs enough customers or clusters with activity:
   otherwise it can be 5 to 9%, `relative_error[metric]` warns, and the verdict's
   reason says so.
