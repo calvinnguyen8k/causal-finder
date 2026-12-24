@@ -524,6 +524,16 @@ def test_groups_that_never_overlap_are_not_used():
         json.loads(res.to_json())
 
 
+def test_a_covariate_that_is_constant_up_to_rounding_does_not_hide_an_imbalance():
+    f = ab_test(n=4_000, random_state=0).data.frame
+    f["shifted"] = np.random.default_rng(0).normal(size=len(f)) + (f["variant"] == "offer")
+    f["same"] = np.where(np.arange(len(f)) % 3, 0.3, 0.1 + 0.2)
+    res = run(f, covariates=["shifted", "same"])
+    assert verdict(res)[0] == "do not use"
+    res = run(f, covariates=["same"])
+    assert res.diagnostics["balance[offer]"].status.value == "pass"
+
+
 def test_standardised_differences_of_constant_and_empty_groups():
     X = np.column_stack([np.repeat([0.1, 0.3], 3), np.full(6, 0.1), np.arange(6)])
     first = np.arange(6) < 3

@@ -536,9 +536,10 @@ class ABTest(Estimator):
                 beta = bread @ (D.T @ y)
                 mean[j], weights[:, j], resid[:, j] = beta[0], D @ bread[0], y - D @ beta
                 leverage[:, j] = np.einsum("ij,jk,ik->i", D, bread, D)
-                if (y == y[0]).all():  # no conversions, say: exactly 0, also next to a customer with leverage 1
+                rounding = 1e-14 * np.abs(y).max()
+                if y.std() <= rounding:  # no conversions, say: exactly 0, also next to a customer with leverage 1
                     leverage[:, j] = resid[:, j] = 0.0
-                elif np.sqrt((resid[:, j] ** 2).mean()) <= max(1e-9 * y.std(), 1e-14 * np.abs(y).max()):
+                elif np.sqrt((resid[:, j] ** 2).mean()) <= max(1e-9 * y.std(), rounding):
                     resid[:, j] = np.nan  # the covariates explain it exactly: what is left is rounding, not an error
             if self.cluster_ is None:
                 V = hc2(np.hsplit(weights, Y.shape[1]), list(resid.T), list(leverage.T))
@@ -912,7 +913,7 @@ class ABTest(Estimator):
             a, va, b, vb = self._compare((j,), v, means)
             t = abs(b - a) / np.sqrt(va + vb) if va + vb > 0 else 0.0
             p_values.append(2 * stats.t(self._dof(va, vb, v, n_coef=1)).sf(t))
-        p_values = np.array(p_values) * len(p_values)  # Bonferroni over the covariates
+        p_values = np.nan_to_num(p_values, nan=0.0) * len(p_values)  # Bonferroni over the covariates
         p = min(1.0, float(p_values.min()))
         bad = p < self.srm_alpha
         value = {**balance_check(smd, name, weighted=False).value, "p_value": p}
