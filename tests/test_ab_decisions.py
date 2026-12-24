@@ -581,6 +581,15 @@ def test_the_verdict_says_when_it_rests_on_few_events():
     assert v == "go" and "event rests on few events" in why
 
 
+def test_the_verdict_says_when_a_ratio_moved_through_its_denominator():
+    ds = ab_test(n=40_000, lifts={"offer": {"transactions": -0.3, "fee": 0.3}}, random_state=0)
+    v, why = verdict(run(ds.data, [FEE]))
+    assert v == "go" and "denominator" in why
+    f = ds.data.frame.assign(active=1.0)
+    v, why = verdict(run(f, [Ratio("fees", "active", better="lower")]))
+    assert "denominator" not in why
+
+
 def test_group_names_of_mixed_types():
     f = ab_test(n=4_000, shares={"control": 0.4, "a": 0.3, "b": 0.3}, random_state=0).data.frame
     f["variant"] = pd.Series([{"control": 0, "a": 1, "b": 2.5}[x] for x in f["variant"]], index=f.index, dtype=object)

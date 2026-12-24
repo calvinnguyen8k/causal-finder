@@ -189,8 +189,11 @@ class ABResult(Result):
                 verdict = "cannot say"
                 why = [f"{improved} improved"] if improved else ["no clear effect on " + ", ".join(unclear["primary"])]
                 why += [f"guardrail {m} is unclear" for m in unclear["guardrail"]]
-            if rare and verdict in ("go", "no go"):
-                why = [*why, f"{', '.join(rare)} rests on few events or customers, see the relative_error check"]
+            denominators = [(m, self._per_variant(f"denominator[{m}, ", v)) for m in primary.index]
+            moved = [m for m, check in denominators if check is not None and check.status is Status.WARN]
+            if verdict in ("go", "no go"):
+                why = [*why, *(f"{m} rests on few events or customers, see the relative_error check" for m in rare)]
+                why += [f"{m} may have moved through its denominator, see the denominator check" for m in moved]
             rows.append((v, verdict, "; ".join(why)))
         return pd.DataFrame(rows, columns=["variant", "verdict", "reason"]).set_index("variant")
 
@@ -199,12 +202,18 @@ class ABResult(Result):
         out = []
         if self.diagnostics["group_sizes"].status is Status.WARN:
             out.append("the group sizes do not match the plan")
-        # By position: pandas may show a group's name differently in the index, such as 1 as 1.0.
-        balance = [c for c in self.diagnostics if c.name.startswith("balance[")]
-        balance = balance[self.estimate.index.unique("variant").get_loc(variant)]
+        balance = self._per_variant("balance[", variant)
         if balance.status is Status.WARN and balance.value["clear_smd"] > SMD_THRESHOLD:
             out.append("the groups differed before the test")
         return out
+
+    def _per_variant(self, start: str, variant: Any) -> Check | None:
+        """The check of ``variant`` among those whose name begins with ``start``, if there are any.
+
+        By position: pandas may show a group's name differently in the index, such as 1 as 1.0.
+        """
+        checks = [c for c in self.diagnostics if c.name.startswith(start)]
+        return checks[self.estimate.index.unique("variant").get_loc(variant)] if checks else None
 
     def to_dict(self) -> dict:
         out = super().to_dict()
