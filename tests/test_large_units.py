@@ -16,7 +16,7 @@ from causal_finder.core.design import gram_inverse, is_collinear
 from causal_finder.discovery import Granger
 from causal_finder.discovery.lingam import prune
 from causal_finder.estimation import AIPW, DRLearner, RegressionAdjustment, RLearner, TwoStageLS
-from causal_finder.estimation.iv import first_stage
+from causal_finder.estimation.iv import first_stage, tsls
 from causal_finder.experiments import CampaignEstimator, CampaignPlan, cuped
 from causal_finder.futures import ScenarioSimulator
 from causal_finder.simulate.mechanisms import Gaussian, Linear
@@ -357,3 +357,32 @@ def test_cuped_and_sensitivity_do_not_depend_on_units():
     small = results(1.0)
     for unit in UNITS:
         assert results(unit) == pytest.approx(small, rel=1e-6)
+
+
+def test_nothing_is_estimated_if_everyone_is_treated():
+    rng = np.random.default_rng(0)
+    out = tsls(5 + rng.normal(size=500), np.ones(500), np.arange(500) % 2, np.ones((500, 1)))
+    assert np.isnan(out["beta"]).all() and np.isnan(out["cov"]).all()
+
+
+def test_one_customer_does_not_count_as_zero_variance():
+    """A single holdout has no residual; its error is that of one customer, not of none."""
+    rng = np.random.default_rng(0)
+    f = pd.DataFrame({"arm": "a", "group": ["holdout"] + ["campaign"] * 299, "y": rng.normal(size=300)})
+    f["contacted"] = (f["group"] == "campaign").astype(int)
+    r = CampaignEstimator(cf.FactorialCampaign("arm", "group", "contacted")).fit(cf.CausalData(f, outcome="y"))
+    r = r.estimate()
+    for effect in ("campaign effect (a), ITT", "campaign effect (a), rollout"):
+        assert r.row(effect)["se"] == pytest.approx(1.0, rel=0.1)
+
+
+def test_coefficients_are_in_the_covariates_own_units():
+    rng = np.random.default_rng(0)
+    x, t = rng.normal(500, 100, 2_000), rng.integers(0, 2, 2_000)
+    f = pd.DataFrame({"x": x, "t": t, "y": 3 + 0.02 * x + t + rng.normal(size=2_000)})
+    data = cf.CausalData(f, treatment="t", outcome="y", covariates=["x"])
+    est = RegressionAdjustment().fit(data)
+    Z = np.column_stack([np.ones(2_000), x])
+    for k in (0, 1):
+        assert est.coef_[k] == pytest.approx(np.linalg.lstsq(Z[t == k], f["y"][t == k], rcond=None)[0])
+        assert est.bread_[k] == pytest.approx(np.linalg.inv(Z[t == k].T @ Z[t == k]))

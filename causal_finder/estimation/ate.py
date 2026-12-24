@@ -120,8 +120,10 @@ class RegressionAdjustment(Estimator):
     def _fit(self, data: CausalData, graph: Graph | None) -> None:
         prep = prepare(data, graph, self.covariates)
         Z = np.column_stack([np.ones(len(prep.y)), prep.X])
-        Z = Z @ standardiser(Z)
-        self.coef_, self.bread_, self.rank_deficient_ = {}, {}, []
+        T = standardiser(Z)
+        self.Z_ = Z = Z @ T
+        self.coef_, self.bread_, self.rank_deficient_ = {}, {}, []  # in the covariates' own units
+        self._fits = {}  # the same on the columns of Z_
         for k, _ in enumerate(prep.arms):
             m = prep.t == k
             Zk = Z[m]
@@ -131,9 +133,8 @@ class RegressionAdjustment(Estimator):
                 )
             if is_collinear(Zk):
                 self.rank_deficient_.append(prep.arms[k])
-            self.coef_[k] = least_squares(Zk, prep.y[m])
-            self.bread_[k] = gram_inverse(Zk)
-        self.Z_ = Z
+            self._fits[k] = b, G = least_squares(Zk, prep.y[m]), gram_inverse(Zk)
+            self.coef_[k], self.bread_[k] = T @ b, T @ G @ T.T
         self.prep_ = prep
 
     def _default_query(self) -> Query:
@@ -145,14 +146,15 @@ class RegressionAdjustment(Estimator):
         a, b = prep.arm_code(query.arm), prep.arm_code(query.reference)
         Z, y, n = self.Z_, prep.y, len(prep.y)
         pop = population_mask(prep, query, a, b)
-        m_i = Z @ (self.coef_[a] - self.coef_[b])
+        m_i = Z @ (self._fits[a][0] - self._fits[b][0])
         est = float(m_i[pop].mean())
         c = Z[pop].mean(axis=0)
         psi = np.where(pop, (m_i - est) * n / pop.sum(), 0.0)
         for k, sign in ((a, 1.0), (b, -1.0)):
             in_k = prep.t == k
-            r = y - Z @ self.coef_[k]
-            psi = psi + sign * np.where(in_k, n * r * (Z @ (self.bread_[k] @ c)), 0.0)
+            coef, bread = self._fits[k]
+            r = y - Z @ coef
+            psi = psi + sign * np.where(in_k, n * r * (Z @ (bread @ c)), 0.0)
         se = float(np.sqrt(np.mean(psi**2) / n))
         checks: list[Check | None] = list(prep.checks)
         if self.rank_deficient_:

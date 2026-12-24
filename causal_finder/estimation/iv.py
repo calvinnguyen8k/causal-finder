@@ -37,6 +37,20 @@ from ..core.result import Assumption, Check, Diagnostics, EffectResult, Result, 
 
 
 # --------------------------------------------------------------------------- linear algebra
+def hc2_residuals(resid: np.ndarray, leverage: np.ndarray) -> np.ndarray:
+    """Residuals over ``sqrt(1 - leverage)``.
+
+    A row that has a coefficient to itself (leverage 1) has no residual, and
+    says nothing about its own variance. It gets the residual standard
+    deviation of the other rows.
+    """
+    spare = 1 - leverage
+    own = spare < 1e-10
+    dof = spare[~own].sum()
+    pooled = np.sqrt((resid[~own] ** 2).sum() / dof) if dof > 0 else np.nan
+    return np.where(own, pooled, resid / np.sqrt(np.where(own, 1.0, spare)))
+
+
 def sandwich(
     X: np.ndarray,
     resid: np.ndarray,
@@ -65,8 +79,7 @@ def sandwich(
     if cov_type == "HC2":
         if leverage is None:
             raise ValueError("HC2 needs the leverage of each row")
-        spare = 1 - leverage  # 0 for a row with a coefficient to itself, which has no residual
-        u2 = np.where(spare > 1e-10, resid**2 / np.maximum(spare, 1e-10), 0.0)
+        u2 = hc2_residuals(resid, leverage) ** 2
     elif cov_type in ("HC0", "HC1"):
         u2 = resid**2
     else:
@@ -86,6 +99,11 @@ def ols(y: np.ndarray, X: np.ndarray, cov_type: str = "HC1", groups: np.ndarray 
     return {"beta": B @ beta, "cov": B @ cov @ B.T, "resid": resid, "U": U, "B": B}
 
 
+def _varies(Z: np.ndarray, W: np.ndarray) -> np.ndarray:
+    """Per column of ``Z``, whether it varies beyond what ``W`` fixes."""
+    return np.abs(Z - W @ least_squares(W, Z)).max(axis=0) > 1e-10 * np.abs(Z).max(axis=0)
+
+
 def tsls(
     y: np.ndarray,
     D: np.ndarray,
@@ -97,13 +115,17 @@ def tsls(
     """Two-stage least squares of ``y`` on endogenous ``D`` (n x p) and exogenous ``W`` (with the constant).
 
     Instruments are ``Z`` (n x m, m >= p) and ``W``. Returns the coefficients
-    (``D`` first, then ``W``), their robust covariance and the residuals.
+    (``D`` first, then ``W``), their robust covariance and the residuals. The
+    coefficients are NaN if ``W`` fixes ``D``, as when everyone is treated.
     """
     D = D.reshape(len(y), -1)
     Z = Z.reshape(len(y), -1)
     if Z.shape[1] < D.shape[1]:
         raise ValueError("need at least as many instruments as endogenous variables")
     X = np.column_stack([D, W])
+    if not _varies(D, W).all():
+        k = X.shape[1]
+        return {"beta": np.full(k, np.nan), "cov": np.full((k, k), np.nan), "resid": np.full(len(y), np.nan)}
     Zf = np.column_stack([Z, W])
     Uz, _ = orthonormal(Zf)
     T = standardiser(X)
@@ -122,8 +144,7 @@ def first_stage(
     """Coefficients of the excluded instruments on ``d`` and their robust Wald F statistic."""
     Z = Z.reshape(len(d), -1)
     m = Z.shape[1]
-    own = np.abs(Z - W @ least_squares(W, Z)).max(axis=0) > 1e-10 * np.abs(Z).max(axis=0)
-    Z = np.where(own, Z, 0.0)  # an instrument that the covariates fix has no strength of its own
+    Z = np.where(_varies(Z, W), Z, 0.0)  # an instrument that the covariates fix has no strength of its own
     fit = ols(d, np.column_stack([Z, W]), cov_type, groups)
     b, V = fit["beta"][:m], fit["cov"][:m, :m]
     b = np.where(np.abs(b) * np.abs(Z).max(axis=0) > 1e-12 * np.abs(d).max(), b, 0.0)  # else no effect but rounding

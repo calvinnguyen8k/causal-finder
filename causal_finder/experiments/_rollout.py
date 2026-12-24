@@ -24,7 +24,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from ..estimation.iv import ols
+from ..estimation.iv import hc2_residuals, ols
 
 GROUPS = ("holdout", "campaign")
 Rate = tuple[float, np.ndarray]  # a value and its gradient in theta
@@ -99,8 +99,7 @@ def joint_covariance(fits: list[dict], cov_type: str, groups: np.ndarray | None)
             G = codes.max() + 1
             u = u * (np.sqrt(G / (G - 1) * (n - 1) / (n - k)) if cov_type != "HC0" else 1.0)
         elif cov_type == "HC2":
-            spare = 1 - (U**2).sum(axis=1)  # as in iv.sandwich
-            u = np.where(spare > 1e-10, u / np.sqrt(np.maximum(spare, 1e-10)), 0.0)
+            u = hc2_residuals(u, (U**2).sum(axis=1))
         elif cov_type == "HC1":
             u = u * np.sqrt(n / (n - k))
         s = (U * u[:, None]) @ f["B"].T

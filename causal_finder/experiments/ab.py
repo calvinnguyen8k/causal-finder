@@ -36,6 +36,7 @@ from ..core.design import design_matrix
 from ..core.graph import Graph
 from ..core.query import ABEffects, Query
 from ..core.result import Assumption, Check, Diagnostics, Result
+from ..estimation.iv import hc2_residuals
 from ..validate.balance import balance_check, standardized_mean_differences
 from .cuped import fill_missing
 
@@ -365,9 +366,8 @@ class ABTest(Estimator):
                 bread = np.linalg.inv(D.T @ D)
                 beta = bread @ (D.T @ y)
                 u = y - D @ beta
-                if self.cluster_ is None:  # HC2; a row that has a coefficient to itself has no residual
-                    spare = 1 - np.einsum("ij,jk,ik->i", D, bread, D)
-                    u = np.where(spare > 1e-10, u / np.sqrt(np.maximum(spare, 1e-10)), 0.0)
+                if self.cluster_ is None:
+                    u = hc2_residuals(u, np.einsum("ij,jk,ik->i", D, bread, D))
                 else:  # counts each coefficient against the clusters: exact for covariates that vary only between them
                     u = u * np.sqrt(self.size_[g] / (self.size_[g] - D.shape[1]))
                 mean[j], scores[:, j] = beta[0], u * (D @ bread[0])
