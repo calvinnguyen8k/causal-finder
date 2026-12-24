@@ -34,7 +34,7 @@ from sklearn.base import clone
 from ..core.base import Estimator
 from ..core.crossfit import predict_out_of_fold
 from ..core.data import CausalData
-from ..core.design import LinearRegression, gram_inverse, standardiser
+from ..core.design import HistGradientBoostingRegressor, LinearRegression, gram_inverse, standardiser
 from ..core.graph import Graph
 from ..core.query import ATE, CATE, Query, Uplift
 from ..core.random import check_random_state
@@ -50,8 +50,6 @@ def make_final_model(spec: Any, random_state: int | None = None):
         if spec == "linear":
             return LinearRegression()
         if spec == "boosting":
-            from sklearn.ensemble import HistGradientBoostingRegressor
-
             return HistGradientBoostingRegressor(random_state=random_state, **BOOSTING)
         raise ValueError(f"final model shortcut must be 'linear' or 'boosting', got {spec!r}")
     return clone(spec)

@@ -379,9 +379,12 @@ def _rate_model(spec: Any, seed: int):
 
 def _fit_rate(spec: Any, feats: np.ndarray, count: np.ndarray, exposure: np.ndarray, seed: int):
     """Poisson regression of the event rate on person-period rows (``count / exposure`` weighted by the
-    exposure, the usual offset trick). ``None`` when nothing happened: the rate is zero."""
+    exposure, the usual offset trick), and the time unit of its rates. ``None`` when nothing happened: the
+    rate is zero. The unit makes the average rate about 1, because the solvers have absolute tolerances."""
     if count.sum() == 0:
-        return None
+        return None, 1.0
+    unit = float(2.0 ** np.round(np.log2(exposure.sum() / count.sum())))
+    exposure = exposure / unit
     keep = exposure > 0
     model = _rate_model(spec, seed)
     y, w = count[keep] / exposure[keep], exposure[keep]
@@ -390,16 +393,17 @@ def _fit_rate(spec: Any, feats: np.ndarray, count: np.ndarray, exposure: np.ndar
         model.fit(feats[keep], y, **{f"{steps[-1][0]}__sample_weight": w})
     else:
         model.fit(feats[keep], y, sample_weight=w)
-    return model
+    return model, unit
 
 
-def _predict_rate(model, X: np.ndarray, K: int, basis: str) -> np.ndarray:
+def _predict_rate(fitted: tuple, X: np.ndarray, K: int, basis: str) -> np.ndarray:
+    model, unit = fitted
     n = len(X)
     if model is None:
         return np.zeros((n, K))
     k = np.tile(np.arange(1, K + 1), n)
     feats = np.column_stack([np.repeat(X, K, axis=0), _time_features(k, K, basis)])
-    return np.maximum(np.asarray(model.predict(feats), dtype=float), 0.0).reshape(n, K)
+    return np.maximum(np.asarray(model.predict(feats), dtype=float), 0.0).reshape(n, K) / unit
 
 
 class _SurvivalCrossFitted(_SurvivalBase):

@@ -33,13 +33,12 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from scipy import stats
-from sklearn.ensemble import HistGradientBoostingRegressor
 
 from ..core.base import Estimator
 from ..core.campaign import FactorialCampaign
 from ..core.crossfit import predict_out_of_fold
 from ..core.data import CausalData
-from ..core.design import centred, design_matrix
+from ..core.design import HistGradientBoostingRegressor, centred, design_matrix
 from ..core.graph import Graph
 from ..core.query import CampaignEffects, Query
 from ..core.result import Assumption, Check, Diagnostics, Result, Status

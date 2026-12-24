@@ -9,7 +9,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from sklearn import linear_model
+from sklearn import ensemble, linear_model
 
 from .data import CausalData
 from .variables import VarKind
@@ -119,7 +119,31 @@ def is_collinear(X: np.ndarray) -> bool:
 def least_squares(X: np.ndarray, y: np.ndarray) -> np.ndarray:
     """Coefficients of ``y`` on ``X``, accurate next to columns with large units."""
     U, B = orthonormal(X)
-    return B @ (U.T @ y)
+    beta = B @ (U.T @ y)
+    return beta + B @ (U.T @ (y - X @ beta))  # the second step repairs rounding if y or X is far from 0
+
+
+def unit_of(y: np.ndarray) -> float:
+    """The power of two nearest to the spread of ``y``: dividing by it changes no digits. 1 if ``y`` is constant."""
+    sd = np.std(y, dtype=float)
+    return float(2.0 ** np.round(np.log2(sd))) if sd > 0 else 1.0
+
+
+class HistGradientBoostingRegressor(ensemble.HistGradientBoostingRegressor):
+    """scikit-learn's boosting for a squared error, made independent of the outcome's units.
+
+    Early stopping compares the loss with an absolute ``tol`` of 1e-7. For an
+    outcome of 0.001, say, whose squares are about 1e-6, it stopped long
+    before the model was fitted.
+    """
+
+    def fit(self, X: Any, y: Any, sample_weight: Any = None) -> HistGradientBoostingRegressor:
+        y = np.asarray(y, dtype=float)
+        self.unit_ = unit_of(y)
+        return super().fit(X, y / self.unit_, sample_weight)
+
+    def predict(self, X: Any) -> np.ndarray:
+        return super().predict(X) * self.unit_
 
 
 class LinearRegression(linear_model.LinearRegression):

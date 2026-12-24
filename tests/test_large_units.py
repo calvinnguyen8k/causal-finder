@@ -12,7 +12,7 @@ import pytest
 
 import causal_finder as cf
 from causal_finder.agents import Bernoulli, ClusterRandomization, ExposureRegression, stochastic_block
-from causal_finder.core.design import gram_inverse, is_collinear
+from causal_finder.core.design import gram_inverse, is_collinear, least_squares
 from causal_finder.discovery import Granger
 from causal_finder.discovery.lingam import prune
 from causal_finder.estimation import AIPW, DRLearner, RegressionAdjustment, RLearner, TwoStageLS
@@ -498,3 +498,89 @@ def test_a_redundant_instrument_does_not_weaken_the_others():
     d, W = 0.3 * z + x + rng.normal(size=500), np.column_stack([np.ones(500), x])
     alone = first_stage(d, z, W)["F"]
     assert first_stage(d, np.column_stack([z, 2 * x + 1]), W)["F"] == pytest.approx(alone)
+
+
+# ---------------------------------------------------------------- the outcome's own units, and other methods
+@pytest.mark.parametrize("unit", [1e-9, 1e-3, 1e9])
+@pytest.mark.parametrize("make", [AIPW, cf.estimation.DML, DRLearner])
+def test_boosting_does_not_depend_on_the_outcomes_units(make, unit):
+    """scikit-learn stopped training early for outcomes in small units, such as a rate of 0.001."""
+    data = two_covariates(1.0).frame
+
+    def estimate(unit):
+        d = cf.CausalData(data.assign(y=data["y"] * unit), treatment="t", outcome="y", covariates=["act", "balance"])
+        return make(random_state=0).fit(d).estimate(cf.ATE("t", "y", (1, 0))).estimate / unit
+
+    assert estimate(unit) == pytest.approx(estimate(1.0), rel=1e-6)
+
+
+def test_survival_in_other_time_units():
+    frame = cf.simulate.worlds.churn(n=1_500, dropout=0.04, dropout_by=1.0, random_state=0).data.frame
+    frame = frame[frame["offer"].isin(["none", "fee_waiver"])]
+
+    def results(unit, model):
+        spec = cf.VariableSpec("churn", "time_to_event", duration="time", event="churned")
+        d = frame.assign(time=frame["months_observed"] * unit)
+        data = cf.CausalData(d, treatment="offer", covariates=["tenure", "engagement"], types={"churn": spec})
+        est = cf.estimation.SurvivalAIPW(horizon=6.0 * unit, event_model=model, random_state=0).fit(data)
+        q = cf.SurvivalEffect("offer", "churn", ("fee_waiver", "none"), horizon=6.0 * unit, measure="risk")
+        r = est.estimate(q)
+        return [r.estimate, r.uncertainty.se]
+
+    for model in ("linear", "boosting"):
+        for unit in (1e-6, 1e6):
+            assert results(unit, model) == pytest.approx(results(1.0, model), rel=1e-3)
+
+
+@pytest.mark.parametrize(
+    "make", [cf.discovery.GES, cf.discovery.Hybrid, lambda: cf.discovery.ICALiNGAM(random_state=0)]
+)
+def test_discovery_does_not_depend_on_units(make):
+    dag = cf.simulate.random_dag(5, expected_degree=2.0, random_state=1)
+    f = cf.simulate.simulate(
+        cf.simulate.linear_gaussian_scm(dag, noise="uniform", random_state=1), 2_000, random_state=1
+    )
+    f = f.data.frame
+    found = make().fit(cf.CausalData(f)).estimate().estimate
+    for units in ([1e-9, 1, 1, 1, 1], [1, 1e9, 1, 1e-9, 1], [1e3, 1, 1e-3, 1, 1e2]):
+        assert make().fit(cf.CausalData(f * units)).estimate().estimate == found
+
+
+def test_ipw_errors_with_a_covariate_far_from_zero():
+    data = two_covariates(1.0).frame
+
+    def se(shift, population):
+        d = cf.CausalData(
+            data.assign(act=data["act"] + shift), treatment="t", outcome="y", covariates=["act", "balance"]
+        )
+        est = cf.estimation.IPW(random_state=0).fit(d)
+        return est.estimate(cf.ATE("t", "y", (1, 0), population=population)).uncertainty.se
+
+    for population in ("all", "overlap"):
+        assert se(1e9, population) == pytest.approx(se(0.0, population), rel=1e-5)
+
+
+def test_granger_and_coefficients_far_from_zero():
+    _, data = panel(1.0)
+    f = data.frame
+    edges = Granger(lags=2).fit(data).graph_.edges
+    shifted = cf.CausalData(f.assign(x=f["x"] + 1e9, y=f["y"] + 1e9), unit="unit", time="time")
+    assert Granger(lags=2).fit(shifted).graph_.edges == edges
+    x = np.random.default_rng(0).normal(size=1_000)
+    X, y = np.column_stack([np.ones(1_000), x + 1e9]), 2 * x + 1e9
+    assert np.abs(y - X @ least_squares(X, y)).max() < 1e-5
+
+
+@pytest.mark.parametrize("unit,shift", [(1e-9, 0.0), (1e9, 0.0), (1.0, 1e9)])
+def test_policies_do_not_depend_on_the_moneys_units(unit, shift):
+    data = two_covariates(1.0).frame.iloc[:1_500]
+
+    def treated(make, unit, shift):
+        f = data.assign(y=data["y"] * unit + shift)
+        d = cf.CausalData(f, treatment="t", outcome="y", covariates=["act", "balance"])
+        q = cf.Policy("t", "y", cost={1: 0.3 * unit}, budget_per_unit=0.1 * unit)
+        return make(random_state=0).fit(d).estimate(q).assign(f)
+
+    for make in (cf.futures.DRPolicyLearner, cf.futures.PolicyTree):
+        same = treated(make, unit, shift) == treated(make, 1.0, 0.0)
+        assert same.mean() > 0.995 and 0 < (treated(make, unit, shift) == 1).mean() < 1

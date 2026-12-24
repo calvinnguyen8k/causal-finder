@@ -498,6 +498,7 @@ def _project_out_logistic_score(psi: np.ndarray, prep: Prepared, e: np.ndarray) 
     """
     n = len(psi)
     Xt = np.column_stack([np.ones(n), prep.X])
+    Xt = Xt @ standardiser(Xt)
     cols = [((prep.t == k).astype(float) - e[:, k])[:, None] * Xt for k in range(1, e.shape[1])]
     S = np.hstack(cols)
     beta, *_ = np.linalg.lstsq(S, psi, rcond=None)
@@ -514,6 +515,7 @@ def _overlap_logistic_adjustment(psi: np.ndarray, prep: Prepared, e: np.ndarray,
     """
     n, y = len(psi), prep.y
     Xt = np.column_stack([np.ones(n), prep.X])
+    Xt = Xt @ standardiser(Xt)
     A = in_a.astype(float)
     B = 1.0 - A
     wa, wb = A * (1 - e), B * e

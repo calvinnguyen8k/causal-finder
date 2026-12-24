@@ -27,12 +27,11 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from scipy import linalg, stats
-from sklearn.ensemble import HistGradientBoostingRegressor
 
 from ..core.base import Estimator
 from ..core.crossfit import predict_out_of_fold
 from ..core.data import CausalData
-from ..core.design import design_matrix
+from ..core.design import HistGradientBoostingRegressor, design_matrix
 from ..core.graph import Graph
 from ..core.query import ABEffects, Query
 from ..core.result import Assumption, Check, Diagnostics, Result

@@ -349,7 +349,7 @@ class ICALiNGAM(_LiNGAMBase):
         prep = prepare(data, self.variables, numeric_only=True)
         knowledge = knowledge_of(self)
         knowledge.validate(prep.names)
-        X = prep.X - prep.X.mean(axis=0)
+        X = (prep.X - prep.X.mean(axis=0)) / prep.X.std(axis=0)  # the order compares coefficients across columns
         order = ica_lingam_order(X, self.random_state, self.max_iter)
         self._finish(prep, prep.X, order, knowledge)
 

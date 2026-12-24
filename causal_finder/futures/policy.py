@@ -41,7 +41,7 @@ from sklearn.base import clone
 
 from ..core.base import Estimator
 from ..core.data import CausalData
-from ..core.design import design_matrix
+from ..core.design import design_matrix, unit_of
 from ..core.graph import Graph
 from ..core.query import Policy, Query
 from ..core.random import check_random_state
@@ -109,9 +109,10 @@ def rule_arms(gains: np.ndarray, cost, budget_price: float, share_prices, allowe
     c, _, ok = _vectors(K, cost, None, allowed, control)
     nu = np.zeros(K) if share_prices is None else np.asarray(share_prices, dtype=float)
     adj = G - budget_price * c - nu
+    size = np.abs(G).max(axis=1, keepdims=True) + np.abs(budget_price * c).max() + np.abs(nu).max()
     adj[:, ~ok] = -np.inf
     best = adj.max(axis=1, keepdims=True)
-    tie = adj >= best - 1e-12 * (1 + np.abs(best))
+    tie = adj >= best - 1e-12 * size
     order = np.lexsort((np.arange(K), c, np.arange(K) != control))  # control first, then cheaper
     rank = np.empty(K, dtype=int)
     rank[order] = np.arange(K)
@@ -156,13 +157,16 @@ def solve_assignment(
             f"{n} units x {K} arms is too large for the exact assignment; fit the rule on a sample "
             "(the dual prices carry over) and apply it with PolicyResult.assign"
         )
-    # variables z[i, k] flattened row-major; maximise mean gain -> minimise -G/n
-    obj = -(G / n).ravel()
+    # variables z[i, k] flattened row-major; maximise mean gain -> minimise -gain/n. HiGHS has absolute tolerances, so
+    # gains and costs are given in units in which they are about 1
+    gain = G - G[:, [control]]
+    unit, cost_unit = unit_of(gain), unit_of(c)
+    obj = -(gain / unit / n).ravel()
     eq = sparse.kron(sparse.identity(n, format="csr"), np.ones((1, K)), format="csr")
     ub_rows, ub_rhs = [], []
     for vec, b in rows_b:
-        ub_rows.append(sparse.csr_matrix(np.tile(vec / n, n)))
-        ub_rhs.append(b)
+        ub_rows.append(sparse.csr_matrix(np.tile(vec / cost_unit / n, n)))
+        ub_rhs.append(b / cost_unit)
     for k, share in rows_q:
         e = np.zeros(K)
         e[k] = 1.0 / n
@@ -185,10 +189,10 @@ def solve_assignment(
     arms = Z.argmax(axis=1)
     arms[frac] = control
     duals = -np.asarray(res.ineqlin.marginals, dtype=float)  # linprog minimises; prices are non-negative
-    lam = float(duals[0]) if rows_b else 0.0
+    lam = float(duals[0]) * unit / cost_unit if rows_b else 0.0
     nu = np.zeros(K)
     for j, (k, _) in enumerate(rows_q):
-        nu[k] = duals[len(rows_b) + j]
+        nu[k] = duals[len(rows_b) + j] * unit
     return _assignment(G, arms, c, K, max(lam, 0.0), np.maximum(nu, 0.0), int(frac.sum()))
 
 
@@ -815,13 +819,14 @@ class PolicyTree(Estimator):
         cost, share, allowed = _resolve_constraints(query, self.arms_, self.control_, self.prep_.arm_code)
         if np.isfinite(share).any():
             raise NotImplementedError("PolicyTree supports budget_per_unit only; for max_share use DRPolicyLearner")
-        G = self.scores_
+        gain = self.scores_ - self.scores_[:, [self.control_]]
+        unit = unit_of(gain)  # the search has tolerances suited to gains of about 1
         lam = 0.0
-        _, spec = self._search(G, allowed)
+        _, spec = self._search(gain / unit, allowed)
         tree = self._tree(spec)
         codes = tree.predict(self.frame_)
-        if query.budget_per_unit is not None and cost[codes].mean() > query.budget_per_unit + 1e-12:
-            lam, spec = self._price_budget(G, cost, allowed, query.budget_per_unit)
+        if query.budget_per_unit is not None and cost[codes].mean() > query.budget_per_unit * (1 + 1e-12):
+            lam, spec = self._price_budget(gain / unit, cost / unit, allowed, query.budget_per_unit / unit)
             tree = self._tree(spec)
             codes = tree.predict(self.frame_)
         rule = PolicyRule(
@@ -840,7 +845,7 @@ class PolicyTree(Estimator):
             Check(
                 "value",
                 "not_run",
-                {"in_sample_score": float(G[np.arange(len(codes)), codes].mean())},
+                {"in_sample_score": float(self.scores_[np.arange(len(codes)), codes].mean())},
                 message="the value is not estimated on the fitting rows (it would be optimistic); "
                 "use cf.futures.evaluate_policies on held-out rows",
             )
@@ -877,7 +882,7 @@ class PolicyTree(Estimator):
             _, spec = self._search(G - mid * cost, allowed)
             codes = self._tree(spec).predict(self.frame_)
             spend = cost[codes].mean()
-            if spend <= budget + 1e-12:
+            if spend <= budget * (1 + 1e-12):
                 val = G[np.arange(n), codes].mean()
                 if val > best_val:
                     best_val, best = val, (mid, spec)

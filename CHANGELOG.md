@@ -27,6 +27,19 @@
   except that `ScenarioSimulator` draws different random numbers for the same
   seed, and standard errors of `ExposureRegression` for unit-level designs can
   move slightly.
+- Outcomes in small units (a rate of 0.001, say) stopped the default boosting
+  models too early, because scikit-learn compares the loss with an absolute
+  tolerance. `AIPW`, `DML`, the CATE learners, CUPAC, `ConformalITE`,
+  `FittedSCM` and the policy learners now give the same answer in any unit.
+- `GES` and `Hybrid` missed or added edges next to a column in very small units.
+  `ICALiNGAM` compared coefficients across columns in different units: on 80
+  simulated graphs with units between 0.001 and 1,000 it made 4.9 edge errors
+  per graph, now 0.03, as with equal units.
+- `DRPolicyLearner` and `PolicyTree` gave wrong policies for outcomes in very
+  small units, `IPW` wrong standard errors for a covariate far from 0 (such as an
+  account number), and `Granger` spurious edges for a series far from 0.
+- `SurvivalIPW` and `SurvivalAIPW` no longer depend on the time unit. Their
+  results move by less than 0.1%.
 - A customer who alone fixes a coefficient, such as the only holdout of an arm,
   made HC2 standard errors NaN or arbitrary. They now use the residual spread of
   the other customers for that one. `TwoStageLS` returns NaN if everyone was
