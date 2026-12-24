@@ -36,7 +36,7 @@ from scipy import sparse, stats
 
 from ..core.base import Estimator
 from ..core.data import CausalData
-from ..core.design import centred, design_matrix
+from ..core.design import centred, design_matrix, orthonormal
 from ..core.graph import Graph
 from ..core.query import NetworkEffects, Query
 from ..core.result import Assumption, Check, Diagnostics, Result, Uncertainty
@@ -427,12 +427,14 @@ class ExposureRegression(_NetworkEstimator):
         covs = tuple(self.covariates) if self.covariates is not None else tuple(data.covariates)
         Xc, names = design_matrix(data, covs)
         Xc = centred(Xc)
-        size = np.sqrt(np.mean(Xc**2, axis=0))
-        size = np.concatenate([np.ones(4), np.where(size > 0, size, 1.0)])  # covariates in large units hide the others
         g = np.divide(self.k_, self.deg_, out=np.zeros(self.n_), where=self.deg_ > 0)
         t = self.t_.astype(float)
         X = np.column_stack([np.ones(self.n_), t, g, t * g, Xc])
-        Xs = X / size
+        # An orthonormal basis of the covariates: large units or near-copies would hide the other columns. The first
+        # four columns can be equal by design, as when whole clusters are treated; they then share their effect.
+        T = np.eye(X.shape[1])
+        T[4:, 4:] = orthonormal(Xc)[1] * np.sqrt(self.n_)
+        Xs = X @ T
         bread = np.linalg.pinv(Xs.T @ Xs)
         beta = bread @ Xs.T @ self.y_
         resid = self.y_ - Xs @ beta
@@ -450,7 +452,7 @@ class ExposureRegression(_NetworkEstimator):
             meat = Xe.T @ (self.dep_ @ Xe)
             w, V = np.linalg.eigh((meat + meat.T) / 2)  # the dependency pattern is not positive semi-definite
             cov = bread @ ((V * np.clip(w, 0, None)) @ V.T) @ bread
-        beta, cov = beta / size, cov / np.outer(size, size)
+        beta, cov = T @ beta, T @ cov @ T.T
         self.coef_ = beta
         self.cov_ = cov
         self.feature_names_ = ["intercept", "treated", "share_treated_neighbours", "treated:share", *names]

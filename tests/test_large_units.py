@@ -986,3 +986,23 @@ def test_when_everyone_is_treated_the_effect_can_be_anything(holdouts):
         z + rng.normal(size=200), np.full(200, 1.0), z, np.column_stack([np.ones(200), rng.normal(size=200)])
     )
     assert ar.shape == "unbounded"
+
+
+@pytest.mark.parametrize("decimals", [None, 1, 0])
+@pytest.mark.parametrize("clustered", [True, False])
+def test_spillover_effects_next_to_a_rounded_copy_of_a_covariate(clustered, decimals):
+    rng = np.random.default_rng(0)
+    network, blocks = stochastic_block([20] * 30, 0.3, 0.0, random_state=1)
+    design = ClusterRandomization(clusters=blocks, p=0.5) if clustered else Bernoulli(n=600, p=0.5)
+    t = np.asarray(design.draw(1).treatment)
+    balance = np.round(rng.normal(5000, 1000, 600), 2)
+    y = 0.6 * t + balance / 1000 + 0.3 * rng.normal(size=600)
+    f = pd.DataFrame({"t": t, "y": y, "a": balance})
+    f["b"] = balance + 1e-3 * rng.normal(size=600) if decimals is None else balance.round(decimals)
+
+    def effects(covariates):
+        data = cf.CausalData(f, treatment="t", outcome="y", covariates=covariates, network=network)
+        r = ExposureRegression(design).fit(data).estimate()
+        return np.r_[np.asarray(r.estimate, float), np.asarray(r.uncertainty.se, float)]
+
+    assert effects(["a", "b"]) == pytest.approx(effects(["a"]), abs=0.02)

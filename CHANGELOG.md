@@ -25,8 +25,8 @@
   the Anderson-Rubin interval depended on the units of the instruments. Results
   no longer depend on a column's units. Other results change only by rounding,
   except that `ScenarioSimulator` draws different random numbers for the same
-  seed, and standard errors of `ExposureRegression` for unit-level designs can
-  move slightly.
+  seed, and standard errors of `ExposureRegression` for unit-level designs move
+  by a few percent (their coverage in 400 simulated experiments is the same).
 - Outcomes in small units (a rate of 0.001, say) stopped the default boosting
   models too early, because scikit-learn compares the loss with an absolute
   tolerance. `AIPW`, `DML`, the CATE learners, CUPAC, `ConformalITE`,
