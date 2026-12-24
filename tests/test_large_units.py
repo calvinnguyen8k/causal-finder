@@ -448,3 +448,16 @@ def test_no_break_even_if_one_arm_was_contacted_at_equal_rates():
         est = CampaignEstimator(cf.FactorialCampaign("arm", "group", "contacted"))
         r = est.fit(cf.CausalData(f, outcome="y")).estimate()
         assert r.rollout["break_even"].isna().all()
+
+
+@pytest.mark.parametrize("n", [82, 512])
+def test_perfect_compliance_is_a_strong_first_stage(n):
+    f = pd.DataFrame({"arm": "a", "group": ["holdout"] * n + ["campaign"] * n, "contacted": [0] * n + [1] * n})
+    f["y"] = np.random.default_rng(0).normal(size=2 * n) + f["contacted"]
+    est = CampaignEstimator(cf.FactorialCampaign("arm", "group", "contacted"), estimands=("itt", "cace"))
+    r = est.fit(cf.CausalData(f, outcome="y")).estimate()
+    assert r.arms["first_stage_F"].iloc[0] > 1e6
+    cace, itt = r.row("campaign effect (a), CACE"), r.row("campaign effect (a), ITT")
+    assert cace["estimate"] == pytest.approx(itt["estimate"])
+    data = cf.CausalData(f.assign(z=f["contacted"]), treatment="contacted", outcome="y")
+    assert TwoStageLS("z").fit(data).estimate().diagnostics["first_stage"].status.value == "pass"

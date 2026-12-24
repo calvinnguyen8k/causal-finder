@@ -158,7 +158,8 @@ def first_stage(
     fit = ols(d, np.column_stack([Z, W]), cov_type, groups)
     b, V = fit["beta"][:m], fit["cov"][:m, :m]
     b = np.where(np.abs(b) * np.abs(Z).max(axis=0) > 1e-12 * np.abs(d).max(), b, 0.0)  # else no effect but rounding
-    return {"coef": b, "cov": V, "F": _wald(b, V) / m, "m": m}
+    exact = (b != 0) & (np.diag(V) == 0)  # perfect compliance: no residual, so no error
+    return {"coef": b, "cov": V, "F": np.inf if exact.any() else _wald(b, V) / m, "m": m}
 
 
 def _wald(b: np.ndarray, V: np.ndarray) -> float:
