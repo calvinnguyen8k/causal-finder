@@ -16,9 +16,10 @@ from causal_finder.core.design import gram_inverse, is_collinear, least_squares
 from causal_finder.discovery import Granger
 from causal_finder.discovery.lingam import prune
 from causal_finder.estimation import AIPW, DRLearner, RegressionAdjustment, RLearner, TwoStageLS
-from causal_finder.estimation.iv import anderson_rubin, first_stage, tsls
+from causal_finder.estimation.iv import anderson_rubin, first_stage, hc2, tsls
 from causal_finder.experiments import CampaignEstimator, CampaignPlan, cuped
 from causal_finder.futures import ScenarioSimulator
+from causal_finder.futures.policy import rule_arms
 from causal_finder.simulate.mechanisms import Gaussian, Linear
 from causal_finder.validate import linear_sensitivity
 
@@ -745,6 +746,8 @@ def test_an_expensive_arm_does_not_break_the_budget(expensive):
     alone = cf.futures.solve_assignment(gains[:, :2], cost=[0, 1], budget_per_unit=0.3)
     assert s.mean_cost <= 0.3 + 1e-12
     assert s.objective >= alone.objective - np.abs(gains).max() / 500
+    rule = rule_arms(gains, [0, 1, expensive], s.budget_price, s.share_prices, None, 0)
+    assert (rule == s.arms).mean() > 0.99
 
 
 def test_an_arm_with_huge_losses_does_not_hide_the_others():
@@ -754,3 +757,71 @@ def test_an_arm_with_huge_losses_does_not_hide_the_others():
         G = np.column_stack([gains, np.full(500, -loss)])
         s = cf.futures.solve_assignment(G, cost=[0, 1, 1], budget_per_unit=0.3)
         assert s.arms.tolist() == best.arms.tolist()
+
+
+def test_an_unaffordable_arm_does_not_use_up_the_budget():
+    gains = np.column_stack([np.zeros(10), 1 + np.arange(10) / 100, np.full(10, 1e4)])
+    s = cf.futures.solve_assignment(gains, cost=[0, 1, 1e5], budget_per_unit=0.5)
+    assert s.shares.tolist() == [0.5, 0.5, 0.0]
+
+
+def test_the_rule_with_an_unaffordable_arm_still_treats():
+    assert rule_arms(np.array([[0, 0.4, 0]]), [0, 1, 1e13], 0.1, None, None, 0).tolist() == [1]
+
+
+@pytest.mark.parametrize("share", [1e-11, 1e-9, 1e-8, 1e-7, 1e-5])
+def test_an_instrument_that_nearly_equals_a_covariate_is_weak(share):
+    rng = np.random.default_rng(0)
+    n = 1000
+    x, u = rng.normal(size=(2, n))
+    d = x + u + rng.normal(size=n)
+    f = pd.DataFrame({"z": x + share * rng.normal(size=n), "x": x, "d": d, "y": d + x + 2 * u})
+    data = cf.CausalData(f, treatment="d", outcome="y", covariates=["x"])
+    r = TwoStageLS(instrument="z").fit(data).estimate()
+    assert r.diagnostics["first_stage"].status != "pass"
+    ar = anderson_rubin(f.y.to_numpy(), d, f.z.to_numpy(), np.column_stack([np.ones(n), x]))
+    assert ar.shape != "bounded"
+
+
+def test_one_holdout_next_to_customers_without_conversions_has_no_error():
+    y = np.r_[1.0, np.zeros(50)]
+    X = np.column_stack([np.ones(51), np.arange(51) > 0])
+    U = np.column_stack([np.arange(51) == 0, X[:, 1] / np.sqrt(50)])
+    assert np.isnan(hc2([U], [y - np.r_[1.0, np.zeros(50)]], [(U**2).sum(axis=1)])[0, 0])
+
+
+@pytest.mark.parametrize("share", [1e-9, 9e-8, 5e-7, 1e-5])
+def test_errors_of_nearly_duplicated_modifiers_belong_to_their_coefficients(share):
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=2000)
+    t = rng.integers(0, 2, 2000)
+    f = pd.DataFrame({"x": x, "w": x + share * rng.normal(size=2000), "t": t, "y": t * x + rng.normal(size=2000)})
+    data = cf.CausalData(f, treatment="t", outcome="y", covariates=["x", "w"])
+    m = DRLearner(outcome_model="linear", random_state=0).fit(data)
+    c = m.coefficients(1)
+    assert (c.coef[1:].abs() < 6 * c.se[1:] + 1).all()
+    assert c.coef[1:].sum() == pytest.approx(1.0, abs=0.2)
+    assert (c.se[1:] < 0.1).all() == (share < 1e-7)
+
+
+def test_a_single_holdout_in_an_arm_without_conversions_has_an_error():
+    rng = np.random.default_rng(0)
+    a = pd.DataFrame({"arm": "a", "group": rng.integers(0, 2, 400), "y": rng.integers(0, 2, 400) * 1.0})
+    b = pd.DataFrame({"arm": "b", "group": np.r_[0, np.ones(50, int)], "y": np.r_[1.0, np.zeros(50)]})
+    f = pd.concat([a, b], ignore_index=True)
+    f["group"] = np.where(f.group == 1, "campaign", "holdout")
+    f["contacted"] = (f.group == "campaign").astype(int)
+    r = CampaignEstimator(cf.FactorialCampaign("arm", "group", "contacted"), estimands=("itt",))
+    row = r.fit(cf.CausalData(f, outcome="y")).estimate().row("campaign effect (b), ITT")
+    assert row.estimate == pytest.approx(-1.0)
+    assert row.se == pytest.approx(0.5, abs=0.06)
+
+
+def test_a_group_without_conversions_and_a_rare_category_keeps_its_error():
+    rng = np.random.default_rng(0)
+    f = pd.DataFrame({"g": np.repeat(["control", "b"], 200), "rare": 0.0, "y": 0.0})
+    f.loc[f.g == "control", "y"] = rng.integers(0, 2, 200) * 1.0
+    f.loc[[5, 6, 300], "rare"] = 1.0
+    data = cf.CausalData(f, covariates=["rare"])
+    r = cf.experiments.ABTest("g", "control", [cf.experiments.Metric("y")], adjust="lin").fit(data).estimate()
+    assert r.estimate["se"].between(0.02, 0.05).all()

@@ -367,6 +367,8 @@ class ABTest(Estimator):
                 beta = bread @ (D.T @ y)
                 mean[j], weights[:, j], resid[:, j] = beta[0], D @ bread[0], y - D @ beta
                 leverage[:, j] = np.einsum("ij,jk,ik->i", D, bread, D)
+                if (y == y[0]).all() and len(y) > D.shape[1]:
+                    leverage[:, j] = 0.0  # no conversions, say: an error of 0, also next to a customer with leverage 1
             if self.cluster_ is None:
                 V = hc2(np.hsplit(weights, Y.shape[1]), list(resid.T), list(leverage.T))
             else:  # counts each coefficient against the clusters: exact for covariates that vary only between them

@@ -526,9 +526,12 @@ class DRLearner(_MetaLearner):
             fm = make_final_model(self.final_model, self.seed_).fit(self.V_, phi)
             self.models_[k] = fm
             if linear:
-                beta = self._beta(fm)
+                P = np.linalg.pinv(Z @ T, rcond=1e-7)  # duplicated modifiers share the coefficient
+                beta = T @ (P @ phi)
+                fm.intercept_ = beta[0]  # scikit-learn's cutoff for duplicates differs between versions
+                if self.modifier_features_:
+                    fm.coef_ = beta[1:]
                 r = phi - Z @ beta
-                P = np.linalg.pinv(Z @ T, rcond=1e-7)  # duplicated modifiers share the coefficient, as in the fit
                 self._basis_cov[k] = V = (P * r**2) @ P.T
                 self.cov_[k] = T @ V @ T.T
         self.linear_ = linear

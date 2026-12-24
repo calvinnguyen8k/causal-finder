@@ -50,8 +50,10 @@ def hc2(
     of residual adds to each coefficient. A row with a coefficient to itself
     (leverage 1) has no residual, and says nothing about its own variance. It
     gets the covariance of the other rows' residuals, of its own block if
-    ``blocks`` labels them. If there are none, the coefficients that the row
-    adds to are NaN, and the others are not touched.
+    ``blocks`` labels them. If those residuals are all 0, as in an arm without
+    conversions, all rows count. If there are no other rows, or no residuals
+    at all, the coefficients that the row adds to are NaN, and the others are
+    not touched.
     """
     A, u, h = np.column_stack(weights), np.column_stack(resid), np.column_stack(leverage)
     fit = np.repeat(np.arange(len(weights)), [w.shape[1] for w in weights])
@@ -61,8 +63,12 @@ def hc2(
     codes = np.zeros(len(A), dtype=int) if blocks is None else pd.factorize(blocks)[0]
     for c in np.unique(codes[own.any(axis=1)]):
         rows = codes == c
-        dof = np.where(own, 0.0, 1 - h)[rows].sum(axis=0)
-        spread = u[rows] / np.sqrt(np.where(dof > 0, dof, np.nan))
+        free = np.where(own, 0.0, 1 - h)
+        flat = np.abs(u[rows]).max(axis=0) <= 1e-10 * np.abs(u).max(axis=0)
+        flat &= free[rows].sum(axis=0) > 0
+        used_rows = rows[:, None] | flat
+        dof = np.where(np.abs(u).max(axis=0) > 0, (free * used_rows).sum(axis=0), 0.0)
+        spread = u * used_rows / np.sqrt(np.where(dof > 0, dof, np.nan))
         alone = (A * own[:, fit])[rows]
         alone[np.abs(alone) < 1e-10 * np.abs(A).max(axis=0)] = 0.0  # rounding
         used = alone.T @ alone
@@ -125,11 +131,16 @@ def ols(
     return {"beta": B @ beta, "cov": cov, "resid": resid, "U": U, "B": B}
 
 
-def _varies(Z: np.ndarray, W: np.ndarray) -> np.ndarray:
-    """Per column of ``Z``, whether it varies beyond what ``W``, with a constant, fixes."""
+def _own_part(Z: np.ndarray, W: np.ndarray) -> np.ndarray:
+    """What ``W``, with a constant, leaves of each column of ``Z``: exactly 0 if ``W`` fixes the column.
+
+    Next to ``W`` it has the same coefficients as ``Z``, also if ``Z`` nearly
+    equals a covariate, where either could be taken for the redundant one.
+    """
     Zc = centred(Z)
     rounding = np.maximum(1e-10 * np.abs(Zc).max(axis=0), 1e-12 * np.abs(Z).max(axis=0))
-    return np.abs(Zc - W @ least_squares(W, Zc)).max(axis=0) > rounding
+    own = Zc - W @ least_squares(W, Zc)
+    return np.where(np.abs(own).max(axis=0) > rounding, own, 0.0)
 
 
 def tsls(
@@ -151,9 +162,9 @@ def tsls(
     Z = Z.reshape(len(y), -1)
     if Z.shape[1] < D.shape[1]:
         raise ValueError("need at least as many instruments as endogenous variables")
-    D = np.where(_varies(D, W), D, 0.0)
+    D = np.where(_own_part(D, W).any(axis=0), D, 0.0)
     X = np.column_stack([W, D])  # W first: what it explains is not credited to D
-    Uz, _ = orthonormal(np.column_stack([Z, W]))
+    Uz, _ = orthonormal(np.column_stack([_own_part(Z, W), W]))
     T = standardiser(X)
     Xs = X @ T
     U, B = orthonormal(Uz @ (Uz.T @ Xs), standardise=False)  # a small column here means weak instruments
@@ -177,7 +188,8 @@ def first_stage(
     in F. F is 0 if there are not more rows than coefficients.
     """
     Z = Z.reshape(len(d), -1)
-    own = np.flatnonzero(_varies(Z, W))
+    Z = _own_part(Z, W)
+    own = np.flatnonzero(Z.any(axis=0))
     coef, cov = np.zeros(Z.shape[1]), np.zeros((Z.shape[1], Z.shape[1]))
     Z, m = Z[:, own], len(own)
     if len(d) <= m + W.shape[1]:
@@ -258,7 +270,8 @@ def anderson_rubin(
         raise ValueError("the Anderson-Rubin set uses cov_type 'HC0' or 'HC1'")
     n = len(y)
     Z = Z.reshape(n, -1)
-    Z = Z[:, _varies(Z, W)]  # an instrument that the covariates fix says nothing
+    Z = _own_part(Z, W)
+    Z = Z[:, Z.any(axis=0)]  # an instrument that the covariates fix says nothing
     m = Z.shape[1]
     if m == 0 or n <= m + W.shape[1]:
         return ARSet(float("-inf"), float("inf"), "unbounded", level)

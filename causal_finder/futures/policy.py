@@ -110,10 +110,11 @@ def rule_arms(gains: np.ndarray, cost, budget_price: float, share_prices, allowe
     c, _, ok = _vectors(K, cost, None, allowed, control)
     nu = np.zeros(K) if share_prices is None else np.asarray(share_prices, dtype=float)
     adj = G - budget_price * c - nu
-    size = np.abs(G[:, ok]).max(axis=1, keepdims=True) + np.abs(budget_price * c).max() + np.abs(nu[ok]).max()
+    size = np.abs(G) + np.abs(budget_price * c) + np.abs(nu)  # adj is rounded relative to these
     adj[:, ~ok] = -np.inf
-    best = adj.max(axis=1, keepdims=True)
-    tie = adj >= best - 1e-12 * size
+    top = adj.argmax(axis=1)[:, None]
+    best = np.take_along_axis(adj, top, axis=1)
+    tie = adj >= best - 1e-12 * (size + np.take_along_axis(size, top, axis=1))
     order = np.lexsort((np.arange(K), c, np.arange(K) != control))  # control first, then cheaper
     rank = np.empty(K, dtype=int)
     rank[order] = np.arange(K)
@@ -172,26 +173,29 @@ def solve_assignment(
             "(the dual prices carry over) and apply it with PolicyResult.assign"
         )
     # variables z[i, k] flattened row-major; maximise total gain -> minimise -gain. HiGHS has absolute tolerances, so
-    # gains are in units in which they are about 1 and costs in units of the budget
+    # gains are in units in which they are about 1 and costs in units of the budget. An arm
+    # whose cost for one unit is over the whole budget is left out, unless an arm with a negative cost could pay for it
+    fits = ok.copy()
+    if rows_b and (c >= 0).all():
+        fits &= c <= n * budget_per_unit * (1 + 1e-9)
     gain = G - G[:, [control]]
-    unit = _gain_unit(gain, ok)
+    unit = _gain_unit(gain, fits)
     positive = c[c > 0]
     cost_unit = budget_per_unit or (positive.min() if positive.size else 1.0)
     scaled = gain / unit
     scaled = np.where(c >= 0, np.maximum(scaled, -1.0), scaled)  # a loss is never chosen, however large, unless it pays
-    obj = -scaled.ravel()
+    obj = -np.where(fits, scaled, 0.0).ravel()
     eq = sparse.kron(sparse.identity(n, format="csr"), np.ones((1, K)), format="csr")
     ub_rows, ub_rhs = [], []
     for vec, b in rows_b:
-        # an arm that costs over 10 times the whole budget fits nobody, so its cost is capped
-        ub_rows.append(sparse.csr_matrix(np.tile(np.minimum(vec / cost_unit, 10 * n), n)))
+        ub_rows.append(sparse.csr_matrix(np.tile(np.where(fits, vec / cost_unit, 0.0), n)))
         ub_rhs.append(n * b / cost_unit)
     for k, share in rows_q:
         e = np.zeros(K)
         e[k] = 1.0
         ub_rows.append(sparse.csr_matrix(np.tile(e, n)))
         ub_rhs.append(n * share)
-    bounds = np.tile(np.where(ok, 1.0, 0.0), n)
+    bounds = np.tile(np.where(fits, 1.0, 0.0), n)
     res = optimize.linprog(
         obj,
         A_ub=sparse.vstack(ub_rows, format="csr"),
@@ -212,7 +216,11 @@ def solve_assignment(
     nu = np.zeros(K)
     for j, (k, _) in enumerate(rows_q):
         nu[k] = duals[len(rows_b) + j] * unit
-    return _assignment(G, arms, c, K, max(lam, 0.0), np.maximum(nu, 0.0), int(frac.sum()))
+    lam, nu = max(lam, 0.0), np.maximum(nu, 0.0)
+    for k in np.flatnonzero(ok & ~fits):  # the price at which the rule gives nobody an arm that was left out
+        needed = (gain[:, [k]] - gain[:, fits] + nu[fits] - nu[k]) / (c[k] - c[fits])
+        lam = max(lam, float(needed.min(axis=1).max()))
+    return _assignment(G, arms, c, K, lam, nu, int(frac.sum()))
 
 
 def _assignment(G, arms, c, K, lam, nu, n_frac) -> Assignment:

@@ -38,6 +38,11 @@
 - `DRPolicyLearner` and `PolicyTree` gave wrong policies for outcomes in very
   small units, `IPW` wrong standard errors for a covariate far from 0 (such as an
   account number), and `Granger` spurious edges for a series far from 0.
+- `solve_assignment` (and so `DRPolicyLearner`) could overspend the budget or miss
+  the best plan when gains or costs were far from 1, or very different between
+  arms.
+- `CampaignEstimator` reported a standard error of 0 for a single holdout next to
+  customers without conversions. It now uses the spread in the other arms.
 - `SurvivalIPW` and `SurvivalAIPW` no longer depend on the time unit. Their
   results move by less than 0.1%.
 - `CampaignEstimator` reported a relative lift or a rollout effect of about 1e14
