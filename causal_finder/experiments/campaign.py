@@ -384,7 +384,11 @@ class CampaignEstimator(Estimator):
                     raise ValueError(f"a group of arm {arm!r} has {c.sum()} rows, too few to adjust for the covariates")
                 self.absorbed_[arm, g] = free / (free - others) if others else 1.0
                 self.slopes_[arm, g] = q
-                self.factors_[arm, g], self.free_[arm, g] = cluster_factors(pd.factorize(self.groups_[c])[0])
+                if whole:
+                    self.factors_[arm, g], self.free_[arm, g] = cluster_factors(pd.factorize(self.groups_[c])[0])
+                else:
+                    factor, self.free_[arm, g] = cluster_factors(pd.factorize(self.groups_[rows])[0], split=True)
+                    self.factors_[arm, g] = factor[c[rows]]
                 if q and k - 1 - q < 1e-6:
                     raise ValueError(
                         f"a group of arm {arm!r} has {k} clusters, too few to adjust for {q:.3g} covariates that vary "
@@ -876,11 +880,20 @@ class CampaignEstimator(Estimator):
         units differ: its variance is NaN.
         """
         counts, sums = [], []
+        both, split = a | b, False
+        if self.groups_ is not None:
+            codes = pd.factorize(self.groups_[both])[0]
+            split = codes.max() > 0 and between_share(a[both].astype(float), codes) <= 0.5
+        if split:
+            shared = np.ones(len(v))
+            shared[both], free = cluster_factors(codes, split=True)
         for side in (a, b):
             dev = (v[side] - v[side].mean()) / side.sum()
             k = len(dev) if self.groups_ is None else len(np.unique(self.groups_[side]))
             factor = k / (k - 1) if k > 1 else np.nan
-            if self.groups_ is not None and k > 1:
+            if split:
+                factor, k = shared[side], free / 2 + 1  # the two sides have the same clusters: count them once
+            elif self.groups_ is not None and k > 1:
                 factor, free = cluster_factors(pd.factorize(self.groups_[side])[0])
                 k = free + 1
             dev = dev * np.sqrt(factor)
@@ -920,7 +933,7 @@ class CampaignEstimator(Estimator):
         if abs(gap) <= 1e-12 * max(np.abs(v[a]).max(), np.abs(v[b]).max()):
             return 1.0
         ka, kb, va, vb, cov = self._spread(v, a, b)
-        if ka + kb < 3 or (self.groups_ is not None and min(ka, kb) < 2):
+        if ka + kb < 3 or (self.groups_ is not None and min(ka, kb) <= 1):
             return float("nan")
         spread = np.nansum([va * ka * (ka - 1), vb * kb * (kb - 1)]) / (ka + kb - 2)
         equal = np.sqrt(max(spread * (1 / ka + 1 / kb) - 2 * np.nan_to_num(cov), 0.0))

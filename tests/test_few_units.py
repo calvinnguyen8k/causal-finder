@@ -695,4 +695,27 @@ def test_as_many_coefficients_as_clusters_is_no_matter_of_rounding():
     c = np.repeat(np.arange(63), size)
     for s in range(20):
         W = np.where(np.arange(63) < 3, np.random.default_rng(s).normal(size=(2, 63)), 0).T[c]  # vary on one side only
-        assert _side_scale((c < 3).astype(float), c, W)[1:] == (0.0, 0.0)
+        assert _side_scale((c < 3).astype(float), c, True, W)[1:] == (0.0, 0.0)
+
+
+def test_one_very_large_cluster_with_customers_split_inside_clusters():
+    """What the customers of a branch share cancels between the groups."""
+    size = np.tile(np.r_[1_000, np.full(24, 20)], 2)
+    c = np.repeat(np.arange(50), size)
+    reps = 100
+    found, wald = [], []
+    for s in range(reps):
+        g = np.random.default_rng(s)
+        f = pd.DataFrame({"branch": c, "arm": np.where(c < 25, "a", "b"), "z": g.integers(0, 2, len(c))})
+        f["d"], f["x"] = f["z"], g.normal(size=len(c))
+        f["y"] = 5 * g.normal(size=50)[c] + g.normal(size=len(c))
+        res = fit(f, cluster="branch", naive=True)
+        t = res.table()
+        found.append([t.loc["campaign effect (a), ITT", k] for k in ("estimate", "se")])
+        assert res.diagnostics["holdout_balance[a]"].value["clear_smd"] == 0
+        half = cf.CausalData(f[f["arm"] == "a"].reset_index(drop=True), treatment="d", outcome="y")
+        est = TwoStageLS("z", (), cluster="branch").fit(half)
+        wald.append(est.reach_)
+    found = np.array(found)
+    assert 0.8 < np.sqrt((found[:, 1] ** 2).mean()) / found[:, 0].std() < 1.5  # was 1.9
+    assert np.mean(wald) < 1.3  # was 1.6

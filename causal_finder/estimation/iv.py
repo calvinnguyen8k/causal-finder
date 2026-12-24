@@ -273,7 +273,7 @@ def cluster_codes(frame: pd.DataFrame, cluster: Hashable) -> np.ndarray:
     return pd.factorize(frame[cluster])[0]
 
 
-def cluster_factors(codes: np.ndarray) -> tuple[np.ndarray, float]:
+def cluster_factors(codes: np.ndarray, split: bool = False) -> tuple[np.ndarray, float]:
     """What corrects the squared residuals of each row for one group's mean, and the degrees of freedom.
 
     A large cluster pulls the mean towards itself, so its residual is too
@@ -282,13 +282,19 @@ def cluster_factors(codes: np.ndarray) -> tuple[np.ndarray, float]:
     clusters are independent and equally variable. ``1 / S`` is the number of
     equal clusters that would do as well. With equal clusters the factor is
     ``G / (G - 1)`` and the degrees of freedom are ``G - 1``.
+
+    ``split``: the rows are those of two compared groups, and clusters are
+    split between them. What a cluster's rows share then cancels, if both
+    groups get the same factor: ``1 / (1 - p)``, unbiased for independent rows.
     """
     p = np.bincount(codes) / len(codes)
     S = (p**2).sum()
-    return (1 / (1 - 2 * p + S))[codes], max(1 / S - 1, 1.0)
+    return (1 / (1 - p) if split else 1 / (1 - 2 * p + S))[codes], max(1 / S - 1, 1.0)
 
 
-def _side_scale(Z: np.ndarray, codes: np.ndarray, W: np.ndarray | None) -> tuple[np.ndarray, float, float] | None:
+def _side_scale(
+    Z: np.ndarray, codes: np.ndarray, whole: bool, W: np.ndarray | None = None
+) -> tuple[np.ndarray, float, float] | None:
     """For one instrument with two values: :func:`cluster_factors` of each side as a scale of the residuals.
 
     Each side's clusters are charged for its mean and, if ``W`` is given, for
@@ -296,12 +302,18 @@ def _side_scale(Z: np.ndarray, codes: np.ndarray, W: np.ndarray | None) -> tuple
     of the side's clusters. Also the smaller side's degrees of freedom, and Welch's for the
     difference between the sides if all clusters are equally variable; both
     are 0 if a side has no clusters left. ``None`` for other instruments.
+    Without ``whole``, clusters are split between the sides.
     """
     sides = _sides(Z)
     if sides is None:
         return None
+    if not whole:
+        if codes.max() == 0:
+            return np.ones(len(codes)), 0.0, 0.0
+        factor, dof = cluster_factors(codes, split=True)
+        return np.sqrt(factor), dof, dof
     leverage = np.zeros(len(codes))
-    if W is not None:
+    if W is not None and W.shape[1] > 1:
         within = W - sum(np.outer(side, W[side].mean(axis=0)) for side in sides)
         size = np.maximum(np.bincount(codes), 1)
         for u in orthonormal(within)[0].T:
@@ -454,7 +466,7 @@ def anderson_rubin(
     if groups is not None:
         between = between_share(Z, codes) > 0.5
         used = 1 + (between_clusters(W, codes) if between else 0.0)
-        side = _side_scale(given, codes, W if between else None)
+        side = _side_scale(given, codes, between, W)
         dof = G - used if side is None else side[1]
     if m == 0 or fixed or n <= m + W.shape[1] or not dof >= m:
         return ARSet(float("-inf"), float("inf"), "unbounded", level)
@@ -659,9 +671,8 @@ class TwoStageLS(Estimator):
         if self.groups_ is not None:
             own = _own_part(Z, self.W_)
             decides = own @ least_squares(own, self.d_)  # what the estimate is computed from
-            G, taken = self.groups_.max() + 1, 0.0
-            if between_share(decides, self.groups_) > 0.5:
-                taken = between_clusters(self.W_, self.groups_)
+            G, whole = self.groups_.max() + 1, between_share(decides, self.groups_) > 0.5
+            taken = between_clusters(self.W_, self.groups_) if whole else 0.0
             worth = min(_effective_clusters(decides, self.groups_), cluster_factors(self.groups_)[1] + 1)
             self.clusters_ = 1 + (worth - 1) * max(G - 1 - taken, 0.0) / max(G - 1, 1)
             if taken and self.cov_type == "HC1":  # CR1 counts coefficients against rows
@@ -670,7 +681,7 @@ class TwoStageLS(Estimator):
                 F = 0.0 if np.isnan(factor) else self.first_["F"] / factor
                 self.first_ |= {"cov": self.first_["cov"] * factor, "F": F}
             # clusters of unequal size: the interval of a binary instrument corrects each side's residuals by cluster
-            side = _side_scale(Z, self.groups_, self.W_ if taken else None) if self.cov_type == "HC1" else None
+            side = _side_scale(Z, self.groups_, whole, self.W_) if self.cov_type == "HC1" else None
             self.dof_ = self.clusters_ - 1
             if side is not None:
                 self.dof_ = min(max(self.dof_, 1.0), side[2])
