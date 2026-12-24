@@ -45,10 +45,11 @@ import pandas as pd
 from scipy import stats
 from scipy.optimize import linear_sum_assignment
 from sklearn.decomposition import FastICA
-from sklearn.linear_model import LassoLarsIC, LinearRegression
+from sklearn.linear_model import LassoLarsIC
 
 from ..core.base import Discoverer
 from ..core.data import CausalData
+from ..core.design import LinearRegression, gram_inverse
 from ..core.graph import DAG, Graph, TimeGraph
 from ..core.query import Query, Structure
 from ..core.random import check_random_state
@@ -135,7 +136,7 @@ def prune(target: np.ndarray, predictors: np.ndarray, method: str, alpha: float)
         beta, *_ = np.linalg.lstsq(Z, target, rcond=None)
         resid = target - Z @ beta
         dof = max(len(target) - Z.shape[1], 1)
-        cov = float(resid @ resid) / dof * np.linalg.pinv(Z.T @ Z)
+        cov = float(resid @ resid) / dof * gram_inverse(Z)
         se = np.sqrt(np.clip(np.diag(cov), 1e-300, None))
         keep = (2 * stats.t.sf(np.abs(beta / se), dof) < alpha)[1:]
     else:

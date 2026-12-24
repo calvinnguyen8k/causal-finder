@@ -34,7 +34,7 @@ from sklearn.base import clone
 from ..core.base import Estimator
 from ..core.crossfit import predict_out_of_fold
 from ..core.data import CausalData
-from ..core.design import gram_inverse
+from ..core.design import LinearRegression, gram_inverse
 from ..core.graph import Graph
 from ..core.query import ATE, CATE, Query, Uplift
 from ..core.random import check_random_state
@@ -48,8 +48,6 @@ def make_final_model(spec: Any, random_state: int | None = None):
     """The final-stage (CATE) regressor: ``"linear"``, ``"boosting"`` or a scikit-learn regressor."""
     if isinstance(spec, str):
         if spec == "linear":
-            from sklearn.linear_model import LinearRegression
-
             return LinearRegression()
         if spec == "boosting":
             from sklearn.ensemble import HistGradientBoostingRegressor

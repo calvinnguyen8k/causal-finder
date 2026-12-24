@@ -5,9 +5,11 @@
 from __future__ import annotations
 
 from collections.abc import Hashable, Iterable
+from typing import Any
 
 import numpy as np
 import pandas as pd
+from sklearn import linear_model
 
 from .data import CausalData
 from .variables import VarKind
@@ -57,3 +59,18 @@ def gram_inverse(X: np.ndarray) -> np.ndarray:
     scale = column_scale(X)
     Xs = X * scale
     return np.linalg.pinv(Xs.T @ Xs) * np.outer(scale, scale)
+
+
+class LinearRegression(linear_model.LinearRegression):
+    """scikit-learn's least squares, made independent of large units.
+
+    Recent versions drop directions below 1e-6 of the largest (``tol``), so
+    next to a balance in the millions they would ignore every ordinary column.
+    """
+
+    def fit(self, X: Any, y: Any, sample_weight: Any = None) -> LinearRegression:
+        X = np.asarray(X, dtype=float)
+        scale = column_scale(X - X.mean(axis=0))
+        super().fit(X * scale, y, sample_weight)
+        self.coef_ = self.coef_ * scale
+        return self

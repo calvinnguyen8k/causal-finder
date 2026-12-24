@@ -17,6 +17,7 @@ from scipy import stats
 
 from ..core.base import Discoverer
 from ..core.data import CausalData
+from ..core.design import gram_inverse
 from ..core.graph import Graph, TimeGraph
 from ..core.query import Query, Structure
 from ..core.result import Assumption, Check, Diagnostics, GraphResult
@@ -143,7 +144,7 @@ class Granger(Discoverer):
                 )
                 if pval < self.alpha:
                     sigma2 = rss_f / df_den
-                    cov = sigma2 * np.linalg.pinv(Zf.T @ Zf)
+                    cov = sigma2 * gram_inverse(Zf)
                     pos = [full_cols.index(c) for c in cols(i)]
                     tvals = beta[pos] / np.sqrt(np.clip(np.diag(cov)[pos], 1e-300, None))
                     lag_p = 2 * stats.t.sf(np.abs(tvals), df_den)

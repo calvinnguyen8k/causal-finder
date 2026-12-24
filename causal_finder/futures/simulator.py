@@ -35,6 +35,7 @@ import pandas as pd
 
 from ..core.base import CausalMethod
 from ..core.data import CausalData
+from ..core.design import gram_inverse
 from ..core.graph import TimeGraph
 from ..core.query import Query, Ramp, Scenario
 from ..core.result import Assumption, Check
@@ -160,7 +161,7 @@ class ScenarioSimulator(CausalMethod):
             resid = y - X @ beta
             dof = len(y) - k
             s2 = float(resid @ resid / dof)
-            xtx_inv = np.linalg.pinv(X.T @ X)
+            xtx_inv = gram_inverse(X)
             self.coef_[v], self.cov_[v], self.sigma2_[v], self.dof_[v] = beta, s2 * xtx_inv, s2, dof
             self.resid_[v] = resid
             self.design_[v] = parents

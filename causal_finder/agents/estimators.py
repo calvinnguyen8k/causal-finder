@@ -36,7 +36,7 @@ from scipy import sparse, stats
 
 from ..core.base import Estimator
 from ..core.data import CausalData
-from ..core.design import design_matrix
+from ..core.design import column_scale, design_matrix
 from ..core.graph import Graph
 from ..core.query import NetworkEffects, Query
 from ..core.result import Assumption, Check, Diagnostics, Result, Uncertainty
@@ -430,23 +430,26 @@ class ExposureRegression(_NetworkEstimator):
         g = np.divide(self.k_, self.deg_, out=np.zeros(self.n_), where=self.deg_ > 0)
         t = self.t_.astype(float)
         X = np.column_stack([np.ones(self.n_), t, g, t * g, Xc])
-        bread = np.linalg.pinv(X.T @ X)
-        beta = bread @ X.T @ self.y_
-        resid = self.y_ - X @ beta
+        scale = column_scale(X)  # large units would hide the other columns
+        Xs = X * scale
+        bread = np.linalg.pinv(Xs.T @ Xs)
+        beta = bread @ Xs.T @ self.y_
+        resid = self.y_ - Xs @ beta
         if self.clustered_:
             G = self.n_blocks_
-            XtX, Xty = X.T @ X, X.T @ self.y_
+            XtX, Xty = Xs.T @ Xs, Xs.T @ self.y_
             reps = np.empty((G, X.shape[1]))
             for g in range(G):
                 m = self.blocks_ == g
-                reps[g] = np.linalg.lstsq(XtX - X[m].T @ X[m], Xty - X[m].T @ self.y_[m], rcond=None)[0]
+                reps[g] = np.linalg.lstsq(XtX - Xs[m].T @ Xs[m], Xty - Xs[m].T @ self.y_[m], rcond=None)[0]
             dev = reps - reps.mean(axis=0)
             cov = (G - 1) / G * dev.T @ dev
         else:
-            Xe = X * resid[:, None]
+            Xe = Xs * resid[:, None]
             meat = Xe.T @ (self.dep_ @ Xe)
             w, V = np.linalg.eigh((meat + meat.T) / 2)  # the dependency pattern is not positive semi-definite
             cov = bread @ ((V * np.clip(w, 0, None)) @ V.T) @ bread
+        beta, cov = beta * scale, cov * np.outer(scale, scale)
         self.coef_ = beta
         self.cov_ = cov
         self.feature_names_ = ["intercept", "treated", "share_treated_neighbours", "treated:share", *names]
