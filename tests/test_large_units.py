@@ -956,3 +956,33 @@ def test_one_holdout_does_not_pay_for_leaks_in_another_arm():
     alone = est.fit(cf.CausalData(f[f.arm == "a"], outcome="y")).estimate()
     name = "campaign effect (a), rollout"
     assert r.row(name)["se"] == pytest.approx(alone.row(name)["se"], rel=1e-6)
+
+
+@pytest.mark.parametrize("size, spread", [(1e12, 0.1), (1.7e9, 1e-4), (0.0, 1.0)])
+def test_an_outcome_far_from_0_keeps_its_error(size, spread):
+    f = world(1.0)
+    noise = np.random.default_rng(0).normal(size=len(f))
+    f["y"] = size + spread * noise
+    r = CampaignEstimator(cf.FactorialCampaign("arm", "group", "contacted")).fit(cf.CausalData(f, outcome="y"))
+    se = r.estimate().row("campaign effect (all), ITT")["se"]
+    assert se == pytest.approx(spread * 2 / np.sqrt(len(f)), rel=0.05)
+
+
+@pytest.mark.parametrize("effect, size", [(0.0, 0.0), (0.0, 3.0), (2.0, 0.0)])
+def test_the_interval_of_an_outcome_without_noise_is_the_effect(effect, size):
+    rng = np.random.default_rng(0)
+    z = (np.arange(200) >= 5) * 1.0
+    d = z * (rng.random(200) < 0.8)
+    ar = anderson_rubin(size + effect * d, d, z, np.ones((200, 1)))
+    assert ar.shape == "bounded"
+    assert (ar.lo, ar.hi) == pytest.approx((effect, effect), abs=1e-6)
+
+
+@pytest.mark.parametrize("holdouts", [4, 100])
+def test_when_everyone_is_treated_the_effect_can_be_anything(holdouts):
+    rng = np.random.default_rng(0)
+    z = (np.arange(200) >= holdouts) * 1.0
+    ar = anderson_rubin(
+        z + rng.normal(size=200), np.full(200, 1.0), z, np.column_stack([np.ones(200), rng.normal(size=200)])
+    )
+    assert ar.shape == "unbounded"

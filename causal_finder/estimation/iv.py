@@ -113,6 +113,12 @@ def sandwich(
     return bread @ meat @ bread
 
 
+def _centred_outcome(y: np.ndarray) -> np.ndarray:
+    """``y`` minus its mean, so that rounding is relative to its spread, not its size. Exactly 0 if constant."""
+    yc = y - y.mean()
+    return yc if np.abs(yc).max() > 8 * np.finfo(float).eps * np.abs(y).max() else np.zeros(len(y))
+
+
 def ols(
     y: np.ndarray,
     X: np.ndarray,
@@ -123,8 +129,9 @@ def ols(
     """Least squares with a robust covariance; ``X`` includes the constant."""
     U, B = orthonormal(X)
     beta = U.T @ y
-    resid = y - U @ beta
-    if np.abs(resid).max() <= 1e-12 * np.abs(y).max():
+    yc = _centred_outcome(y)
+    resid = yc - U @ (U.T @ yc)
+    if np.abs(resid).max() <= 1e-12 * np.abs(yc).max():
         resid = np.zeros(len(y))  # an exact fit, up to rounding
     if groups is None and cov_type == "HC2":
         cov = hc2([U @ B.T], [resid], [(U**2).sum(axis=1)], blocks)
@@ -200,7 +207,8 @@ def first_stage(
         return {"coef": coef, "cov": np.full_like(cov, np.nan), "F": 0.0, "m": len(coef)}
     fit = ols(d, np.column_stack([Z, W]), cov_type, groups)
     b, V = fit["beta"][:m], fit["cov"][:m, :m]
-    b = np.where(np.abs(b) * np.abs(Z).max(axis=0) > 1e-12 * np.abs(d).max(), b, 0.0)  # else no effect but rounding
+    rounding = max(1e-12 * np.abs(_centred_outcome(d)).max(), 8 * np.finfo(float).eps * np.abs(d).max())
+    b = np.where(np.abs(b) * np.abs(Z).max(axis=0) > rounding, b, 0.0)
     coef[own], cov[np.ix_(own, own)] = b, V
     if not fit["resid"].any():  # perfect compliance: no residual, so no error
         F = np.inf if b.any() else 0.0
@@ -309,7 +317,8 @@ def anderson_rubin(
     Z = _own_part(Z, W)
     Z = Z[:, Z.any(axis=0)]  # an instrument that the covariates fix says nothing
     m = Z.shape[1]
-    if m == 0 or n <= m + W.shape[1] or (groups is not None and len(np.unique(groups)) <= m):
+    fixed = not _own_part(d.reshape(n, 1), W).any()  # everyone treated, say
+    if m == 0 or fixed or n <= m + W.shape[1] or (groups is not None and len(np.unique(groups)) <= m):
         return ARSet(float("-inf"), float("inf"), "unbounded", level)
     Zf = np.column_stack([Z, W])
     k = Zf.shape[1]
@@ -383,8 +392,11 @@ def anderson_rubin(
     to_b = lambda x: centre + scale * np.tan(x)  # noqa: E731
     f = lambda x: stat(to_b(x)) - c  # noqa: E731
     t = np.linspace(-np.pi / 2, np.pi / 2, 4003)[1:-1]
+    t = np.unique(np.append(t, np.arctan((guess - centre) / scale)))  # where the set is if it is very narrow
     inside = np.array([f(x) for x in t]) <= 0
     if not inside.any():
+        if stat(guess) <= c:  # a single point: an outcome without noise
+            return ARSet(float(guess), float(guess), "bounded", level)
         return ARSet(float("nan"), float("nan"), "empty", level)
     roots = [float(to_b(optimize.brentq(f, t[i], t[i + 1]))) for i in np.flatnonzero(inside[1:] != inside[:-1])]
     if inside.all():
