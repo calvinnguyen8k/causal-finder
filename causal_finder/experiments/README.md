@@ -105,13 +105,16 @@ res = CampaignEstimator(design, adjust="lin").fit(data).estimate()
     interval switches to the Anderson-Rubin set, which can be unbounded.
   - the rule arm was not random: the model effect is then only about the
     rule's population.
-  - outcomes are rare and a group is small: with only a few conversions among
-    the holdouts, no interval from their spread can be trusted.
+  - outcomes are rare and a group is small. With fewer than 30 conversions among
+    the holdouts, by luck too few can convert, and their own spread is then far
+    too small. The errors of the effects then use at least the spread of both
+    groups together, and `few_events[arm]` says how much wider that makes the
+    intervals. If nobody converted, they are NaN.
 
 **Checks** in `res.diagnostics` (each warns when the problem is present):
 `contamination[arm]` (holdouts contacted), `non_delivery[arm]`,
 `who_contaminated[arm]` (contaminated holdouts differ from clean ones),
-`first_stage[arm]`, `holdout_balance[arm]`, `sample_ratio[arm]` (holdout
+`first_stage[arm]`, `few_events[arm]`, `holdout_balance[arm]`, `sample_ratio[arm]` (holdout
 share differs from plan), `contamination_gap`, `cace_interaction`,
 `arm_overlap`, `timing`, `clusters` (with `cluster=`: fewer than 20 in a group, or fewer than 20 equal ones would tell as much).
 
@@ -268,7 +271,7 @@ plan = CampaignPlan.from_history(history, arms={"rule": 20_000, "model": 20_000}
   `effect_scale="contact"`, exclusion and monotonicity.
 - **Fails when:** the assumed effect, base rate or `r2` are wrong (the
   largest source of error: use `from_history` and `power_curve`); cells with
-  fewer than 10 expected events, or groups below 50 customers with a continuous
+  fewer than 30 expected events, or groups below 50 customers with a continuous
   outcome (`small_cells` warns; use `method="simulate"`); the data are looked at repeatedly before the end
   (peeking); contamination ends up higher than planned.
 
