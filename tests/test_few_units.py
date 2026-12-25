@@ -939,13 +939,14 @@ def test_few_events_with_a_weak_first_stage():
     frame = counted(("a", 0, 200, 1, 90), ("a", 1, 2_000, 20, 1_100), *arm_b)
     res = few(frame)
     assert res.diagnostics["first_stage[a]"].status.value == "warn"
-    # the Anderson-Rubin set is the effects whose test, with the wider error, does not reject
+    # the Anderson-Rubin set is the effects whose test, with the wider error of the outcome, does not reject
     w, row = res.diagnostics["few_events[a]"].value["wider"], res.row("campaign effect (a), CACE")
     a = frame[frame["arm"] == "a"]
     for limit in (row["ci_low"], row["ci_high"]):
-        u, z = a["y"] - limit * a["d"], a["z"] == 1
-        gap, error = u[z].mean() - u[~z].mean(), np.sqrt(u[z].var() / z.sum() + u[~z].var() / (~z).sum())
-        assert abs(gap) / (w * error) == pytest.approx(stats.t.ppf(0.975, 199), rel=1e-3)
+        z = a["z"] == 1
+        u, wide = a["y"] - limit * a["d"], w * a["y"] - limit * a["d"]
+        gap, error = u[z].mean() - u[~z].mean(), np.sqrt(wide[z].var() / z.sum() + wide[~z].var() / (~z).sum())
+        assert abs(gap) / error == pytest.approx(stats.t.ppf(0.975, 199), rel=1e-3)
 
 
 def test_repeated_rows_are_not_more_events():
@@ -980,3 +981,32 @@ def test_enough_events_change_nothing():
     assert not any(c.name.startswith("few_events") for c in res.diagnostics)
     a, b = (f.loc[(f["arm"] == "a") & (f["z"] == g), "y"] for g in (1, 0))
     assert res.row("campaign effect (a), ITT")["se"] == pytest.approx(np.sqrt(a.var() / len(a) + b.var() / len(b)))
+
+
+def test_few_events_that_a_covariate_explains():
+    """No effect. 2% of customers convert at 40%, and the few of them among the holdouts can look all alike."""
+    wrong = 0
+    for s in range(150):
+        g = np.random.default_rng(s)
+        x = (g.random(4_400) < 0.02).astype(float)
+        f = rare(s, 200, 2_000).assign(x=x, y=(g.random(4_400) < np.where(x == 1, 0.4, 0.002)).astype(int))
+        data = cf.CausalData(f, outcome="y", covariates=["x"])
+        res = CampaignEstimator(RARE, adjust="lin", estimands=("itt",)).fit(data).estimate()
+        t = res.estimate.loc[["campaign effect (a), ITT", "campaign effect (b), ITT"]]
+        wrong += ((t["ci_low"] > 0) | (t["ci_high"] < 0)).sum()
+    assert wrong <= 0.05 * 300
+
+
+def test_bounds_with_few_conversions_use_the_spread_of_their_own_outcome():
+    """Nobody converted, but 40 holdouts were contacted: had they converted because of it, that is a known spread."""
+    res = few(counted(*((arm, z, [200, 2_000][z], 0, [40, 2_000][z]) for arm in "ab" for z in (0, 1))))
+    detail = res.rollout.loc["campaign effect (a), rollout"]
+    error = np.sqrt(0.2 * 0.8 / 199)
+    assert detail["no_assumption_low"] == pytest.approx(-0.2 - stats.t.ppf(0.975, 199) * error, rel=1e-3)
+    assert np.isnan(detail["no_assumption_high"])  # had they converted anyway, nothing varies
+
+
+def test_groups_that_differ_completely():
+    res = few(counted(*((arm, z, [1_000, 5_000][z], 5_000 * z, 5_000 * z) for arm in "ab" for z in (0, 1))))
+    assert res.row("campaign effect (a), ITT")["ci_low"] == pytest.approx(1)
+    assert res.verdict().loc["campaign effect (a)", "verdict"] == "adds"

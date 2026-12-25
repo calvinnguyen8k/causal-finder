@@ -453,7 +453,7 @@ def anderson_rubin(
     under the tested ``b0``, because the residuals of the regression itself
     are too small when a few clusters decide the fit. Covariates that vary
     only between clusters take a degree of freedom each. ``wider`` multiplies
-    the standard errors, for a reason the rows do not show.
+    the errors of ``y``, for a reason the rows do not show.
     The test statistic is a ratio of quadratics in ``b0``: the set is solved
     exactly for one instrument and by root finding for several.
     """
@@ -481,7 +481,7 @@ def anderson_rubin(
     Zf, B = orthonormal(Zf)
     B = B[:m]
     a, b = B @ (Zf.T @ y), B @ (Zf.T @ d)
-    uy = y - Zf @ (Zf.T @ y)
+    uy = wider * (y - Zf @ (Zf.T @ y))
     ud = d - Zf @ (Zf.T @ d)
 
     def meat_cov(u1, u2):
@@ -493,7 +493,6 @@ def anderson_rubin(
     c = float(
         stats.chi2.ppf(level, m) if np.isinf(dof) else m * dof / (dof - m + 1) * stats.f.ppf(level, m, dof - m + 1)
     )
-    c *= wider**2
     if groups is not None:
         # the covariates that the clusters are not charged for take from the rows
         rest = orthonormal(W)[0].any(axis=0).sum() - used
@@ -504,7 +503,7 @@ def anderson_rubin(
             # then all contain its error. The estimate does not depend on that fit, so large clusters weigh less in it
             light = np.bincount(codes)[codes, None] ** -0.25
             fitted = W @ least_squares(light * W, light * np.column_stack([y, d]))
-            u = [np.sqrt(G / free) * (v - f) for v, f in zip((y, d), fitted.T, strict=True)]
+            u = [np.sqrt(G / free) * w * (v - f) for v, f, w in zip((y, d), fitted.T, (wider, 1.0), strict=True)]
             c = free * c / (dof + c)  # the same test, for a covariance that is not centred on the estimate
         else:
             u = np.array([uy, ud]) * side[0]

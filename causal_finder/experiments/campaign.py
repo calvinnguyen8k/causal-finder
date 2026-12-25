@@ -438,8 +438,17 @@ class CampaignEstimator(Estimator):
         X = np.column_stack(cols)
         res = ols(self.y_, X, self.cov_type, self.groups_, self.s_, self._scale(slopes=adjusted))
         arm_of = np.searchsorted(base_idx, np.arange(X.shape[1]), side="right") - 1
-        wider = np.array([self.wider_[arm] for arm in self.arms_])[arm_of]
-        return {**res, "cov": self._widen(res["cov"], wider), "wider": wider, "X": X, "base": base_idx, "z": z_idx}
+        few = {arm: self._few_events(arm, self.y_, res["resid"]) for arm in self.arms_}
+        wider = np.array([w for w, _ in few.values()])[arm_of]
+        return {
+            **res,
+            "cov": self._widen(res["cov"], wider),
+            "wider": wider,
+            "few": few,
+            "X": X,
+            "base": base_idx,
+            "z": z_idx,
+        }
 
     def _dof(self, *arms: Any, slopes: bool = False) -> float:
         """Degrees of freedom of a comparison within or between ``arms``: those of the smallest group.
@@ -471,33 +480,34 @@ class CampaignEstimator(Estimator):
         """How many standard errors an interval that needs both the ITT and the contact rates reaches."""
         return self._t(self._joint_dof(*arms))
 
-    def _few_events(self, arm: Any) -> Check | None:
-        """Sets ``wider_[arm]``; a check if a group has few customers with an outcome other than the usual one.
+    def _few_events(self, arm: Any, y: np.ndarray, resid: np.ndarray) -> tuple[float, Check | None]:
+        """How much wider errors are if a group has few customers with a ``y`` other than the usual one, and a check.
 
-        By luck a small group can then show too few of them, or none, and its
-        own spread is far too small. The error is then at least the one with
-        the same spread in both groups (Student's), as for a p-value. With
-        clusters, those with such an outcome count, unless most have one.
+        By luck a small group can then show too few of them, or none, and the
+        spread of its own ``resid`` (what the regression leaves of ``y``) is
+        far too small. The error is then at least the one with the same spread
+        in both groups (Student's), as for a p-value; NaN if ``y`` never
+        varies. With clusters, those with such a ``y`` count, unless most have one.
         """
-        self.wider_[arm] = 1.0
         rows = self.s_ == arm
-        values, counts = np.unique(self.y_[rows], return_counts=True)
+        values, counts = np.unique(y[rows], return_counts=True)
         usual = values[counts.argmax()]
         groups = [rows & (self.z_ == g) for g in (1, 0)]
-        events, what = [int((self.y_[g] != usual).sum()) for g in groups], "customers"
+        events, what = [int((y[g] != usual).sum()) for g in groups], "customers"
         if self.groups_ is not None:
-            codes = [np.unique(self.groups_[g & (self.y_ != usual)]) for g in (*groups, rows)]
+            codes = [np.unique(self.groups_[g & (y != usual)]) for g in (*groups, rows)]
             if len(codes[2]) <= len(np.unique(self.groups_[rows])) / 2:
                 events, what = [len(c) for c in codes[:2]], "clusters"
         if counts.max() <= rows.sum() / 2 or min(events) >= MIN_EVENTS:
-            return None
-        ka, kb, va, vb, cov = self._spread(self.y_, *groups)
-        own = self._welch(ka, kb, va, vb, cov)[0]
-        if np.isfinite(own):
-            wider = self._equal_error(ka, kb, va, vb, cov) / own if own > 0 else np.nan
-            self.wider_[arm] = 1.0 if wider < 1 + 1e-9 else wider  # equal groups give 1 up to rounding
-        wider = self.wider_[arm]
-        return Check(
+            return 1.0, None
+        ka, kb, va, vb, cov = self._spread(resid, *groups)
+        own, wider = self._welch(ka, kb, va, vb, cov)[0], 1.0
+        if len(values) == 1:
+            wider = np.nan
+        elif own > 0:
+            wider = self._equal_error(ka, kb, va, vb, cov) / own
+            wider = wider if wider > 1 + 1e-9 else 1.0  # equal groups give 1 up to rounding
+        return wider, Check(
             f"few_events[{arm}]",
             "pass" if wider < 1.005 else "warn",
             {"campaign": events[0], "holdout": events[1], "wider": wider},
@@ -535,11 +545,14 @@ class CampaignEstimator(Estimator):
             for arm in self.arms_:
                 rows = self.s_ == arm
                 f["exact"][rows] = np.abs(f["resid"][rows]).max() <= 1e-12  # everyone did as assigned
+        wider = [itt_fit["wider"], np.ones(4 * len(self.arms_))]  # few events say nothing about the contact rates
         bounded = self.binary_ and not any(self.errors_.values())
         if bounded:
             # what a holdout would have done without contact: seen if not contacted, else anything from 0 to 1
-            for worst in (np.where(high == 1, 1.0, y), np.where(high == 1, 0.0, y)):
-                fits.append(fit(np.where(z == 1, y, worst), cells, self.cov_type, scale))
+            for contacted in (1.0, 0.0):
+                worst = np.where((z == 0) & (high == 1), contacted, y)
+                fits.append(fit(worst, cells, self.cov_type, scale))
+                wider.append(np.repeat([self._few_events(arm, worst, fits[-1]["resid"])[0] for arm in self.arms_], 2))
         theta = np.concatenate([f["beta"] for f in fits])
         V = joint_covariance(fits, self.cov_type, self.groups_, self.s_)
         start = np.cumsum([0] + [len(f["beta"]) for f in fits])
@@ -549,9 +562,6 @@ class CampaignEstimator(Estimator):
                 theta[high_] -= theta[low_]
                 V[high_] -= V[low_]
                 V[:, high_] -= V[:, low_]
-        wider = [itt_fit["wider"], np.ones(start[3] - start[1])]  # few events say nothing about the contact rates
-        if bounded:
-            wider += [np.repeat([self.wider_[arm] for arm in self.arms_], 2)] * 2
         V = self._widen(V, np.concatenate(wider))
         arms = {}
         for k, arm in enumerate(self.arms_):
@@ -629,9 +639,9 @@ class CampaignEstimator(Estimator):
             n_c = int((self.z_[rows] == 1).sum())
             if n_c in (0, int(rows.sum())):
                 raise ValueError(f"arm {arm!r} has no {'holdout' if n_c else 'campaign'} customers")
-        self.wider_: dict[Any, float] = {}
-        checks += [c for c in map(self._few_events, self.arms_) if c is not None]
         itt_fit = self._stacked_itt()
+        self.wider_ = {arm: wider for arm, (wider, _) in itt_fit["few"].items()}
+        checks += [check for _, check in itt_fit["few"].values() if check is not None]
         raw_fit = self._stacked_itt(adjusted=False) if self.Xadj_.shape[1] else None
         cace_fit = self._stacked_cace() if cace_on and self.exact_records_ else None
         leak = self._rollout_fit(itt_fit) if rollout_on or (cace_on and not self.exact_records_) else None
