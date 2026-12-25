@@ -1674,7 +1674,9 @@ mean `μ_a0` and ITT `τ_a`:
   both by shrinking the ITT, and the CACE's MDE is the ITT's divided by `κ_a`.
 - Power: two-sided Wald test with the unpooled variance under the
   alternative, `Φ(|τ|/SE − z) + Φ(−|τ|/SE − z)`, `z = z_{1−α/2}`. This is the
-  test `CampaignEstimator` runs (HC2 errors are unpooled). One-sided via
+  test `CampaignEstimator` runs (HC2 errors are unpooled), except that the
+  estimator uses the t distribution, which matters below about 50 customers in a
+  group: `small_cells` warns there. One-sided via
   `alternative=`. MDE and sample size are found by root-finding, because the
   binary variance depends on the effect.
 - `method="simulate"` instead draws the four cells (with contamination and
@@ -2434,13 +2436,16 @@ result table and `validate.adjust` cover it.
 - `cluster=` names what was randomised, so a cluster may not appear in two
   groups, and group sizes are compared in clusters. It also covers data with one
   row per transaction: with `cluster="customer"`, the mean per row is the ratio
-  of 10.13.2. With `"cupac"`, a cluster stays in one cross-fitting fold.
+  of 10.13.2, with almost the same error (it differs by the correction for
+  clusters of unequal size). With `"cupac"`, a cluster stays in one cross-fitting fold.
 - If the data declare a `unit` that repeats, it is the default cluster.
 - Cluster-robust errors are corrected per group, counting every adjustment
   coefficient against the group's clusters, and the t distribution has Welch's
   degrees of freedom. So a group with 3 of 50 clusters is not hidden by the
-  other 47, and the check warns below 20 clusters **in a group**. With 40 and 60
-  branches and up to 10 useless branch-level covariates, intervals covered in
+  other 47, and the check warns below 20 clusters **in a group**. Clusters of
+  unequal size count as fewer: `1 / sum(p**2)` for shares `p` of the group's rows.
+  Without that, one branch of 1,000 customers next to 24 of 20 gave 45% coverage.
+  With 40 and 60 branches and up to 10 useless branch-level covariates, intervals covered in
   94.1% to 95.9% of 3,000 tests each; with 3 branches in one group, 90%. These
   errors differ slightly from `CampaignEstimator`'s; without clusters the two
   agree to 1e-12, as planned.

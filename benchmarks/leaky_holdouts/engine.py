@@ -15,15 +15,16 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass, field
+from functools import cache
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 
 import causal_finder as cf
 from causal_finder.experiments import CampaignEstimator, FactorialCampaign
 from causal_finder.experiments._rollout import ArmContact, RolloutFit, cace_value, check_contact_errors
 
-Z95 = 1.959963984540054
 ARMS = ("rule", "model")
 READINGS = ("rollout", "rollout_at_1", "itt", "cace", "per_protocol", "as_treated", "campaign_groups")
 WEAK_F = 10.0
@@ -101,13 +102,25 @@ def rollout_fit(tests: dict[str, np.ndarray], response=(0.0, 2.0), contact_error
             response=response,
             free=(s + 3, s + 4),
         )
-    return RolloutFit(theta, V, arms, Z95)
+    smallest = {a: int(c.sum(axis=(1, 2)).min()) for a, c in tests.items()}
+    return RolloutFit(theta, V, arms, lambda *used: t95(min(smallest[a] for a in used) - 1))
+
+
+@cache
+def t95(dof: float) -> float:
+    return float(stats.t.ppf(0.975, dof))
 
 
 def _difference(a: np.ndarray, b: np.ndarray) -> tuple[float, float]:
     """Difference in outcome rates between two sets of customers (counts ``[outcome]``) and its variance."""
     (n1, n0), (p1, p0) = (a.sum(), b.sum()), (a[1] / a.sum(), b[1] / b.sum())
     return p1 - p0, p1 * (1 - p1) / (n1 - 1) + p0 * (1 - p0) / (n0 - 1)
+
+
+def _welch_dof(a: np.ndarray, b: np.ndarray) -> float:
+    sizes = np.array([a.sum(), b.sum()])
+    v = np.array([a.prod(), b.prod()]) / sizes**2 / (sizes - 1)
+    return float(v.sum() ** 2 / (v**2 / (sizes - 1)).sum()) if v.any() else np.inf
 
 
 def read(tests: dict[str, np.ndarray], response=(0.0, 2.0), contact_errors=None) -> dict[str, tuple]:
@@ -119,7 +132,8 @@ def read(tests: dict[str, np.ndarray], response=(0.0, 2.0), contact_errors=None)
         "rollout_at_1": (det["estimate"], det["ci_low_at_1"], det["ci_high_at_1"]),
     }
     est, se = f.point(cace_value, "model", "rule")
-    out["cace"] = (est, est - Z95 * se, est + Z95 * se)
+    z = f.reach("model", "rule")
+    out["cace"] = (est, est - z * se, est + z * se)
     m, r = tests["model"], tests["rule"]
     pairs = {
         "itt": lambda c: _difference(c[1].sum(0), c[0].sum(0)),
@@ -128,10 +142,12 @@ def read(tests: dict[str, np.ndarray], response=(0.0, 2.0), contact_errors=None)
     }
     for name, one in pairs.items():
         (e1, v1), (e0, v0) = one(m), one(r)
-        h = Z95 * np.sqrt(v1 + v0)
+        h = z * np.sqrt(v1 + v0)
         out[name] = (e1 - e0, e1 - e0 - h, e1 - e0 + h)
-    e, v = _difference(m[1].sum(0), r[1].sum(0))
-    out["campaign_groups"] = (e, e - Z95 * np.sqrt(v), e + Z95 * np.sqrt(v))
+    a, b = m[1].sum(0), r[1].sum(0)
+    e, v = _difference(a, b)
+    h = t95(_welch_dof(a, b)) * np.sqrt(v)
+    out["campaign_groups"] = (e, e - h, e + h)
     out["weak"] = det["first_stage_F"] < WEAK_F
     return out
 

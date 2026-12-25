@@ -105,6 +105,25 @@ arms share one robust covariance, the model effect's error is right also when
 clusters (`cluster=`, for example a customer in several waves) span arms; with
 independent arms it equals the two arms' errors combined.
 
+**Small groups.** Intervals use the t distribution with the customers of the
+smallest group a row compares, minus its fitted coefficients, as degrees of
+freedom, or its clusters minus 1. From about 200 per group this is the normal
+interval. In 300 simulated tests each with 2, 5 or 10 holdouts, or 5, 10 or 25
+clusters, per group, 95% intervals of the ITT, CACE and model effect held the
+truth in 94% to 100%. A holdout group too small for an error of its own (one
+customer, or with `adjust="lin"` no more customers than fitted coefficients)
+gets the campaign group's spread: that is an assumption, not something its data
+show. If whole clusters were assigned, a covariate that varies only between them,
+such as a branch's size, takes a degree of freedom, and one that varies partly
+between them takes that part of one.
+
+A cluster far larger than the others decides the result almost alone. With shares
+`p` of a group's customers, its clusters are worth `1 / sum(p²)` equal ones, and
+that number sets the degrees of freedom. The `clusters` check warns if it is below
+20 in a group. With 19 branches of 20 customers and one of 400 in each group,
+intervals held the truth in 97% or more of 150 simulated tests; counting 20
+branches, in 76%. `ABTest` and `TwoStageLS` use the same rule.
+
 ## When holdouts were contacted: which number decides
 
 A contacted holdout is an accident of the test. A rollout has no holdouts, so
@@ -193,6 +212,15 @@ returns it as an `ARSet` (`bounded`, `union` of two rays, `unbounded`, `empty`, 
 `disjoint` pieces with several instruments). For one instrument the set is
 solved exactly; for several, the whole line is scanned (mapped to a finite
 interval around the estimate) and each boundary refined by root finding.
+With `cluster`, the Wald interval uses the t distribution and the
+Anderson-Rubin set Hotelling's. What counts is not how many clusters there are but
+how many decide the estimate: 3 holdout branches next to 60 others are about 3,
+not 63. In 300 to 400 simulated datasets each, with 1 or 3 instruments that vary
+mostly between clusters, 95% sets held the truth in 93% to 97% with 10 to 100
+clusters, and Wald intervals in 93% to 99%, also with 2, 3 or 5 clusters on one
+side. The `clusters` check warns below 20 that decide. With so few, one instrument
+with more than two values gets the Anderson-Rubin set by default: with one very
+large cluster its Wald interval held the truth in 83% to 87%.
 
 Assumptions: the instrument is as good as random given the covariates;
 exclusion; monotonicity (for the complier reading); relevance (the only one

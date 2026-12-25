@@ -77,6 +77,49 @@
   made HC2 standard errors NaN or arbitrary. They now use the residual spread of
   the other customers for that one. `TwoStageLS` returns NaN if everyone was
   treated, and leaves the effect open if the covariates fix the instrument.
+- `CampaignEstimator` intervals were too narrow with few holdouts or few
+  clusters. With one holdout per arm, the 95% interval of the model effect's
+  CACE held the truth in 8% of 300 simulated tests, and with two, the ITT's in
+  71%. The CACE now uses HC2 errors like the ITT, and all intervals the t
+  distribution with the size of the smallest group. With 200 or more customers
+  in every group, intervals change by less than 1%.
+- With `cluster=`, the rows that compare arms (selection difference, campaign
+  groups, per-protocol, as-treated) and the balance, sample ratio and
+  contamination gap checks of `CampaignEstimator` ignored the clusters: with
+  branches as clusters, 95% intervals of the comparison rows held the truth in
+  about 63% of tests, and balanced groups could be called "do not use". If whole
+  clusters were assigned, the planned holdout share may be of clusters or of
+  customers, and a holdout group with clearly smaller clusters is a mismatch. A
+  new `clusters` check warns below 20 in a group, and one cluster in a group is
+  an error.
+- Clusters of very unequal size count as fewer, in `CampaignEstimator`, `ABTest`
+  and `TwoStageLS`. With one branch of 1,000 customers next to 24 of 20 in each
+  group, 95% intervals of the ITT held the truth in 43% of 300 simulated tests,
+  now in at least 97%. `TwoStageLS` uses the Anderson-Rubin set by default if few
+  clusters decide and there is one instrument with more than two values.
+- With `cluster=`, covariates are counted against the clusters by the share of
+  their variance between clusters, unless assignment varied mostly within them.
+  The others are counted against the rows. Rows with a missing cluster are an
+  error in `CampaignEstimator` and `TwoStageLS`: they were taken for one cluster.
+  With 6 branches per group and 4 covariates of branches, the ITT's 95% interval
+  with `adjust="lin"` held the truth in 48% of 200 simulated tests, now in 99%.
+- `CampaignResult.mde()` and the report use the t distribution too (new:
+  `CampaignResult.dof`): with 3 clusters per group, the effect they gave for 80%
+  power was found in 28% of simulated tests.
+- `CampaignResult.verdict()` says "do not use" for unbalanced groups only if one
+  covariate has both a large and a statistically clear difference.
+- Anderson-Rubin sets and Wald intervals of `TwoStageLS` were too narrow with few
+  clusters: with 20 clusters and three instruments a 95% set held the truth in
+  75% of simulated datasets, now in 95%; with 2 of 62 clusters at one value of a
+  binary instrument, the Wald interval in 66%, now in 99%. A new `clusters` check
+  warns if fewer than 20 clusters decide the estimate. A
+  treatment in very small units no longer makes the set unbounded.
+  An unbounded set came back with its ends reversed for a contrast such as (0, 1).
+- `power(method="simulate")` counts a campaign effect as found when the estimator's
+  own interval excludes zero, and `small_cells` warns when a group has fewer than
+  50 customers: the formula, a z-test, is too optimistic there.
+- `who_contaminated` no longer calls a chance difference between a few contacted
+  holdouts and the others a sign that contact was not random.
 
 ## 0.4.0 (2026-12-23)
 

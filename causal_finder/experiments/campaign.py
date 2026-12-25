@@ -38,12 +38,21 @@ from ..core.base import Estimator
 from ..core.campaign import FactorialCampaign
 from ..core.crossfit import predict_out_of_fold
 from ..core.data import CausalData
-from ..core.design import HistGradientBoostingRegressor, centred, design_matrix
+from ..core.design import HistGradientBoostingRegressor, centred, design_matrix, orthonormal
 from ..core.graph import Graph
 from ..core.query import CampaignEffects, Query
 from ..core.result import Assumption, Check, Diagnostics, Result, Status
-from ..estimation.iv import anderson_rubin, first_stage, ols, tsls
-from ..validate.balance import balance_check, standardized_mean_differences
+from ..estimation.iv import (
+    anderson_rubin,
+    assigned_whole,
+    between_clusters,
+    cluster_codes,
+    cluster_factors,
+    first_stage,
+    ols,
+    tsls,
+)
+from ..validate.balance import SMD_THRESHOLD, balance_check, standardized_mean_differences
 from ._power_math import check_alternative, z_for_power
 from ._rollout import (
     ArmContact,
@@ -56,6 +65,8 @@ from ._rollout import (
     joint_covariance,
 )
 from .cuped import fill_missing
+
+MIN_CLUSTERS = 20  # per group; below this, cluster-robust intervals can be too narrow
 
 
 @dataclass(frozen=True)
@@ -74,11 +85,13 @@ class CampaignResult(Result):
     response at which a model effect changes sign; bounds that assume nothing
     about that response (``no_assumption_low``, ``no_assumption_high``, yes/no
     outcomes only, sampling error included); and ``first_stage_F``.
+    ``dof``: the degrees of freedom of each row's t distribution.
     """
 
     arms: pd.DataFrame | None = None
     rollout: pd.DataFrame | None = None
     weak_f: float = 10.0
+    dof: pd.Series | None = None
 
     def table(self) -> pd.DataFrame:
         return self.estimate
@@ -89,9 +102,9 @@ class CampaignResult(Result):
     def mde(self, power: float = 0.8, alpha: float = 0.05, alternative: str = "two-sided") -> pd.DataFrame:
         """The smallest effect each causal row could have detected, from this test's own standard errors.
 
-        ``mde = x * se``, with ``x`` the standardised effect a z-test at level
+        ``mde = x * se``, with ``x`` the standardised effect a t test at level
         ``alpha`` detects with probability ``power`` (2.80 for 80% power at
-        5%, two-sided). This is the sensitivity of the finished test. Power at
+        5%, two-sided, with many customers). This is the sensitivity of the finished test. Power at
         the estimated effect ("observed power") is not given: it is a
         function of the p-value and says nothing new (docs/design.md, 10.9).
         Rollout rows are left out: their interval also spans a range of
@@ -101,6 +114,11 @@ class CampaignResult(Result):
         x = abs(z_for_power(power, alpha, alternative))
         keep = self.estimate["causal"].astype(bool) & (self.estimate["estimand"] != "rollout")
         t = self.estimate.loc[keep, ["estimate", "se", "estimand"]].copy()
+        if self.dof is not None:
+            tail = 1 - alpha / 2 if alternative == "two-sided" else 1 - alpha
+            dof = self.dof.to_numpy()[keep.to_numpy()]
+            wider = stats.t.ppf(tail, dof) + stats.t.ppf(power, dof)
+            x = x * wider / (stats.norm.ppf(tail) + stats.norm.ppf(power))
         t["mde"] = x * t["se"]
         return t
 
@@ -152,6 +170,8 @@ class CampaignResult(Result):
                 verdict = "adds" if lo > 0 else "reduces"
                 reason = f"the whole interval is {'above' if lo > 0 else 'below'} zero"
                 favourable = (lo > 0) == (better == "higher")
+                if "clusters" in self.diagnostics and self.diagnostics["clusters"].status == Status.WARN:
+                    reason += "; there are few clusters, see the clusters check"
             elif at_1[0] <= 0 <= at_1[1]:
                 verdict, reason = "cannot say: too few customers", "the interval includes zero"
             else:
@@ -170,7 +190,7 @@ class CampaignResult(Result):
         if f"sample_ratio[{arm}]" in d and d[f"sample_ratio[{arm}]"].status == Status.WARN:
             out.append(f"the holdout share in arm {arm!r} differs from the plan")
         name = f"holdout_balance[{arm}]"
-        if name in d and d[name].status == Status.WARN and d[name].value["p_value"] < 0.001:
+        if name in d and d[name].status == Status.WARN and d[name].value["clear_smd"] > SMD_THRESHOLD:
             out.append(f"holdout and campaign customers in arm {arm!r} differed before the campaign")
         if "timing" in d and d["timing"].status == Status.WARN:
             out.append("some contacts are dated outside the test")
@@ -197,7 +217,8 @@ class CampaignEstimator(Estimator):
     estimands : "itt", and optionally "cace" and "rollout"
         CACE and rollout need the design's ``contacted`` column. It may hold
         missing values; their intervals then cover both "all of these
-        customers were contacted" and "none were".
+        customers were contacted" and "none were" (with about 20 customers in
+        a group, those for cases in between can stick out by a few percent).
     adjust : None, "lin" or "cupac"
         ``"lin"``: regression adjustment on the data's (pre-period) covariates
         with treatment-by-covariate interactions (Lin, 2013) for the ITT, and
@@ -222,9 +243,14 @@ class CampaignEstimator(Estimator):
         Also report per-protocol and as-treated comparisons, labelled as
         biased sensitivity analyses.
     cov_type : "HC2" (default), "HC1" or "HC0"
-        Robust errors for the ITT (two-stage least squares uses HC1 for HC2).
+        Robust errors. Intervals use the t distribution with the customers of
+        the smallest group a row compares, minus the fitted coefficients, as
+        degrees of freedom: with 5 holdouts there is little to go on, whatever
+        the size of the campaign group.
     cluster : column, optional
-        Cluster-robust errors (for example by customer across waves).
+        Cluster-robust errors (for example by customer across waves). The
+        degrees of freedom then count clusters, unequal ones as fewer, and
+        the ``clusters`` check warns below 20 in a group.
     contamination_threshold, non_delivery_threshold : float
         Rates above which the contamination and non-delivery checks warn.
     weak_f : float
@@ -331,7 +357,41 @@ class CampaignEstimator(Estimator):
             self.Xadj_ = pred[:, None]
             self.cupac_prediction_ = pred
         self.covariates_ = covs
-        self.groups_ = frame[self.cluster].to_numpy() if self.cluster is not None else None
+        self.groups_ = cluster_codes(frame, self.cluster) if self.cluster is not None else None
+        cells = [(arm, g, (self.s_ == arm) & (self.z_ == g)) for arm in self.arms_ for g in (0, 1)]
+        self.units_ = {(a, g): int(c.sum()) for a, g, c in cells}
+        self.free_ = {cell: k - 1 for cell, k in self.units_.items()}
+        if self.groups_ is not None:
+            self.units_ = {(a, g): len(np.unique(self.groups_[c])) for a, g, c in cells}
+            for (arm, g), k in self.units_.items():
+                if k == 1:
+                    group = "campaign" if g else "holdout"
+                    raise ValueError(
+                        f"the {group} group of arm {arm!r} is one {self.cluster!r} cluster: need 2 or more"
+                    )
+        # the slopes that take degrees of freedom from each group, if it has its own (the Lin adjustment)
+        cells = [cell for cell in cells if cell[2].any()]
+        self.slopes_ = {(a, g): float(orthonormal(centred(self.Xadj_[c]))[0].any(axis=0).sum()) for a, g, c in cells}
+        # with clusters: what corrects the squared residuals, and what makes up for those that the other slopes absorb
+        self.factors_, self.absorbed_ = {}, {}
+        if self.groups_ is not None:
+            for arm, g, c in cells:
+                rows = self.s_ == arm
+                whole = assigned_whole(self.z_[rows].astype(float), self.groups_[rows])
+                q = between_clusters(self.Xadj_[c], self.groups_[c]) if whole else 0.0
+                k, others, free = self.units_[arm, g], self.slopes_[arm, g] - q, c.sum() - 1
+                if others and free - others < 1e-6:
+                    raise ValueError(f"a group of arm {arm!r} has {c.sum()} rows, too few to adjust for the covariates")
+                self.absorbed_[arm, g] = free / (free - others) if others else 1.0
+                self.slopes_[arm, g] = q
+                codes = pd.factorize(self.groups_[c])[0]
+                self.factors_[arm, g], self.free_[arm, g] = cluster_factors(codes, split=not whole)
+                self.free_[arm, g] = min(self.free_[arm, g], free - others)  # with few rows, these count
+                if q and k - 1 - q < 1e-6:
+                    raise ValueError(
+                        f"a group of arm {arm!r} has {k} clusters, too few to adjust for {q:.3g} covariates that vary "
+                        "between clusters"
+                    )
         self.outcome_ = data.outcome
         self.binary_ = set(np.unique(self.y_)) <= {0.0, 1.0}
         self.frame_ = frame
@@ -373,16 +433,54 @@ class CampaignEstimator(Estimator):
             for j in range(Xc.shape[1]):
                 cols += [Xc[:, j], z * Xc[:, j]]
         X = np.column_stack(cols)
-        res = ols(self.y_, X, self.cov_type, self.groups_, self.s_)
+        res = ols(self.y_, X, self.cov_type, self.groups_, self.s_, self._scale(slopes=adjusted))
         return {**res, "X": X, "base": base_idx, "z": z_idx}
 
-    def _rollout_fit(self, itt_fit: dict, zq: float) -> RolloutFit:
+    def _dof(self, *arms: Any, slopes: bool = False) -> float:
+        """Degrees of freedom of a comparison within or between ``arms``: those of the smallest group.
+
+        ``slopes``: each group also has its own slopes, the Lin adjustment. A
+        group with no more customers than coefficients then has no residuals:
+        it borrows the other group's spread (see ``hc2``) and does not count.
+        With clusters, only covariates that vary between them count, and
+        clusters of unequal size count as fewer.
+        """
+        slopes = slopes or self.groups_ is not None
+        dof = [
+            max(self.free_[cell] * left, 1.0)
+            for cell, k in self.units_.items()
+            if cell[0] in arms and k > 1 and (left := 1 - self.slopes_[cell] * slopes / (k - 1)) > 0
+        ]
+        return min(dof, default=np.nan)
+
+    def _scale(self, slopes: bool) -> np.ndarray | None:
+        """With clusters: what makes each residual count its group's clusters, less the coefficients they tell."""
+        if self.groups_ is None or self.cov_type == "HC0":
+            return None
+        out = np.empty(len(self.y_))
+        for (arm, g), k in self.units_.items():
+            more = (k - 1) / (k - 1 - self.slopes_[arm, g]) * self.absorbed_[arm, g] if slopes else 1.0
+            out[(self.s_ == arm) & (self.z_ == g)] = np.sqrt(self.factors_[arm, g] * more)
+        return out
+
+    def _reach(self, *arms: Any) -> float:
+        """How many standard errors an interval that needs both the ITT and the contact rates reaches."""
+        return self._t(self._joint_dof(*arms))
+
+    def _joint_dof(self, *arms: Any) -> float:
+        return min(self._dof(*arms), self._dof(*arms, slopes=True))
+
+    def _t(self, dof: float) -> float:
+        return float(stats.t.ppf(0.5 + self.level / 2, dof))
+
+    def _rollout_fit(self, itt_fit: dict) -> RolloutFit:
         """The ITTs, contact rates and (yes/no outcomes) no-assumption bounds of all arms, jointly."""
         z, d, y = self.z_, self.d_, self.y_
         cells = np.column_stack([(self.s_ == arm) & (z == g) for arm in self.arms_ for g in (0, 1)]).astype(float)
         low, high = np.nan_to_num(d, nan=0.0), np.nan_to_num(d, nan=1.0)
         # contact rates per group, missing records counted as not contacted and as contacted
-        fits = [itt_fit, fit(low, cells, self.cov_type), fit(high, cells, self.cov_type)]
+        scale = self._scale(slopes=False)
+        fits = [itt_fit, fit(low, cells, self.cov_type, scale), fit(high, cells, self.cov_type, scale)]
         for f in fits[1:]:
             f["exact"] = np.zeros(len(y), dtype=bool)
             for arm in self.arms_:
@@ -392,7 +490,7 @@ class CampaignEstimator(Estimator):
         if bounded:
             # what a holdout would have done without contact: seen if not contacted, else anything from 0 to 1
             for worst in (np.where(high == 1, 1.0, y), np.where(high == 1, 0.0, y)):
-                fits.append(fit(np.where(z == 1, y, worst), cells, self.cov_type))
+                fits.append(fit(np.where(z == 1, y, worst), cells, self.cov_type, scale))
         theta = np.concatenate([f["beta"] for f in fits])
         V = joint_covariance(fits, self.cov_type, self.groups_, self.s_)
         start = np.cumsum([0] + [len(f["beta"]) for f in fits])
@@ -411,7 +509,7 @@ class CampaignEstimator(Estimator):
                 response=self.response_[arm],
                 free=(start[3] + 2 * k + 1, start[4] + 2 * k + 1) if bounded else None,
             )
-        return RolloutFit(theta, V, arms, zq)
+        return RolloutFit(theta, V, arms, self._reach)
 
     def _stacked_cace(self) -> dict:
         """Two-stage least squares for all arms at once: per arm, contact instrumented by assignment."""
@@ -420,12 +518,11 @@ class CampaignEstimator(Estimator):
         D = np.column_stack([r * self.d_ for r in ind])
         Z = np.column_stack([r * z for r in ind])
         W = np.column_stack([*ind, *[Xc for Xc in cov if Xc.shape[1]]])
-        ct = "HC1" if self.cov_type == "HC2" else self.cov_type
-        fit = tsls(self.y_, D, Z, W, ct, self.groups_)
+        fit = tsls(self.y_, D, Z, W, self.cov_type, self.groups_, self.s_, self._scale(slopes=True))
         k = len(ind)
         return {"beta": fit["beta"][:k], "cov": fit["cov"][:k, :k]}
 
-    def _arm_iv(self, rows: np.ndarray) -> dict:
+    def _arm_iv(self, arm: Any, rows: np.ndarray) -> dict:
         """First stage and Anderson-Rubin set within one arm, on the customers with a contact record."""
         rows = rows & ~np.isnan(self.d_)
         y, z, d = self.y_[rows], self.z_[rows].astype(float), self.d_[rows]
@@ -433,11 +530,11 @@ class CampaignEstimator(Estimator):
         W = np.ones((len(y), 1))
         if self.Xadj_.shape[1]:
             W = np.column_stack([W, centred(self.Xadj_[rows])])
-        ct = "HC1" if self.cov_type == "HC2" else self.cov_type
-        fs = first_stage(d, z, W, ct, g)
+        scale = self._scale(slopes=True)
+        fs = first_stage(d, z, W, self.cov_type, g, scale[rows] if scale is not None else None)
         out = {"first_stage_F": fs["F"], "itt_contact": float(fs["coef"][0]), "ar": None}
         if abs(fs["coef"][0]) >= 1e-12:
-            out["ar"] = anderson_rubin(y, d, z, W, self.level, ct, g)
+            out["ar"] = anderson_rubin(y, d, z, W, self.level, self.cov_type, g, self._dof(arm))
         return out
 
     # ------------------------------------------------------------------ estimate
@@ -446,14 +543,14 @@ class CampaignEstimator(Estimator):
             raise TypeError("CampaignEstimator answers CampaignEffects queries")
         if query.outcome is not None and query.outcome != self.outcome_:
             raise ValueError(f"fitted for outcome {self.outcome_!r}")
-        zq = stats.norm.ppf(0.5 + self.level / 2)
         rows_out: list[dict] = []
         checks: list[Check] = []
         per_arm: dict[Any, dict] = {}
         cace_on, rollout_on = "cace" in tuple(self.estimands), "rollout" in tuple(self.estimands)
 
-        def add(name, est, se, estimand, causal, note="", ci=None):
-            lo, hi = ci if ci is not None else (est - zq * se, est + zq * se)
+        def add(name, est, se, dof, estimand, causal, note="", ci=None):
+            half = self._t(dof) * se
+            lo, hi = ci if ci is not None else (est - half, est + half)
             rows_out.append(
                 {
                     "quantity": name,
@@ -461,6 +558,7 @@ class CampaignEstimator(Estimator):
                     "se": se,
                     "ci_low": lo,
                     "ci_high": hi,
+                    "dof": dof,
                     "estimand": estimand,
                     "causal": causal,
                     "note": note,
@@ -475,7 +573,7 @@ class CampaignEstimator(Estimator):
         itt_fit = self._stacked_itt()
         raw_fit = self._stacked_itt(adjusted=False) if self.Xadj_.shape[1] else None
         cace_fit = self._stacked_cace() if cace_on and self.exact_records_ else None
-        leak = self._rollout_fit(itt_fit, zq) if rollout_on or (cace_on and not self.exact_records_) else None
+        leak = self._rollout_fit(itt_fit) if rollout_on or (cace_on and not self.exact_records_) else None
         rollout: dict[str, dict] = {}
         bI, VI = itt_fit["beta"], itt_fit["cov"]
         for k, arm in enumerate(self.arms_):
@@ -497,10 +595,12 @@ class CampaignEstimator(Estimator):
             )
             if raw_fit is not None:
                 checks.append(self._variance_reduction_check(arm, info["se"], raw_fit, k))
+            itt_dof, both = self._dof(arm, slopes=True), self._joint_dof(arm)
             add(
                 f"campaign effect ({arm}), ITT",
                 info["itt"],
                 info["se"],
+                itt_dof,
                 "ITT",
                 True,
                 "campaign as executed, contamination and non-delivery included",
@@ -510,6 +610,7 @@ class CampaignEstimator(Estimator):
                     f"relative lift ({arm}), ITT",
                     info["lift"],
                     info["lift_se"],
+                    itt_dof,
                     "ITT",
                     True,
                     "ITT / holdout rate (delta method)",
@@ -518,6 +619,7 @@ class CampaignEstimator(Estimator):
                 f"incremental total ({arm}), ITT",
                 info["itt"] * info["n_campaign"],
                 info["se"] * info["n_campaign"],
+                itt_dof,
                 "ITT",
                 True,
                 "ITT x customers in the campaign group",
@@ -539,7 +641,7 @@ class CampaignEstimator(Estimator):
                 est, se = leak.point(cace_value, arm)
                 info.update(cace=est, cace_se=se, first_stage_F=leak.first_stage_F(arm))
                 note = "effect of contact on compliers; the interval covers the missing or doubtful contact records"
-                add(f"campaign effect ({arm}), CACE", est, se, "CACE", True, note, leak.envelope(cace_value, arm))
+                add(f"campaign effect ({arm}), CACE", est, se, both, "CACE", True, note, leak.envelope(cace_value, arm))
                 weak = info["first_stage_F"] < self.weak_f
                 checks.append(
                     Check(
@@ -552,7 +654,7 @@ class CampaignEstimator(Estimator):
                     )
                 )
             elif cace_on:
-                info.update(self._arm_iv(rows))
+                info.update(self._arm_iv(arm, rows))
                 if info["ar"] is None:
                     info.update(cace=float("nan"), cace_se=float("nan"))
                 else:
@@ -564,7 +666,16 @@ class CampaignEstimator(Estimator):
                     note = f"weak first stage (F = {info['first_stage_F']:.1f}); Anderson-Rubin set ({ar.shape})"
                 else:
                     ci, note = None, "effect of contact on compliers"
-                add(f"campaign effect ({arm}), CACE", info["cace"], info["cace_se"], "CACE", True, note, ci)
+                add(
+                    f"campaign effect ({arm}), CACE",
+                    info["cace"],
+                    info["cace_se"],
+                    self._dof(arm),
+                    "CACE",
+                    True,
+                    note,
+                    ci,
+                )
                 checks.append(
                     Check(
                         f"first_stage[{arm}]",
@@ -580,7 +691,7 @@ class CampaignEstimator(Estimator):
                 name = f"campaign effect ({arm}), rollout"
                 rollout[name] = det = leak.details(arm)
                 ci = det["ci_low"], det["ci_high"]
-                add(name, det["estimate"], det["se"], "rollout", True, self._rollout_note(), ci)
+                add(name, det["estimate"], det["se"], both, "rollout", True, self._rollout_note(), ci)
             checks += self._design_checks(arm, rows)
             if self.naive and self.d_ is not None:
                 add(
@@ -604,10 +715,12 @@ class CampaignEstimator(Estimator):
         for arm in self.arms_[1:]:
             a = per_arm[arm]
             ia, ir = a["itt_index"], r["itt_index"]
+            both = self._joint_dof(arm, ref)
             add(
                 f"model effect ({arm} - {ref}), ITT",
                 a["itt"] - r["itt"],
                 float(np.sqrt(VI[ia, ia] + VI[ir, ir] - 2 * VI[ia, ir])),
+                self._dof(arm, ref, slopes=True),
                 "ITT",
                 True,
                 "difference in campaign effects between arms: the policies as executed",
@@ -615,13 +728,22 @@ class CampaignEstimator(Estimator):
             if cace_on and cace_fit is None:
                 note = "difference in complier effects; the interval covers the missing or doubtful contact records"
                 ci = leak.envelope(cace_value, arm, ref)
-                add(f"model effect ({arm} - {ref}), CACE", *leak.point(cace_value, arm, ref), "CACE", True, note, ci)
+                add(
+                    f"model effect ({arm} - {ref}), CACE",
+                    *leak.point(cace_value, arm, ref),
+                    both,
+                    "CACE",
+                    True,
+                    note,
+                    ci,
+                )
             elif cace_on and np.isfinite(a.get("cace", np.nan)) and np.isfinite(r.get("cace", np.nan)):
                 Vc, ka, kr = cace_fit["cov"], a["arm_index"], r["arm_index"]
                 add(
                     f"model effect ({arm} - {ref}), CACE",
                     a["cace"] - r["cace"],
                     float(np.sqrt(max(Vc[ka, ka] + Vc[kr, kr] - 2 * Vc[ka, kr], 0.0))),
+                    self._dof(arm, ref),
                     "CACE",
                     True,
                     "difference in complier effects; complier populations may differ between arms"
@@ -636,7 +758,7 @@ class CampaignEstimator(Estimator):
                 name = f"model effect ({arm} - {ref}), rollout"
                 rollout[name] = det = leak.details(arm, ref)
                 ci = det["ci_low"], det["ci_high"]
-                add(name, det["estimate"], det["se"], "rollout", True, self._rollout_note(), ci)
+                add(name, det["estimate"], det["se"], both, "rollout", True, self._rollout_note(), ci)
             if self.d_ is not None and a["n_holdout"] and r["n_holdout"]:
                 checks.append(self._contamination_gap_check(arm, ref, a, r))
             hold = self._holdout_difference(arm, ref)
@@ -656,8 +778,24 @@ class CampaignEstimator(Estimator):
                 "mixes the baseline difference and the uplift difference; not the model effect",
             )
         checks += self._overlap_and_timing_checks()
+        if self.groups_ is not None:
+            fewest, most = min(self.units_.values()), max(self.units_.values())
+            worth = min(self.free_.values()) + 1  # equal clusters that would do as well as the group's
+            few = round(worth, 6) < MIN_CLUSTERS
+            checks.append(
+                Check(
+                    "clusters",
+                    "warn" if few else "pass",
+                    {"fewest": fewest, "most": most, "effective": worth},
+                    threshold=MIN_CLUSTERS,
+                    message=f"{fewest} to {most} clusters per group"
+                    + (f"; their sizes differ, so a group is worth about {worth:.0f}" if worth < 0.9 * fewest else "")
+                    + ("; with so few in a group, intervals can be too narrow" if few else ""),
+                )
+            )
 
         table = pd.DataFrame(rows_out).set_index("quantity")
+        dof = table.pop("dof")
         diag = Diagnostics()
         for c in checks:
             diag.add(c)
@@ -715,6 +853,7 @@ class CampaignEstimator(Estimator):
             arms=arms,
             rollout=details_table(rollout) if rollout_on else None,
             weak_f=self.weak_f,
+            dof=dof,
             query=query,
             estimate=table,
             uncertainty=None,
@@ -731,29 +870,90 @@ class CampaignEstimator(Estimator):
         return note if self.exact_records_ else note + " and the missing or doubtful contact records"
 
     # ------------------------------------------------------------------ comparisons
-    def _mean_se(self, mask: np.ndarray) -> tuple[float, float]:
-        y = self.y_[mask]
-        return float(y.mean()), float(y.std(ddof=1) / np.sqrt(len(y)))
+    def _spread(self, v: np.ndarray, a: np.ndarray, b: np.ndarray) -> tuple[float, float, float, float, float]:
+        """Of the means of ``v`` among rows ``a`` and ``b``: independent units, variances and covariance.
 
-    def _group_difference(self, arm, ref, zval) -> tuple[float, float]:
-        m1, s1 = self._mean_se((self.s_ == arm) & (self.z_ == zval))
-        m0, s0 = self._mean_se((self.s_ == ref) & (self.z_ == zval))
-        return m1 - m0, float(np.hypot(s1, s0))
+        The units are customers or clusters, of which unequal ones count as
+        fewer (see ``cluster_factors``). One unit does not show how much
+        units differ: its variance is NaN.
+        """
+        counts, sums = [], []
+        both = a | b
+        split = self.groups_ is not None and not assigned_whole(a[both].astype(float), self.groups_[both])
+        for side in (a, b):
+            dev = (v[side] - v[side].mean()) / side.sum()
+            k = len(dev) if self.groups_ is None else len(np.unique(self.groups_[side]))
+            factor = k / (k - 1) if k > 1 else np.nan
+            if self.groups_ is not None and k > 1:
+                factor, free = cluster_factors(pd.factorize(self.groups_[side])[0], split)
+                k = 1 + (free / 2 if split else free)  # the two sides have the same clusters: count them once
+            dev = dev * np.sqrt(factor)
+            if self.groups_ is not None:
+                dev = np.bincount(self.groups_[side], dev, self.groups_.max() + 1)
+            counts.append(k)
+            sums.append(dev)
+        cov = 0.0 if self.groups_ is None else float(sums[0] @ sums[1])
+        return *counts, float(sums[0] @ sums[0]), float(sums[1] @ sums[1]), cov
 
-    def _holdout_difference(self, arm, ref) -> tuple[float, float]:
+    def _difference(self, v: np.ndarray, a: np.ndarray, b: np.ndarray) -> tuple[float, float, float]:
+        """Mean of ``v`` among rows ``a`` minus among rows ``b``, its error and Welch's degrees of freedom."""
+        if not (a.any() and b.any()):
+            return float("nan"), float("nan"), float("nan")
+        return float(v[a].mean() - v[b].mean()), *self._welch(*self._spread(v, a, b))
+
+    @staticmethod
+    def _welch(ka: float, kb: float, va: float, vb: float, cov: float) -> tuple[float, float]:
+        """Error of the difference and degrees of freedom."""
+        dof = (va + vb) ** 2 / (va**2 / (ka - 1) + vb**2 / (kb - 1)) if va + vb > 0 else np.inf
+        return float(np.sqrt(max(va + vb - 2 * cov, 0.0))), float(dof)
+
+    def _p_value(self, v: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
+        """Two-sided p-value of a difference in means: the larger of Welch's and Student's.
+
+        Either alone is far too small for rare values in groups of very
+        different size. With one customer on a side, only Student's is known.
+        The p-value is NaN with one on both, and with one cluster on either,
+        because clusters can differ much in size. Missing values (of the
+        model score) are left out.
+        """
+        known = ~np.isnan(v)
+        a, b = a & known, b & known
+        if not (a.any() and b.any()):
+            return float("nan")
+        gap = float(v[a].mean() - v[b].mean())
+        if abs(gap) <= 1e-12 * max(np.abs(v[a]).max(), np.abs(v[b]).max()):
+            return 1.0
+        ka, kb, va, vb, cov = self._spread(v, a, b)
+        if ka + kb < 3 or (self.groups_ is not None and min(ka, kb) <= 1):
+            return float("nan")
+        spread = np.nansum([va * ka * (ka - 1), vb * kb * (kb - 1)]) / (ka + kb - 2)
+        equal = np.sqrt(max(spread * (1 / ka + 1 / kb) - 2 * np.nan_to_num(cov), 0.0))
+        se, dof = self._welch(ka, kb, va, vb, cov)
+        tests = [(equal, ka + kb - 2)] + ([(se, dof)] if np.isfinite(se) else [])
+        return float(max(2 * stats.t.sf(abs(gap) / s, k) if s > 0 else 0.0 for s, k in tests))
+
+    def _clear_differences(self, columns, smd: pd.Series, a: np.ndarray, b: np.ndarray, alpha: float) -> dict:
+        """The smallest p-value (Bonferroni; NaN if none is known), and the largest |SMD| with one below ``alpha``."""
+        p = np.array([self._p_value(x, a, b) for x in columns]) * len(smd)
+        clear = smd.abs().to_numpy()[p < alpha]
+        smallest = float(min(1.0, np.nanmin(p))) if np.isfinite(p).any() else float("nan")
+        return {"p_value": smallest, "clear_smd": float(clear.max(initial=0.0))}
+
+    def _group_difference(self, arm, ref, zval) -> tuple[float, float, float]:
+        return self._difference(self.y_, *((self.s_ == s) & (self.z_ == zval) for s in (arm, ref)))
+
+    def _holdout_difference(self, arm, ref) -> tuple[float, float, float]:
         return self._group_difference(arm, ref, 0)
 
-    def _naive(self, rows: np.ndarray, kind: str) -> tuple[float, float]:
-        rows = rows & ~np.isnan(self.d_)
-        y, z, d = self.y_[rows], self.z_[rows], self.d_[rows]
+    def _naive(self, rows: np.ndarray, kind: str) -> tuple[float, float, float]:
+        z, d = self.z_, self.d_
         if kind == "per_protocol":
-            a, b = (z == 1) & (d == 1), (z == 0) & (d == 0)
+            a, b = rows & (z == 1) & (d == 1), rows & (z == 0) & (d == 0)
         else:
-            a, b = d == 1, d == 0
+            a, b = rows & (d == 1), rows & (d == 0)
         if a.sum() < 2 or b.sum() < 2:
-            return float("nan"), float("nan")
-        se = np.sqrt(y[a].var(ddof=1) / a.sum() + y[b].var(ddof=1) / b.sum())
-        return float(y[a].mean() - y[b].mean()), float(se)
+            return float("nan"), float("nan"), float("nan")
+        return self._difference(self.y_, a, b)
 
     # ------------------------------------------------------------------ checks
     def _records_check(self, arm, rows) -> Check:
@@ -800,21 +1000,35 @@ class CampaignEstimator(Estimator):
         if self.X_.shape[1] == 0 and self.score_ is None:
             out.append(Check(f"who_contaminated[{arm}]", "not_run", None, message="no covariates or score to compare"))
         elif cont.sum() >= 20 and clean.sum() >= 20:
-            X = self.X_[rows]
-            names = list(self.cov_names_)
+            parts = []
+            if self.X_.shape[1]:
+                parts.append(standardized_mean_differences(self.X_[rows], list(self.cov_names_), cont, clean))
             if self.score_ is not None:
-                X = np.column_stack([X, self.score_[rows]])
-                names.append("model score")
-            smd = standardized_mean_differences(X, names, cont, clean)
+                score = self.score_[rows]
+                known = ~np.isnan(score)
+                groups = cont[known], clean[known]
+                parts.append(standardized_mean_differences(score[known, None], ["model score"], *groups))
+            smd = pd.concat(parts)
             chk = balance_check(smd, f"who_contaminated[{arm}]", weighted=False)
             worst = smd.abs().max() if len(smd) else 0.0
+            held = rows & (self.z_ == 0)
+            groups = held & (self.d_ == 1), held & (self.d_ == 0)
+            columns = self.X_.T if self.score_ is None else [*self.X_.T, self.score_]
+            clear = self._clear_differences(columns, smd, *groups, 0.05)
+            bad = clear["clear_smd"] > SMD_THRESHOLD  # in small groups a large difference can be chance
             msg = (
                 f"contaminated and clean holdouts differ (largest |SMD| {worst:.2f}): contamination was not "
                 "random, so per-protocol and as-treated comparisons are biased; ITT and CACE are not affected"
-                if chk.status == "warn"
-                else f"contaminated and clean holdouts look alike (largest |SMD| {worst:.2f})"
+                if bad
+                else f"contaminated and clean holdouts do not clearly differ (largest |SMD| {worst:.2f})"
             )
-            out.append(Check(chk.name, chk.status, chk.value, chk.threshold, msg))
+            value = {**(chk.value or {}), **clear}
+            status = "warn" if bad else "pass"
+            if chk.status == "not_run":
+                status, msg = "not_run", "no covariate or score to compare"
+            elif np.isnan(clear["p_value"]):
+                status, msg = "not_run", "the contaminated or the clean holdouts are all in one cluster"
+            out.append(Check(chk.name, status, value, chk.threshold, msg))
         else:
             out.append(
                 Check(
@@ -832,13 +1046,13 @@ class CampaignEstimator(Estimator):
         if self.X_.shape[1]:
             smd = standardized_mean_differences(self.X_[rows], list(self.cov_names_), z == 1, z == 0)
             chk = balance_check(smd, f"holdout_balance[{arm}]", weighted=False)
-            se = np.sqrt(1 / max((z == 1).sum(), 1) + 1 / max((z == 0).sum(), 1))
-            p = min(1.0, len(smd) * float(2 * stats.norm.sf(smd.abs().max() / se)))  # Bonferroni over covariates
+            groups = rows & (self.z_ == 1), rows & (self.z_ == 0)
+            clear = self._clear_differences(self.X_.T, smd, *groups, 0.001)
             out.append(
                 Check(
                     chk.name,
                     chk.status,
-                    {**chk.value, "p_value": p},
+                    {**chk.value, **clear},
                     chk.threshold,
                     "pre-period covariates are balanced between holdout and campaign (A1)"
                     if chk.status == "pass"
@@ -848,7 +1062,22 @@ class CampaignEstimator(Estimator):
         share = self.design.planned_share(arm)
         if share is not None:
             n, k = len(z), int((z == 0).sum())
-            p = float(stats.binomtest(k, n, share).pvalue)
+            p, how = float(stats.binomtest(k, n, share).pvalue), "exact test"
+            if self.groups_ is not None:
+                size = np.bincount(self.groups_[rows])
+                held = np.bincount(self.groups_[rows], z == 0)[size > 0]
+                size = size[size > 0]
+                if assigned_whole(z.astype(float), self.groups_[rows]):
+                    # assigned as a whole, up to a few mistakes: a share of clusters or of customers can be meant
+                    is_held = held > size / 2
+                    gap = abs(k - share * n) / np.sqrt(share * (1 - share) * (size.astype(float) ** 2).sum())
+                    exact = stats.binomtest(int(is_held.sum()), len(size), share).pvalue
+                    p, how = float(max(exact, 2 * stats.norm.sf(gap))), "by cluster"
+                    if abs(k - share * n) > size.max() and is_held.any() and not is_held.all():
+                        # not the share of customers, to within a cluster: then the clusters of both groups have similar
+                        # sizes, unless customers are missing from one group
+                        alike = stats.mannwhitneyu(size[is_held], size[~is_held], method="asymptotic").pvalue
+                        p = float(np.fmin(p, alike))
             bad = p < self.srm_alpha
             out.append(
                 Check(
@@ -856,7 +1085,7 @@ class CampaignEstimator(Estimator):
                     "warn" if bad else "pass",
                     {"holdout_share": k / n, "planned": share, "p_value": p},
                     threshold=self.srm_alpha,
-                    message=f"holdout share {k / n:.2%} against {share:.2%} planned (exact test p = {p:.2g})"
+                    message=f"holdout share {k / n:.2%} against {share:.2%} planned ({how}, p = {p:.2g})"
                     + ("; a sample ratio mismatch suggests an assignment problem" if bad else ""),
                 )
             )
@@ -886,13 +1115,17 @@ class CampaignEstimator(Estimator):
     def _contamination_gap_check(self, arm, ref, a, r) -> Check:
         gap = a["contamination"] - r["contamination"]
         n1, n0 = a["n_holdout"], r["n_holdout"]
-        pooled = (a["k_contaminated"] + r["k_contaminated"]) / (n1 + n0)
-        se = np.sqrt(pooled * (1 - pooled) * (1 / n1 + 1 / n0))
-        p = float(2 * stats.norm.sf(abs(gap) / se)) if se > 0 else 1.0
+        if self.groups_ is None:
+            pooled = (a["k_contaminated"] + r["k_contaminated"]) / (n1 + n0)
+            se = np.sqrt(pooled * (1 - pooled) * (1 / n1 + 1 / n0))
+            p = float(2 * stats.norm.sf(abs(gap) / se)) if se > 0 else 1.0
+        else:
+            known = (self.z_ == 0) & ~np.isnan(self.d_)
+            p = self._p_value(self.d_, *(known & (self.s_ == s) for s in (arm, ref)))
         bad = p < 0.05 and abs(gap) > 0.005
         return Check(
             f"contamination_gap[{arm} - {ref}]",
-            "warn" if bad else "pass",
+            "warn" if bad else "pass" if np.isfinite(p) else "not_run",
             {"gap": gap, "p_value": p},
             message=f"contamination differs by {gap:+.1%} between arms (p = {p:.2g})"
             + (

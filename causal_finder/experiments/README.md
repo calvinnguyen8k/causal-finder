@@ -105,13 +105,15 @@ res = CampaignEstimator(design, adjust="lin").fit(data).estimate()
     interval switches to the Anderson-Rubin set, which can be unbounded.
   - the rule arm was not random: the model effect is then only about the
     rule's population.
+  - outcomes are rare and a group is small: with only a few conversions among
+    the holdouts, no interval from their spread can be trusted.
 
 **Checks** in `res.diagnostics` (each warns when the problem is present):
 `contamination[arm]` (holdouts contacted), `non_delivery[arm]`,
 `who_contaminated[arm]` (contaminated holdouts differ from clean ones),
 `first_stage[arm]`, `holdout_balance[arm]`, `sample_ratio[arm]` (holdout
 share differs from plan), `contamination_gap`, `cace_interaction`,
-`arm_overlap`, `timing`.
+`arm_overlap`, `timing`, `clusters` (with `cluster=`: fewer than 20 in a group, or fewer than 20 equal ones would tell as much).
 
 ```python
 print(res.diagnostics.warnings())        # the checks that warned
@@ -266,8 +268,8 @@ plan = CampaignPlan.from_history(history, arms={"rule": 20_000, "model": 20_000}
   `effect_scale="contact"`, exclusion and monotonicity.
 - **Fails when:** the assumed effect, base rate or `r2` are wrong (the
   largest source of error: use `from_history` and `power_curve`); cells with
-  fewer than 10 expected events (`small_cells` warns; use
-  `method="simulate"`); the data are looked at repeatedly before the end
+  fewer than 10 expected events, or groups below 50 customers with a continuous
+  outcome (`small_cells` warns; use `method="simulate"`); the data are looked at repeatedly before the end
   (peeking); contamination ends up higher than planned.
 
 ### When you expect some holdouts to be contacted
@@ -549,8 +551,9 @@ With your own data, pass the covariates measured **before** the test:
   - customers without activity were left out: those who transacted are a
     selected group. Give them zeros. Missing metric values raise an error.
   - you look at the results every day and stop when they look good.
-  - a group has few clusters: intervals are too narrow (`clusters` warns below
-    20 in a group).
+  - a group has few clusters, or one far larger than the others: intervals are
+    very wide or somewhat too narrow (`clusters` warns below 20 equal ones in a
+    group).
   - you read an adjusted interval as one for all future customers although the
     effect differs a lot between customers: it is for the customers in the test.
   - the metric is very rare: lifts and ratios are unreliable

@@ -12,6 +12,7 @@ import warnings
 import numpy as np
 import pandas as pd
 import pytest
+from scipy import stats
 
 import causal_finder as cf
 from causal_finder.experiments import CampaignEstimator, CampaignPlan, PowerResult, power, power_curve, simulate_plan
@@ -434,10 +435,14 @@ def test_campaign_result_mde_is_the_achieved_sensitivity():
     ds = campaign_2x2(n_base=40_000, volume=4_000, holdout_share=0.5, random_state=5)
     res = CampaignEstimator(ds.design).fit(ds.data).estimate()
     m = res.mde()
-    assert m["mde"].to_numpy() == pytest.approx(2.80158 * m["se"].to_numpy(), rel=1e-5)
+    dof = res.dof[m.index].to_numpy()
+    assert 1_800 < dof.min() <= dof.max() < 2_200  # the smaller group, less 1
+    reach = stats.t.ppf(0.975, dof) + stats.t.ppf(0.8, dof)
+    assert reach == pytest.approx(2.80158, rel=2e-3)
+    assert m["mde"].to_numpy() == pytest.approx(reach * m["se"].to_numpy(), rel=1e-5)
     assert MODEL in m.index and "selection difference (model - rule), holdouts" not in m.index
     one = res.mde(alternative="larger")
-    assert one["mde"].to_numpy() == pytest.approx(2.4865 * one["se"].to_numpy(), rel=1e-4)
+    assert one["mde"].to_numpy() == pytest.approx(2.4865 * one["se"].to_numpy(), rel=2e-3)
 
 
 def test_campaign_estimator_accepts_one_arm():

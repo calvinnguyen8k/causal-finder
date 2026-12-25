@@ -475,7 +475,9 @@ print(est.anderson_rubin(0.95))               # ARSet: valid however weak the in
   effects, monotonicity, and the estimate is the **compliers'** effect.
 - **Fails when:** exclusion is violated (no check can see it), or the
   instrument is weak (Wald intervals under-cover; the Anderson-Rubin set
-  stays valid but can be unbounded).
+  stays valid but can be unbounded). With `cluster`, the `clusters` check warns
+  when fewer than 20 clusters decide the estimate. One instrument with more than
+  two values then gets the Anderson-Rubin set.
 
 ### Wald
 
