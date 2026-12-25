@@ -262,14 +262,20 @@ def harmful(m, row: pd.Series) -> bool:
 
 # ---------------------------------------------------------------------------------------------- one test
 def order_level_z(frame: pd.DataFrame, variant: str) -> float:
-    """The z statistic of fees per transaction if every transaction were an independent observation."""
+    """The z statistic of fees per transaction if every transaction were an independent observation.
+
+    The world gives each customer's total, the sum of gamma fees with shape 4. Given the total T of n fees, their
+    squares around their mean sum to T^2 (1 - 1/n) / (4n + 1) on average (a Dirichlet split); this is added to the
+    spread between customers.
+    """
     ratio, var = [], []
     for g in ("control", variant):
         f = frame[(frame["variant"] == g) & (frame["transactions"] > 0)]
-        n, fee = f["transactions"].to_numpy(float), (f["fees"] / f["transactions"]).to_numpy()
-        mean = np.average(fee, weights=n)
+        n, total = f["transactions"].to_numpy(float), f["fees"].to_numpy()
+        mean = total.sum() / n.sum()
+        squares = n * (total / n - mean) ** 2 + total**2 * (1 - 1 / n) / (4 * n + 1)
         ratio.append(mean)
-        var.append(np.average((fee - mean) ** 2, weights=n) / n.sum())
+        var.append(squares.sum() / n.sum() ** 2)
     return float((ratio[1] - ratio[0]) / np.sqrt(sum(var)))
 
 

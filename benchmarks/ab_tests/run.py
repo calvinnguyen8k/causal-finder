@@ -73,12 +73,12 @@ def code_version() -> str:
 
 def in_parts(run, items: list, reps: list[int], seed: int, jobs: int, partial: Path | None) -> list[Counter]:
     """``run((index, item, first seed, tests)) -> (index, Counter)`` over all tests; the sum per item."""
-    done, code = {}, code_version()
+    done, code, step = {}, code_version(), run.__name__
     if partial is not None and partial.exists():
         for line in partial.read_text(encoding="utf-8").splitlines():
             r = json.loads(line)
-            if r["code"] != code:
-                raise SystemExit(f"{partial} was made by other code; delete it to start again")
+            if (r["code"], r["step"]) != (code, step):
+                raise SystemExit(f"{partial} was made by another step or other code; use another file or delete it")
             done[r["index"], r["seed"]] = Counter({tuple(k): v for k, v in r["tally"]})
     tasks = [
         (i, item, seed + s, min(PART, n - s))
@@ -92,6 +92,7 @@ def in_parts(run, items: list, reps: list[int], seed: int, jobs: int, partial: P
             if partial is not None:
                 line = {
                     "code": code,
+                    "step": step,
                     "index": index,
                     "seed": first,
                     "tally": [[k, _plain(v)] for k, v in tally.items()],

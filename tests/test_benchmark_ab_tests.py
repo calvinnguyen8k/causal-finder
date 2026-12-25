@@ -6,6 +6,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -68,9 +69,27 @@ def test_every_kind_of_world_is_scored():
     assert ("false share, segments", "lin") in t
 
 
+def test_order_level_z_matches_single_transactions():
+    """The benchmark sees only each customer's total; the result must be that of a test on every single fee."""
+    rng = np.random.default_rng(0)
+    n = 1 + rng.poisson(2.0, 20_000)
+    customer, group = np.repeat(np.arange(len(n)), n), np.arange(len(n)) % 2
+    fee = rng.gamma(4.0, 1.0, len(customer)) * np.exp(0.5 * rng.standard_normal(len(n)))[customer]
+    fee = fee * (1 + 0.02 * group[customer])
+    frame = pd.DataFrame({"variant": np.where(group, "v1", "control"), "transactions": n})
+    frame["fees"] = np.bincount(customer, fee)
+    a, b = (fee[group[customer] == g] for g in (0, 1))
+    z = (b.mean() - a.mean()) / np.sqrt(a.var() / len(a) + b.var() / len(b))
+    assert simulation.order_level_z(frame, "v1") == pytest.approx(z, rel=0.01)
+
+
 def _count(task):
     index, item, seed, reps = task
     return index, Counter({("tests",): reps, ("seeds",): sum(range(seed, seed + reps)), ("never",): 0})
+
+
+def _count_again(task):
+    return _count(task)
 
 
 def test_running_in_parts_continues_and_adds_up(tmp_path, monkeypatch):
@@ -82,6 +101,8 @@ def test_running_in_parts_continues_and_adds_up(tmp_path, monkeypatch):
     file.write_text("\n".join(lines[:2]) + "\n")
     assert run.in_parts(_count, ["a", "b"], [120, 30], 10, 2, file) == whole
     assert len(file.read_text().splitlines()) == len(lines)
+    with pytest.raises(SystemExit, match="another step"):  # the same items and seeds, but not the same work
+        run.in_parts(_count_again, ["a", "b"], [120, 30], 10, 2, file)
     monkeypatch.setattr(run, "code_version", lambda: "other")
     with pytest.raises(SystemExit, match="other code"):
         run.in_parts(_count, ["a", "b"], [120, 30], 10, 2, file)

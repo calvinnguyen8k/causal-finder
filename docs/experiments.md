@@ -372,7 +372,7 @@ Three habits that make such tests go wrong, and what `ABTest` does instead:
 shop at random into three groups: no e-mail, a men's e-mail or a women's e-mail.
 Primary metric: visits. Guardrail: spend per customer may fall by at most 10%.
 
-| Variant | Visits | Distance of spend from the largest accepted loss | Verdict |
+| Variant | Visits | Spend per customer | Verdict |
 |---|---|---|---|
 | men's e-mail | +7.7 points (7.0 to 8.3) | +$0.77 per customer (0.48 to 1.05) | go |
 | women's e-mail | +4.5 points (3.9 to 5.2) | +$0.42 (0.17 to 0.68) | go |
