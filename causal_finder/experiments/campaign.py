@@ -475,7 +475,7 @@ class CampaignEstimator(Estimator):
         return self._t(self._joint_dof(*arms))
 
     def _few_events(self, arm: Any, y: np.ndarray, resid: np.ndarray, V: np.ndarray) -> tuple[np.ndarray, Check | None]:
-        """What to add to ``V`` if a group has few customers with a ``y`` other than the usual one, and a check.
+        """What to add to ``V`` if few customers in a group have a ``y`` other than its most common one, and a check.
 
         ``V`` is the covariance of the holdouts' mean and the ITT, ``resid``
         what the regression leaves of ``y``. By luck a small group can show
@@ -483,29 +483,34 @@ class CampaignEstimator(Estimator):
         small. The ITT's error is therefore at least the one with the same
         spread in both groups (Student's), as for a p-value, and what that
         adds goes to the group whose mean seems too exact. NaN if ``y`` never
-        varies. With clusters, those with such a ``y`` count, unless most have one.
+        varies. With clusters, those with such a ``y`` count, unless most have
+        one, and the spread is also at least that of independent rows: clusters
+        split between the groups can have far fewer rows in the smaller one.
         """
         none = np.zeros((2, 2))
         rows = self.s_ == arm
-        values, counts = np.unique(y[rows], return_counts=True)
-        usual = values[counts.argmax()]
         groups = [rows & (self.z_ == g) for g in (0, 1)]
-        events, what = [int((y[g] != usual).sum()) for g in groups], "customers"
+        other, rare = np.zeros(len(y), dtype=bool), []
+        for g in groups:
+            values, counts = np.unique(y[g], return_counts=True)
+            other[g] = y[g] != values[counts.argmax()]
+            rare.append(counts.max() > g.sum() / 2)
+        events, what = [int(other[g].sum()) for g in groups], "customers"
         if self.groups_ is not None:
-            codes = [np.unique(self.groups_[g & (y != usual)]) for g in (*groups, rows)]
-            if len(codes[2]) <= len(np.unique(self.groups_[rows])) / 2:
-                events, what = [len(c) for c in codes[:2]], "clusters"
-        if counts.max() <= rows.sum() / 2 or min(events) >= MIN_EVENTS:
+            ids = self.groups_
+            if len(np.unique(ids[other & rows])) <= len(np.unique(ids[rows])) / 2:
+                events, what = [len(np.unique(ids[other & g])) for g in groups], "clusters"
+        if not any(r and n < MIN_EVENTS for r, n in zip(rare, events, strict=True)):
             return none, None
         k0, k1, v0, v1, cov = self._spread(resid, *groups)
         extra, wider = none, 1.0
-        if len(values) == 1:
+        if np.ptp(y[rows]) == 0:
             extra, wider = none + np.nan, np.nan
         elif V[1, 1] > 0 and k0 + k1 > 2:
-            equal = self._equal_error(k0, k1, v0, v1, cov) ** 2
-            more = max(equal - V[1, 1], 0.0)
-            spread = self._pooled(k0, k1, v0, v1)
-            lacks = np.maximum([spread / k0 - V[0, 0], spread / k1 - (V[0, 0] + V[1, 1] + 2 * V[0, 1])], 0.0)
+            alike = (resid[rows] ** 2).sum() / (rows.sum() - 2) / np.array([g.sum() for g in groups])
+            alike = np.maximum(alike, self._pooled(k0, k1, v0, v1) / np.array([k0, k1]))  # variances of the means
+            more = max(alike.sum() - 2 * np.nan_to_num(cov) - V[1, 1], 0.0)
+            lacks = np.maximum(alike - [V[0, 0], V[0, 0] + V[1, 1] + 2 * V[0, 1]], 0.0)
             if more > 0 and lacks.sum() > 0:
                 hold, camp = more * lacks / lacks.sum()
                 extra = np.array([[hold, -hold], [-hold, hold + camp]])
@@ -515,7 +520,7 @@ class CampaignEstimator(Estimator):
             "pass" if wider < 1.005 else "warn",
             {"campaign": events[1], "holdout": events[0], "wider": wider},
             threshold=MIN_EVENTS,
-            message=f"{events[0]} holdout and {events[1]} campaign {what} have an outcome other than {usual:g}"
+            message=f"{events[0]} holdout and {events[1]} campaign {what} have an outcome unlike most of their group"
             + ("; too few to know how uncertain the effect is" if np.isnan(wider) else "")
             + (f"; the ITT's error is {wider:.2f} times as large, from both groups' spread" if wider >= 1.005 else ""),
         )
@@ -977,11 +982,6 @@ class CampaignEstimator(Estimator):
         """The spread of both sides together."""
         return float(np.nansum([va * ka * (ka - 1), vb * kb * (kb - 1)]) / (ka + kb - 2))
 
-    def _equal_error(self, ka: float, kb: float, va: float, vb: float, cov: float) -> float:
-        """Error of the difference if both sides have the same spread (Student's)."""
-        spread = self._pooled(ka, kb, va, vb)
-        return float(np.sqrt(max(spread * (1 / ka + 1 / kb) - 2 * np.nan_to_num(cov), 0.0)))
-
     def _p_value(self, v: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
         """Two-sided p-value of a difference in means: the larger of Welch's and Student's.
 
@@ -1001,7 +1001,7 @@ class CampaignEstimator(Estimator):
         ka, kb, va, vb, cov = self._spread(v, a, b)
         if ka + kb < 3 or (self.groups_ is not None and min(ka, kb) <= 1):
             return float("nan")
-        equal = self._equal_error(ka, kb, va, vb, cov)
+        equal = np.sqrt(max(self._pooled(ka, kb, va, vb) * (1 / ka + 1 / kb) - 2 * np.nan_to_num(cov), 0.0))
         se, dof = self._welch(ka, kb, va, vb, cov)
         tests = [(equal, ka + kb - 2)] + ([(se, dof)] if np.isfinite(se) else [])
         return float(max(2 * stats.t.sf(abs(gap) / s, k) if s > 0 else 0.0 for s, k in tests))

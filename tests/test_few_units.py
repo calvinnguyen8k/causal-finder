@@ -1017,7 +1017,7 @@ def test_few_events_and_many_covariates():
     sizes, errors, estimates = [], [], []
     for s in range(40):
         g = np.random.default_rng(s)
-        f = rare(s, 40, 2_000, rates=(0.3, 0.3)).assign(**{f"x{j}": g.normal(size=4_080) for j in range(15)})
+        f = rare(s, 40, 2_000, rates=(0.2, 0.2)).assign(**{f"x{j}": g.normal(size=4_080) for j in range(15)})
         data = cf.CausalData(f, outcome="y", covariates=[f"x{j}" for j in range(15)])
         res = CampaignEstimator(RARE, adjust="lin", estimands=("itt",)).fit(data).estimate()
         t = res.estimate.loc[["campaign effect (a), ITT", "campaign effect (b), ITT"]]
@@ -1041,3 +1041,23 @@ def test_relative_lift_if_nobody_converted_in_the_campaign():
     lift, itt = (res.row(f"{q} (a), ITT") for q in ("relative lift", "campaign effect"))
     assert lift["estimate"] == pytest.approx(-1)
     assert lift["se"] == pytest.approx(np.sqrt(itt["se"] ** 2 - 0.02 * 0.98 / 2_000) / 0.02, rel=0.01)
+
+
+def test_rare_conversions_of_customers_in_both_groups():
+    """No effect; the rows of a customer (waves, say) are split between holdout and campaign at random."""
+    adds = 0
+    for s in range(100):
+        g = np.random.default_rng(s)
+        f = pd.DataFrame({"arm": np.repeat(["a", "b"], 2_200), "who": np.arange(4_400) // 5, "d": 0})
+        f["z"], f["y"] = (g.random(4_400) < 10 / 11).astype(int), (g.random(4_400) < 0.01).astype(int)
+        res = CampaignEstimator(RARE, cluster="who", estimands=("itt",)).fit(cf.CausalData(f, outcome="y")).estimate()
+        adds += (res.estimate.loc[["campaign effect (a), ITT", "campaign effect (b), ITT"], "ci_low"] > 0).sum()
+    assert adds <= 0.025 * 200
+
+
+def test_few_holdouts_convert_whatever_the_campaign_does():
+    """The rule must not switch off when more than half of the campaign group converts."""
+    for converted in (980, 1_200):
+        res = few(counted(*((arm, z, [100, 2_000][z], [2, converted][z], 2_000 * z) for arm in "ab" for z in (0, 1))))
+        assert res.diagnostics["few_events[a]"].value["holdout"] == 2
+        assert res.row("campaign effect (a), ITT")["se"] == pytest.approx(0.049, abs=0.002)
