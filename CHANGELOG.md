@@ -107,6 +107,13 @@
   error in `CampaignEstimator` and `TwoStageLS`: they were taken for one cluster.
   With 6 branches per group and 4 covariates of branches, the ITT's 95% interval
   with `adjust="lin"` held the truth in 48% of 200 simulated tests, now in 99%.
+- An arm with one customer in each group tells nothing about its spread. With
+  `cov_type="HC1"` or `"HC0"`, `CampaignEstimator` still gave the difference between
+  such an arm and another a finite interval, and its rollout interval came back
+  with its ends reversed. Both are NaN now, as with the default.
+- `IPW` with `population="overlap"` stopped with a division error when every unit of
+  an arm had weight 0. The estimate is now NaN and the `uncertainty` check fails.
+  Messages about integer arms say `arm 1`, not `arm np.int64(1)`.
 - `CampaignResult.mde()` and the report use the t distribution too (new:
   `CampaignResult.dof`): with 3 clusters per group, the effect they gave for 80%
   power was found in 28% of simulated tests.

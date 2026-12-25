@@ -142,7 +142,8 @@ def prepare(
         col = frame[t]
         if col.isna().any():
             raise ValueError(f"treatment {t!r} has missing values")
-        present = list(pd.unique(col))
+        # plain numbers, so that messages say 1 and not np.int64(1)
+        present = [p.item() if isinstance(p, (np.number, np.bool_)) else p for p in pd.unique(col)]
         if tspec.levels is not None:
             arms = tuple(a for a in tspec.levels if any(_same(a, p) for p in present))
         else:

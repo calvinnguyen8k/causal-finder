@@ -1,6 +1,7 @@
 """Intervals and checks of the campaign and instrument methods with few customers or few clusters in a group."""
 
 import pickle
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -9,7 +10,7 @@ from scipy import stats
 
 import causal_finder as cf
 from causal_finder.core.campaign import FactorialCampaign
-from causal_finder.estimation import TwoStageLS, Wald
+from causal_finder.estimation import IPW, TwoStageLS, Wald
 from causal_finder.estimation.iv import _side_scale, anderson_rubin, cluster_factors
 from causal_finder.experiments import ABTest, CampaignEstimator, CampaignPlan, Metric, Ratio, power
 
@@ -801,3 +802,31 @@ def test_contact_in_one_branch_says_nothing_about_who_was_contacted():
         f["d"] = np.where(f["z"] == 1, 1, (c == g.integers(20)) & (g.random(len(c)) < 0.3)).astype(int)
         f["y"] = g.normal(size=len(c))
         assert fit(f, cluster="branch").diagnostics["who_contaminated[a]"].status == "not_run"
+
+
+@pytest.mark.parametrize("cov_type", ["HC2", "HC1"])
+def test_arm_with_one_customer_per_group_has_no_error(cov_type):
+    """Nothing tells its spread, so neither its effects nor its comparison with another arm can have an interval."""
+    rng = np.random.default_rng(0)
+    arm = np.array(["a"] * 2 + ["b"] * 400)
+    group = np.array(["campaign", "holdout"] * 201)
+    contacted = np.where(group == "campaign", 1, np.arange(402) % 10 == 3).astype(int)
+    f = pd.DataFrame({"arm": arm, "group": group, "contacted": contacted, "y": contacted + rng.normal(size=402)})
+    design = FactorialCampaign("arm", "group", "contacted", reference_arm="a")
+    est = CampaignEstimator(design, cov_type=cov_type, estimands=("itt", "cace", "rollout"))
+    t = est.fit(cf.CausalData(f, outcome="y")).estimate().estimate
+    alone = t.loc[["campaign effect (a), ITT", "campaign effect (a), rollout"]]
+    between = t.loc[[f"model effect (b - a), {e}" for e in ("ITT", "CACE", "rollout")]]
+    assert pd.concat([alone, between])[["se", "ci_low", "ci_high"]].isna().all().all()
+    assert np.isfinite(t.loc["campaign effect (b), ITT", ["se", "ci_low", "ci_high"]].astype(float)).all()
+
+
+def test_overlap_weights_that_are_all_zero():
+    """One untreated customer: the fold without them predicts a propensity of 1, so their weight is 0."""
+    x = np.random.default_rng(0).normal(size=12)
+    f = pd.DataFrame({"x": x, "t": [0] + [1] * 11, "y": x})
+    q = cf.ATE("t", "y", (1, 0), population="overlap")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = IPW(n_folds=2, random_state=0).fit(cf.CausalData(f, treatment="t", covariates=["x"])).estimate(q)
+    assert np.isnan(res.estimate) and res.diagnostics["uncertainty"].status.value == "fail"
