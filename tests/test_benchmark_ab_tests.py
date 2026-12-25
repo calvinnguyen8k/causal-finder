@@ -101,6 +101,8 @@ def test_running_in_parts_continues_and_adds_up(tmp_path, monkeypatch):
     file.write_text("\n".join(lines[:2]) + "\n")
     assert run.in_parts(_count, ["a", "b"], [120, 30], 10, 2, file) == whole
     assert len(file.read_text().splitlines()) == len(lines)
+    monkeypatch.setattr(run, "PART", 100)  # parts of another size do not count as done
+    assert run.in_parts(_count, ["a", "b"], [120, 30], 10, 2, file) == whole
     with pytest.raises(SystemExit, match="another step"):  # the same items and seeds, but not the same work
         run.in_parts(_count_again, ["a", "b"], [120, 30], 10, 2, file)
     monkeypatch.setattr(run, "code_version", lambda: "other")

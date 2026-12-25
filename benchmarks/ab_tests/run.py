@@ -79,22 +79,23 @@ def in_parts(run, items: list, reps: list[int], seed: int, jobs: int, partial: P
             r = json.loads(line)
             if (r["code"], r["step"]) != (code, step):
                 raise SystemExit(f"{partial} was made by another step or other code; use another file or delete it")
-            done[r["index"], r["seed"]] = Counter({tuple(k): v for k, v in r["tally"]})
+            done[r["index"], r["seed"], r["tests"]] = Counter({tuple(k): v for k, v in r["tally"]})
     tasks = [
         (i, item, seed + s, min(PART, n - s))
         for i, (item, n) in enumerate(zip(items, reps, strict=True))
         for s in range(0, n, PART)
     ]
-    rest = [t for t in tasks if (t[0], t[2]) not in done]
+    rest = [t for t in tasks if (t[0], *t[2:]) not in done]
     with Pool(jobs) as pool:
-        for k, (index, first, tally) in enumerate(pool.imap_unordered(_Part(run), rest), 1):
-            done[index, first] = tally
+        for k, (index, first, tests, tally) in enumerate(pool.imap_unordered(_Part(run), rest), 1):
+            done[index, first, tests] = tally
             if partial is not None:
                 line = {
                     "code": code,
                     "step": step,
                     "index": index,
                     "seed": first,
+                    "tests": tests,
                     "tally": [[k, _plain(v)] for k, v in tally.items()],
                 }
                 with partial.open("a", encoding="utf-8") as f:
@@ -103,7 +104,7 @@ def in_parts(run, items: list, reps: list[int], seed: int, jobs: int, partial: P
                 print(f"{k} of {len(rest)} parts", file=sys.stderr, flush=True)
     totals = [Counter() for _ in items]
     for t in tasks:
-        totals[t[0]].update(done[t[0], t[2]])  # unlike a sum of Counters, this keeps zeros
+        totals[t[0]].update(done[t[0], *t[2:]])  # unlike a sum of Counters, this keeps zeros
     return totals
 
 
@@ -113,7 +114,7 @@ class _Part:
 
     def __call__(self, task):
         index, tally = self.run(task)
-        return index, task[2], tally
+        return index, *task[2:], tally
 
 
 # ---------------------------------------------------------------------- simulation

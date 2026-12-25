@@ -852,6 +852,7 @@ def test_arm_without_any_weight(make, population):
     frame = pd.DataFrame({"x": x, "t": (t if population != "treated" else ~t).astype(int), "y": 10 + x})
     est = make(propensity_model=DummyClassifier(strategy="most_frequent"), n_folds=2)
     query = cf.ATE("t", "y", (1, 0), population=population)
-    with warnings.catch_warnings(), pytest.raises(ValueError, match="has weight 0"):
-        warnings.simplefilter("ignore")
-        est.fit(cf.CausalData(frame, "t", "y", ["x"])).estimate(query)
+    for covariates in (["x"], []):
+        with warnings.catch_warnings(), pytest.raises(ValueError, match="has weight 0"):
+            warnings.simplefilter("ignore")
+            est.fit(cf.CausalData(frame, "t", "y", covariates)).estimate(query)
