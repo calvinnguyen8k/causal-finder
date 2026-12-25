@@ -138,7 +138,9 @@ effects that the data cannot identify are NaN instead of a number.
   was called "adds" in 13% of simulated tests. With fewer than 30 conversions in a
   group, errors now use at least the spread of both groups together (now under
   0.1%), and a `few_events` check says so. Real effects are found less often there:
-  `small_cells` of `power()` now warns below 30 expected conversions, too.
+  `small_cells` of `power()` now warns below 30 expected conversions, too. A
+  relative lift of -100%, and a difference between two groups without conversions,
+  had an error of 0; their errors are now NaN.
 - `CampaignResult.mde()` and the report use the t distribution too (new:
   `CampaignResult.dof`): with 3 clusters per group, the effect they gave for 80%
   power was found in 28% of simulated tests.

@@ -653,12 +653,14 @@ class CampaignEstimator(Estimator):
             base = 0.0 if abs(base) <= 1e-12 * np.abs(self.y_).max() else base  # nobody converted, up to rounding
             Vb = VI[np.ix_([i0, i1], [i0, i1])]
             grad = np.array([-itt / base**2, 1 / base]) if base != 0 else np.zeros(2)
+            # at a lift of -100%, the delta method would say that nobody can ever convert
+            known = base != 0 and self.y_[rows & (self.z_ == 1)].any()
             info.update(
                 itt=itt,
                 se=float(np.sqrt(VI[i1, i1])),
                 holdout_mean=base,
                 lift=itt / base if base != 0 else float("nan"),
-                lift_se=float(np.sqrt(grad @ Vb @ grad)) if base != 0 else float("nan"),
+                lift_se=float(np.sqrt(grad @ Vb @ grad)) if known else float("nan"),
                 itt_index=i1,
                 arm_index=k,
             )
@@ -969,7 +971,9 @@ class CampaignEstimator(Estimator):
         """Mean of ``v`` among rows ``a`` minus among rows ``b``, its error and Welch's degrees of freedom."""
         if not (a.any() and b.any()):
             return float("nan"), float("nan"), float("nan")
-        return float(v[a].mean() - v[b].mean()), *self._welch(*self._spread(v, a, b))
+        se, dof = self._welch(*self._spread(v, a, b))
+        # without any variation, nothing shows how much customers differ
+        return float(v[a].mean() - v[b].mean()), se if np.ptp(v[a | b]) > 0 else float("nan"), dof
 
     @staticmethod
     def _welch(ka: float, kb: float, va: float, vb: float, cov: float) -> tuple[float, float]:

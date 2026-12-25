@@ -136,7 +136,8 @@ class _Fmt:
         return f"{x:+,.{dec}f}" if signed else f"{x:,.{dec}f}"
 
     def _scaled(self, x: float, signed: bool) -> str:
-        return self.num(100 * x if self.binary else x, signed, 2 if self.binary else 3)
+        # rates are at most 1: anything that small is a rounding error
+        return self.num(round(100 * x, 9) if self.binary else x, signed, 2 if self.binary else 3)
 
     def effect(self, x: float, signed: bool = True) -> str:
         return self._scaled(x, signed) + self.unit
@@ -287,10 +288,9 @@ def _answer(result, table, fmt: _Fmt, outcome: str, words: str, better: str) -> 
         s += "."
         lift = _row(table, f"relative lift ({arm}), ITT")
         if lift is not None:
-            s += (
-                f" Relative lift {fmt.pct(lift['estimate'], True)} "
-                f"({fmt.pct(lift['ci_low'], True)} to {fmt.pct(lift['ci_high'], True)})."
-            )
+            limits = f"{fmt.pct(lift['ci_low'], True)} to {fmt.pct(lift['ci_high'], True)}"
+            limits = limits if np.isfinite(lift["ci_low"]) else "without an interval"
+            s += f" Relative lift {fmt.pct(lift['estimate'], True)} ({limits})."
         tot = _row(table, f"incremental total ({arm}), ITT")
         if tot is not None and result.arms is not None:
             n_c = int(result.arms.loc[arm, "n_campaign"])
