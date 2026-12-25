@@ -127,7 +127,8 @@ def test_arithmetic_agrees():
     assert max(d["difference"] for d in arithmetic.compare(0, 1)) < 1e-8
 
 
-def test_a_missing_number_does_not_agree():
+def test_a_missing_number_does_not_agree(monkeypatch):
+    monkeypatch.setattr(run.arithmetic, "versions", lambda: "")  # the reference libraries may not be installed
     same = {"what": "x", "reference": "y", "difference": 1e-12}
     assert run.report_arithmetic({"differences": [same]})[1]["marks"][0]["passed"]
     assert not run.report_arithmetic({"differences": [same, same | {"difference": np.nan}]})[1]["marks"][0]["passed"]

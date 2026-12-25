@@ -288,6 +288,7 @@ class RolloutFit:
         lo, hi = self.envelope(rollout_value, arm, ref)
         free = self.no_assumption_bounds(arm, ref)
         half = self._z(arm, ref) * se
+        se = np.nan if np.isnan(half) else se  # too few customers to know it
         return {
             "estimate": est,
             "se": se,

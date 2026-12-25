@@ -438,6 +438,8 @@ def omitted_variable_bounds(
     thetas = np.array([el.theta for el in elements])
     ses = np.array([float(np.sqrt(np.mean(el.psi**2) / len(el.psi))) for el in elements])
     est, se = _median_se(thetas, ses)
+    if not (np.isfinite(est) and np.isfinite(se)):
+        raise ValueError("there is no valid estimate to test; see the diagnostics of estimate()")
     rows = []
     for i, (cy, cd, r) in enumerate(zip(cf_ys, cf_ds, rhos, strict=True)):
         b = _bounds(elements, confounding_strength(cy, cd, r), level)

@@ -817,10 +817,13 @@ def test_arm_with_one_customer_per_group_has_no_error(cov_type):
     f = pd.DataFrame({"arm": arm, "group": group, "contacted": contacted, "y": contacted + rng.normal(size=402)})
     design = FactorialCampaign("arm", "group", "contacted", reference_arm="a")
     est = CampaignEstimator(design, cov_type=cov_type, estimands=("itt", "cace", "rollout"))
-    t = est.fit(cf.CausalData(f, outcome="y")).estimate().estimate
+    res = est.fit(cf.CausalData(f, outcome="y")).estimate()
+    t = res.estimate
     alone = t.loc[["campaign effect (a), ITT", "campaign effect (a), rollout"]]
     between = t.loc[[f"model effect (b - a), {e}" for e in ("ITT", "CACE", "rollout")]]
     assert pd.concat([alone, between])[["se", "ci_low", "ci_high"]].isna().all().all()
+    unknown = res.rollout.loc[["campaign effect (a), rollout", "model effect (b - a), rollout"]]
+    assert unknown[["se", "ci_low", "ci_high", "ci_low_at_1", "ci_high_at_1"]].isna().all().all()
     assert np.isfinite(t.loc["campaign effect (b), ITT", ["se", "ci_low", "ci_high"]].astype(float)).all()
 
 
@@ -839,5 +842,9 @@ def test_arm_without_any_weight(make, population):
     est = make(propensity_model=DummyClassifier(strategy="most_frequent"), n_folds=2)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        res = est.fit(cf.CausalData(frame, "t", "y", ["x"])).estimate(cf.ATE("t", "y", (1, 0), population=population))
+        query = cf.ATE("t", "y", (1, 0), population=population)
+        res = est.fit(cf.CausalData(frame, "t", "y", ["x"])).estimate(query)
     assert np.isnan(res.estimate) and res.diagnostics["uncertainty"].status.value == "fail"
+    if isinstance(est, AIPW) and population != "overlap":
+        with pytest.raises(ValueError, match="no valid estimate"):
+            est.sensitivity(query)
