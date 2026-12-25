@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-25)
+
+General A/B tests: several variants, metrics and guardrails, ratio metrics with
+the right errors, and one verdict by fixed rules. And a check of the methods on
+unusual data: extreme units, very few customers or clusters, odd columns. It
+found many wrong results, listed under "Fixed".
+
+**Some existing results change.** Intervals of `CampaignEstimator`, and those of
+`TwoStageLS` with `cluster=`, are wider with few customers, few clusters or few
+conversions in a group. Without clusters, with 200 or more customers and 30 or more
+conversions (and non-conversions) in every group, `CampaignEstimator`'s change by
+less than 1%. Standard errors of the network estimators are larger, and
+effects that the data cannot identify are NaN instead of a number.
+`ScenarioSimulator` draws different random numbers for the same seed.
 
 ### Added
 - `cf.experiments.ABTest`: a general A/B test of one or more variants against a
@@ -125,7 +138,9 @@
   was called "adds" in 13% of simulated tests. With fewer than 30 conversions in a
   group, errors now use at least the spread of both groups together (now under
   0.1%), and a `few_events` check says so. Real effects are found less often there:
-  `small_cells` of `power()` now warns below 30 expected conversions, too.
+  `small_cells` of `power()` now warns below 30 expected conversions, too. A
+  relative lift of -100%, and a difference between two groups without conversions,
+  had an error of 0; their errors are now NaN.
 - `CampaignResult.mde()` and the report use the t distribution too (new:
   `CampaignResult.dof`): with 3 clusters per group, the effect they gave for 80%
   power was found in 28% of simulated tests.

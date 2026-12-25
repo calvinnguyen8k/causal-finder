@@ -1035,12 +1035,18 @@ def test_one_holdout_does_not_make_a_campaign_look_good(cov_type):
     assert row["se"] == pytest.approx(np.sqrt(0.017 * 0.983 * (1 + 1 / 2_000)), rel=0.01) and row["ci_low"] < 0
 
 
-def test_relative_lift_if_nobody_converted_in_the_campaign():
-    cells = ((arm, z, [2_000, 200][z], [40, 0][z], [0, 200][z]) for arm in "ab" for z in (0, 1))
-    res = few(counted(*cells))
-    lift, itt = (res.row(f"{q} (a), ITT") for q in ("relative lift", "campaign effect"))
-    assert lift["estimate"] == pytest.approx(-1)
-    assert lift["se"] == pytest.approx(np.sqrt(itt["se"] ** 2 - 0.02 * 0.98 / 2_000) / 0.02, rel=0.01)
+def test_groups_in_which_nobody_converted():
+    """A lift of -100% and a difference of 0 between groups without conversions are not exactly known."""
+    for holdouts in (2_000, 200):
+        cells = ((arm, z, [holdouts, 200][z], [40, 0][z], [0, 200][z]) for arm in "ab" for z in (0, 1))
+        res = few(counted(*cells))
+        lift, groups = res.row("relative lift (a), ITT"), res.row("campaign groups (b - a)")
+        assert lift["estimate"] == pytest.approx(-1) and groups["estimate"] == 0
+        assert np.isnan([r[c] for r in (lift, groups) for c in ("se", "ci_low", "ci_high")]).all()
+        assert res.row("campaign effect (a), ITT")["se"] > 0
+        text = cf.experiments.report(res).to_markdown()
+        assert "Relative lift -100.0% (without an interval)." in text
+        assert "(estimate 0 points)" in text and "0.0000" not in text  # not the rounding error of equal rates
 
 
 def test_rare_conversions_of_customers_in_both_groups():
