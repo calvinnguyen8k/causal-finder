@@ -437,7 +437,9 @@ class CampaignEstimator(Estimator):
                 cols += [Xc[:, j], z * Xc[:, j]]
         X = np.column_stack(cols)
         res = ols(self.y_, X, self.cov_type, self.groups_, self.s_, self._scale(slopes=adjusted))
-        return {**res, "X": X, "base": base_idx, "z": z_idx}
+        arm_of = np.searchsorted(base_idx, np.arange(X.shape[1]), side="right") - 1
+        wider = np.array([self.wider_[arm] for arm in self.arms_])[arm_of]
+        return {**res, "cov": self._widen(res["cov"], wider), "wider": wider, "X": X, "base": base_idx, "z": z_idx}
 
     def _dof(self, *arms: Any, slopes: bool = False) -> float:
         """Degrees of freedom of a comparison within or between ``arms``: those of the smallest group.
@@ -467,44 +469,52 @@ class CampaignEstimator(Estimator):
 
     def _reach(self, *arms: Any) -> float:
         """How many standard errors an interval that needs both the ITT and the contact rates reaches."""
-        return self._t(self._joint_dof(*arms)) * self._widening(*arms)
-
-    def _widening(self, *arms: Any) -> float:
-        """How much wider the errors of a comparison within or between ``arms`` are because of few events."""
-        if all(self.wider_[arm] == 1 for arm in arms):
-            return 1.0
-        var = np.array([self.itt_var_[arm] for arm in arms])
-        return float(np.sqrt(var @ np.array([self.wider_[arm] ** 2 for arm in arms]) / var.sum()))
+        return self._t(self._joint_dof(*arms))
 
     def _few_events(self, arm: Any) -> Check | None:
         """Sets ``wider_[arm]``; a check if a group has few customers with an outcome other than the usual one.
 
         By luck a small group can then show too few of them, or none, and its
         own spread is far too small. The error is then at least the one with
-        the same spread in both groups (Student's), as for a p-value.
+        the same spread in both groups (Student's), as for a p-value. With
+        clusters, those with such an outcome count, unless most have one.
         """
         self.wider_[arm] = 1.0
         rows = self.s_ == arm
         values, counts = np.unique(self.y_[rows], return_counts=True)
         usual = values[counts.argmax()]
         groups = [rows & (self.z_ == g) for g in (1, 0)]
-        events = [int((self.y_[g] != usual).sum()) for g in groups]
+        events, what = [int((self.y_[g] != usual).sum()) for g in groups], "customers"
+        if self.groups_ is not None:
+            codes = [np.unique(self.groups_[g & (self.y_ != usual)]) for g in (*groups, rows)]
+            if len(codes[2]) <= len(np.unique(self.groups_[rows])) / 2:
+                events, what = [len(c) for c in codes[:2]], "clusters"
         if counts.max() <= rows.sum() / 2 or min(events) >= MIN_EVENTS:
             return None
         ka, kb, va, vb, cov = self._spread(self.y_, *groups)
         own = self._welch(ka, kb, va, vb, cov)[0]
         if np.isfinite(own):
-            self.wider_[arm] = max(1.0, self._equal_error(ka, kb, va, vb, cov) / own) if own > 0 else np.nan
+            wider = self._equal_error(ka, kb, va, vb, cov) / own if own > 0 else np.nan
+            self.wider_[arm] = 1.0 if wider < 1 + 1e-9 else wider  # equal groups give 1 up to rounding
         wider = self.wider_[arm]
         return Check(
             f"few_events[{arm}]",
-            "pass" if wider == 1 else "warn",
+            "pass" if wider < 1.005 else "warn",
             {"campaign": events[0], "holdout": events[1], "wider": wider},
             threshold=MIN_EVENTS,
-            message=f"{events[1]} holdouts and {events[0]} campaign customers have an outcome other than {usual:g}"
+            message=f"{events[1]} holdout and {events[0]} campaign {what} have an outcome other than {usual:g}"
             + ("; too few to know how uncertain the effect is" if np.isnan(wider) else "")
-            + (f"; intervals are {wider:.2g} times as wide, with the spread of both groups" if wider > 1 else ""),
+            + (
+                f"; the ITT's error is {wider:.2f} times as large, with the spread of both groups"
+                if wider >= 1.005
+                else ""
+            ),
         )
+
+    @staticmethod
+    def _widen(V: np.ndarray, wider: np.ndarray) -> np.ndarray:
+        """The covariance if the error of each coefficient is ``wider`` times as large."""
+        return V * np.outer(wider, wider)
 
     def _joint_dof(self, *arms: Any) -> float:
         return float(np.minimum(self._dof(*arms), self._dof(*arms, slopes=True)))
@@ -539,6 +549,10 @@ class CampaignEstimator(Estimator):
                 theta[high_] -= theta[low_]
                 V[high_] -= V[low_]
                 V[:, high_] -= V[:, low_]
+        wider = [itt_fit["wider"], np.ones(start[3] - start[1])]  # few events say nothing about the contact rates
+        if bounded:
+            wider += [np.repeat([self.wider_[arm] for arm in self.arms_], 2)] * 2
+        V = self._widen(V, np.concatenate(wider))
         arms = {}
         for k, arm in enumerate(self.arms_):
             arms[arm] = ArmContact(
@@ -559,7 +573,10 @@ class CampaignEstimator(Estimator):
         W = np.column_stack([*ind, *[Xc for Xc in cov if Xc.shape[1]]])
         fit = tsls(self.y_, D, Z, W, self.cov_type, self.groups_, self.s_, self._scale(slopes=True))
         k = len(ind)
-        return {"beta": fit["beta"][:k], "cov": fit["cov"][:k, :k]}
+        return {
+            "beta": fit["beta"][:k],
+            "cov": self._widen(fit["cov"][:k, :k], np.array([self.wider_[arm] for arm in self.arms_])),
+        }
 
     def _arm_iv(self, arm: Any, rows: np.ndarray) -> dict:
         """First stage and Anderson-Rubin set within one arm, on the customers with a contact record."""
@@ -573,7 +590,8 @@ class CampaignEstimator(Estimator):
         fs = first_stage(d, z, W, self.cov_type, g, scale[rows] if scale is not None else None)
         out = {"first_stage_F": fs["F"], "itt_contact": float(fs["coef"][0]), "ar": None}
         if abs(fs["coef"][0]) >= 1e-12:
-            out["ar"] = anderson_rubin(y, d, z, W, self.level, self.cov_type, g, self._dof(arm))
+            wider = np.nan_to_num(self.wider_[arm], nan=1.0)
+            out["ar"] = anderson_rubin(y, d, z, W, self.level, self.cov_type, g, self._dof(arm), wider)
         return out
 
     # ------------------------------------------------------------------ estimate
@@ -587,8 +605,7 @@ class CampaignEstimator(Estimator):
         per_arm: dict[Any, dict] = {}
         cace_on, rollout_on = "cace" in tuple(self.estimands), "rollout" in tuple(self.estimands)
 
-        def add(name, est, se, dof, estimand, causal, note="", ci=None, arms=()):
-            se = se * self._widening(*arms) if arms else se
+        def add(name, est, se, dof, estimand, causal, note="", ci=None):
             if np.isnan(dof):  # an arm without two customers in any group tells nothing about its spread
                 se = np.nan
             half = self._t(dof) * se
@@ -612,15 +629,14 @@ class CampaignEstimator(Estimator):
             n_c = int((self.z_[rows] == 1).sum())
             if n_c in (0, int(rows.sum())):
                 raise ValueError(f"arm {arm!r} has no {'holdout' if n_c else 'campaign'} customers")
+        self.wider_: dict[Any, float] = {}
+        checks += [c for c in map(self._few_events, self.arms_) if c is not None]
         itt_fit = self._stacked_itt()
         raw_fit = self._stacked_itt(adjusted=False) if self.Xadj_.shape[1] else None
         cace_fit = self._stacked_cace() if cace_on and self.exact_records_ else None
         leak = self._rollout_fit(itt_fit) if rollout_on or (cace_on and not self.exact_records_) else None
         rollout: dict[str, dict] = {}
         bI, VI = itt_fit["beta"], itt_fit["cov"]
-        self.wider_ = {}
-        self.itt_var_ = {arm: VI[i, i] for arm, i in zip(self.arms_, itt_fit["z"], strict=True)}
-        checks += [c for c in map(self._few_events, self.arms_) if c is not None]
         for k, arm in enumerate(self.arms_):
             rows = self.s_ == arm
             info: dict[str, Any] = {"n": int(rows.sum()), "n_campaign": int((self.z_[rows] == 1).sum())}
@@ -649,7 +665,6 @@ class CampaignEstimator(Estimator):
                 "ITT",
                 True,
                 "campaign as executed, contamination and non-delivery included",
-                arms=(arm,),
             )
             if self.binary_:
                 add(
@@ -660,7 +675,6 @@ class CampaignEstimator(Estimator):
                     "ITT",
                     True,
                     "ITT / holdout rate (delta method)",
-                    arms=(arm,),
                 )
             add(
                 f"incremental total ({arm}), ITT",
@@ -670,7 +684,6 @@ class CampaignEstimator(Estimator):
                 "ITT",
                 True,
                 "ITT x customers in the campaign group",
-                arms=(arm,),
             )
             if self.d_ is not None:
                 known = rows & ~np.isnan(self.d_)
@@ -689,8 +702,7 @@ class CampaignEstimator(Estimator):
                 est, se = leak.point(cace_value, arm)
                 info.update(cace=est, cace_se=se, first_stage_F=leak.first_stage_F(arm))
                 note = "effect of contact on compliers; the interval covers the missing or doubtful contact records"
-                ci = leak.envelope(cace_value, arm)
-                add(f"campaign effect ({arm}), CACE", est, se, both, "CACE", True, note, ci, (arm,))
+                add(f"campaign effect ({arm}), CACE", est, se, both, "CACE", True, note, leak.envelope(cace_value, arm))
                 weak = info["first_stage_F"] < self.weak_f
                 checks.append(
                     Check(
@@ -711,7 +723,7 @@ class CampaignEstimator(Estimator):
                 ar = info["ar"]
                 weak = info["first_stage_F"] < self.weak_f
                 if ar is not None and weak:
-                    ci = ar.as_interval()
+                    ci = ar.as_interval() if np.isfinite(self.wider_[arm]) else (np.nan, np.nan)
                     note = f"weak first stage (F = {info['first_stage_F']:.1f}); Anderson-Rubin set ({ar.shape})"
                 else:
                     ci, note = None, "effect of contact on compliers"
@@ -724,7 +736,6 @@ class CampaignEstimator(Estimator):
                     True,
                     note,
                     ci,
-                    (arm,),
                 )
                 checks.append(
                     Check(
@@ -741,8 +752,7 @@ class CampaignEstimator(Estimator):
                 name = f"campaign effect ({arm}), rollout"
                 rollout[name] = det = leak.details(arm)
                 ci = det["ci_low"], det["ci_high"]
-                add(name, det["estimate"], det["se"], both, "rollout", True, self._rollout_note(), ci, (arm,))
-                det["se"] *= self._widening(arm)
+                add(name, det["estimate"], det["se"], both, "rollout", True, self._rollout_note(), ci)
             checks += self._design_checks(arm, rows)
             if self.naive and self.d_ is not None:
                 add(
@@ -775,7 +785,6 @@ class CampaignEstimator(Estimator):
                 "ITT",
                 True,
                 "difference in campaign effects between arms: the policies as executed",
-                arms=(arm, ref),
             )
             if cace_on and cace_fit is None:
                 note = "difference in complier effects; the interval covers the missing or doubtful contact records"
@@ -788,7 +797,6 @@ class CampaignEstimator(Estimator):
                     True,
                     note,
                     ci,
-                    (arm, ref),
                 )
             elif cace_on and np.isfinite(a.get("cace", np.nan)) and np.isfinite(r.get("cace", np.nan)):
                 Vc, ka, kr = cace_fit["cov"], a["arm_index"], r["arm_index"]
@@ -805,15 +813,13 @@ class CampaignEstimator(Estimator):
                         if min(a["first_stage_F"], r["first_stage_F"]) < self.weak_f
                         else ""
                     ),
-                    arms=(arm, ref),
                 )
                 checks.append(self._complier_gap_check(arm, ref, a, r))
             if rollout_on:
                 name = f"model effect ({arm} - {ref}), rollout"
                 rollout[name] = det = leak.details(arm, ref)
                 ci = det["ci_low"], det["ci_high"]
-                add(name, det["estimate"], det["se"], both, "rollout", True, self._rollout_note(), ci, (arm, ref))
-                det["se"] *= self._widening(arm, ref)
+                add(name, det["estimate"], det["se"], both, "rollout", True, self._rollout_note(), ci)
             if self.d_ is not None and a["n_holdout"] and r["n_holdout"]:
                 checks.append(self._contamination_gap_check(arm, ref, a, r))
             hold = self._holdout_difference(arm, ref)

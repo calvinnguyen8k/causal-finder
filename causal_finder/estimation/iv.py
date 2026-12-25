@@ -437,6 +437,7 @@ def anderson_rubin(
     cov_type: str = "HC1",
     groups: np.ndarray | None = None,
     dof: float = np.inf,
+    wider: float = 1.0,
 ) -> ARSet:
     """Robust Anderson-Rubin confidence set for the coefficient on one endogenous ``d``.
 
@@ -451,7 +452,8 @@ def anderson_rubin(
     For other instruments the covariance comes from the clusters' residuals
     under the tested ``b0``, because the residuals of the regression itself
     are too small when a few clusters decide the fit. Covariates that vary
-    only between clusters take a degree of freedom each.
+    only between clusters take a degree of freedom each. ``wider`` multiplies
+    the standard errors, for a reason the rows do not show.
     The test statistic is a ratio of quadratics in ``b0``: the set is solved
     exactly for one instrument and by root finding for several.
     """
@@ -491,6 +493,7 @@ def anderson_rubin(
     c = float(
         stats.chi2.ppf(level, m) if np.isinf(dof) else m * dof / (dof - m + 1) * stats.f.ppf(level, m, dof - m + 1)
     )
+    c *= wider**2
     if groups is not None:
         # the covariates that the clusters are not charged for take from the rows
         rest = orthonormal(W)[0].any(axis=0).sum() - used

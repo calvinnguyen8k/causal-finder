@@ -858,6 +858,7 @@ def test_arm_without_any_weight(make, population):
             est.fit(cf.CausalData(frame, "t", "y", covariates)).estimate(query)
 
 
+GAP = "model effect (b - a)"
 RARE = FactorialCampaign("arm", "z", contacted="d", holdout=0, campaign=1)
 
 
@@ -894,12 +895,72 @@ def test_errors_with_few_events_use_the_spread_of_both_groups(adjust):
     student = stats.ttest_ind(a, b)
     itt = res.row("campaign effect (a), ITT")
     assert itt["estimate"] / itt["se"] == pytest.approx(student.statistic, rel=0.05 if adjust else 1e-9)
-    # every row of the arm is widened alike, and the interval follows from its error
+    # the interval follows from the error, and the rollout effect needs it too
     half = stats.t.ppf(0.975, res.dof["campaign effect (a), ITT"]) * itt["se"]
     assert itt["ci_high"] - itt["estimate"] == pytest.approx(half)
-    detail = res.rollout.loc["campaign effect (a), rollout"]
-    assert detail["se"] == pytest.approx(res.row("campaign effect (a), rollout")["se"])
-    assert detail["ci_high_at_1"] - detail["estimate"] == pytest.approx(half * detail["se"] / itt["se"], rel=0.01)
+    name = "campaign effect (a), rollout"
+    detail = res.rollout.loc[name]
+    assert detail["se"] == pytest.approx(res.row(name)["se"])
+    half = stats.t.ppf(0.975, res.dof[name]) * detail["se"]
+    assert detail["ci_high_at_1"] - detail["estimate"] == pytest.approx(half)
+    # the arm with enough events keeps its own error, and the arms' difference has both
+    alone, both = (res.row(f"{q}, ITT")["se"] for q in ("campaign effect (b)", "model effect (b - a)"))
+    assert both == pytest.approx(np.hypot(alone, itt["se"]))
+
+
+def counted(*cells):
+    """Rows of (arm, z, customers, converted, contacted)."""
+    parts = []
+    for arm, z, n, converted, contacted in cells:
+        y, d = (np.arange(n) < converted).astype(int), (np.arange(n)[::-1] < contacted).astype(int)
+        parts.append(pd.DataFrame({"arm": arm, "z": z, "y": y, "d": d}))
+    return pd.concat(parts, ignore_index=True)
+
+
+def few(frame, **options):
+    data = cf.CausalData(frame, outcome="y", types={"y": "binary"})
+    return CampaignEstimator(RARE, estimands=("itt", "cace", "rollout"), **options).fit(data).estimate()
+
+
+def test_few_events_in_one_arm_reach_every_comparison():
+    """Few events and few deliveries in one arm: the arms' difference cannot be known better than that arm."""
+    res = few(
+        counted(("a", 0, 200, 1, 0), ("a", 1, 2_000, 40, 500), ("b", 0, 2_000, 100, 0), ("b", 1, 2_000, 120, 2_000))
+    )
+    for q in ("ITT", "CACE", "rollout"):
+        one, other, gap = (res.row(f"{w}, {q}")["se"] for w in ("campaign effect (a)", "campaign effect (b)", GAP))
+        assert gap == pytest.approx(np.hypot(one, other))
+
+
+def test_few_events_with_a_weak_first_stage():
+    arm_b = ("b", 0, 2_000, 100, 0), ("b", 1, 2_000, 120, 2_000)
+    none = few(counted(("a", 0, 200, 0, 100), ("a", 1, 2_000, 0, 1_160), *arm_b)).row("campaign effect (a), CACE")
+    assert np.isnan([none["se"], none["ci_low"], none["ci_high"]]).all()
+    frame = counted(("a", 0, 200, 1, 90), ("a", 1, 2_000, 20, 1_100), *arm_b)
+    res = few(frame)
+    assert res.diagnostics["first_stage[a]"].status.value == "warn"
+    # the Anderson-Rubin set is the effects whose test, with the wider error, does not reject
+    w, row = res.diagnostics["few_events[a]"].value["wider"], res.row("campaign effect (a), CACE")
+    a = frame[frame["arm"] == "a"]
+    for limit in (row["ci_low"], row["ci_high"]):
+        u, z = a["y"] - limit * a["d"], a["z"] == 1
+        gap, error = u[z].mean() - u[~z].mean(), np.sqrt(u[z].var() / z.sum() + u[~z].var() / (~z).sum())
+        assert abs(gap) / (w * error) == pytest.approx(stats.t.ppf(0.975, 199), rel=1e-3)
+
+
+def test_repeated_rows_are_not_more_events():
+    cells = ("a", 0, 200, 1, 0), ("a", 1, 2_000, 20, 2_000), ("b", 0, 2_000, 100, 0), ("b", 1, 2_000, 120, 2_000)
+    once = counted(*cells).assign(who=lambda f: np.arange(len(f)))
+    results = [few(pd.concat([once] * k, ignore_index=True), cluster="who") for k in (1, 35)]
+    first, second = (r.row("campaign effect (a), ITT") for r in results)
+    assert first["se"] == pytest.approx(second["se"])
+    assert [r.diagnostics["few_events[a]"].value["holdout"] for r in results] == [1, 1]
+
+
+def test_equal_groups_need_no_wider_errors():
+    res = few(counted(*((arm, z, 137, [1, 13][z], 137 * z) for arm in "ab" for z in (0, 1))))
+    check = res.diagnostics["few_events[a]"]
+    assert check.status.value == "pass" and check.value["wider"] == 1
 
 
 def test_nobody_converted():
