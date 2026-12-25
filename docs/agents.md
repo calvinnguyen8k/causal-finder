@@ -87,13 +87,18 @@ squares of `Y` on own treatment `T`, the share of treated neighbours `G` and
 `T x G` (plus centred covariates). Under a Bernoulli allocation at `s` the
 expected share is `s`, so `m(t, s) = b0 + b1 t + (b2 + b3 t) s q`, with `q`
 the share of customers with neighbours. It is more precise, but biased if the
-outcome is not linear in the share.
+outcome is not linear in the share. An effect the data do not identify is NaN:
+when whole clusters without outside links are treated, `T` and `G` always move
+together, and only everyone treated against nobody treated can be compared.
 
 **Standard errors.** Customers are dependent when their exposures share a
 randomised unit:
 
 - Unit-level designs: the variance sums `psi_i psi_j` over pairs at network
-  distance 2 or less (a dependency-graph variance).
+  distance 2 or less (a dependency-graph variance). In a small or dense
+  network, or when few customers carry an estimate, the residuals are clearly
+  smaller than the errors, so the variance is divided by the share they would
+  keep if errors were independent. Below 10% there is no standard error (NaN).
 - Cluster designs: a leave-one-cluster-out jackknife. The dependency-graph
   version ran about 10% too narrow with 25 clusters; the jackknife allows for
   the small number of clusters.
@@ -111,7 +116,10 @@ randomised unit:
   arm size. Against `baseline=0`, a Bernoulli design leaves few untreated
   customers with no treated neighbour (1 in 16 at degree 4 and `p = 0.5`),
   and this check warns. Use a two-stage design with untreated clusters.
-- `variance`: which variance was used, and its warnings.
+- `variance`: which variance was used, and its warnings. It warns when the
+  residuals keep less than 70% of the errors' variance.
+- `identification` (regression): effects that the data do not identify, or that
+  a single cluster identifies.
 
 ## What the checks show
 
@@ -128,6 +136,11 @@ population.
   a world with no spillover. The checks used a Watts–Strogatz network of
   1,500 customers and a 30-community block model with 23% of edges between
   communities.
+- **Small and dense networks** (tests/test_audit_agents_simulate.py): in 300
+  redraws each on random networks of 40 to 400 customers, a grid of 49 and
+  scale-free networks of 300 and 1,000, 95% intervals covered the truth 74–96%
+  of the time without the correction above and 87–97% with it. Expect intervals
+  to be somewhat too narrow below a few hundred customers.
 - **Nonlinear spillover:** when spillover grows with the square root of the
   share, the Hájek estimator stays on target. The regression's spillover is
   biased (a documented failure mode).

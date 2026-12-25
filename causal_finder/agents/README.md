@@ -128,6 +128,8 @@ print(res.diagnostics)                  # network_overlap, effective_sample_size
   `exposure`, `n_draws` (Monte Carlo draws for exposure probabilities).
 - **Standard errors** allow for dependence: units within distance 2 for
   unit-level designs; a leave-one-cluster-out jackknife for cluster designs.
+  They are NaN when nearly every unit depends on every other, or one unit or
+  cluster carries the estimate.
 - **Assumes:** the design is right; the exposure mapping is right (no
   contagion); the design produces the exposures the target allocation needs.
 - **Fails when:** there is contagion (in the test, spillover is
@@ -151,7 +153,9 @@ print(reg.coefficients())               # intercept, own treatment, share, inter
 
 - **Assumes:** the outcome is linear in the treated share.
 - **Fails when:** spillover is non-linear in the share (its spillover is then
-  biased; Hájek is not) or there is contagion.
+  biased; Hájek is not) or there is contagion. If own treatment and the share
+  always move together (whole clusters without outside links), the separate
+  effects are NaN and the `identification` check fails.
 
 `NetworkEffectsResult` (both estimators): `estimate` (a Series of the four
 effects), `table(level)`, `interval(effect, level)`, `means` (the estimated

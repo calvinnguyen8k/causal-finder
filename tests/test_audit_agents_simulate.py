@@ -1,0 +1,236 @@
+"""Cases found when agents and simulators were checked before release 0.5.0."""
+
+import numpy as np
+import pandas as pd
+import pytest
+from scipy import sparse
+
+import causal_finder as cf
+from causal_finder.agents import (
+    Bernoulli,
+    ClusterRandomization,
+    CompleteRandomization,
+    ExposureRegression,
+    FractionTreatedNeighbours,
+    HajekExposure,
+    NetworkDynamics,
+    barabasi_albert,
+    erdos_renyi,
+    grid,
+    stochastic_block,
+)
+from causal_finder.simulate import SCM, Additive, Categorical, Gaussian, Linear, TemporalSCM, Threshold, simulate
+from causal_finder.simulate import Bernoulli as Coin
+
+pytestmark = pytest.mark.filterwarnings("ignore::causal_finder.core.exceptions.AssumptionWarning")
+
+
+def network_data(adj, t, y):
+    return cf.CausalData(pd.DataFrame({"t": t, "y": y}), treatment="t", outcome="y", network=adj)
+
+
+def shares(adj, t):
+    deg = np.asarray(adj.sum(axis=1)).ravel()
+    return np.asarray(adj @ t).ravel() / np.maximum(deg, 1)
+
+
+# ---------------------------------------------------------------------- effects the data do not identify
+@pytest.mark.parametrize("treated", [0, 1])
+def test_regression_gives_no_effect_when_everyone_is_treated_alike(treated):
+    adj = erdos_renyi(120, mean_degree=4, random_state=0)
+    t = np.full(120, treated)
+    y = np.random.default_rng(0).normal(size=120)
+    reg = ExposureRegression().fit(network_data(adj, t, y))
+    res = reg.estimate()
+    assert res.estimate.isna().all() and res.uncertainty.se.isna().all()
+    assert res.diagnostics["identification"].status.value == "fail"
+    assert np.isnan(reg.coefficients().loc["treated", "coef"])
+
+
+def test_closed_clusters_identify_only_everyone_against_nobody():
+    adj, blocks = stochastic_block([4] * 40, 1.0, 0.0, random_state=0)
+    design = ClusterRandomization(clusters=blocks, p=0.5)
+    t = np.asarray(design.draw(0).treatment)
+    y = 1 + 2 * t + shares(adj, t) + 0.1 * np.random.default_rng(0).normal(size=160)
+    reg = ExposureRegression(design).fit(network_data(adj, t, y))
+    half = reg.estimate(cf.NetworkEffects("t", "y", saturation=0.5, baseline=0.0))
+    assert half.estimate.isna().all() and "direct" in half.diagnostics["identification"].message
+    full = reg.estimate(cf.NetworkEffects("t", "y", saturation=1.0, baseline=0.0))
+    assert full.estimate[["direct", "spillover"]].isna().all()
+    assert full.estimate["total"] == pytest.approx(3.0, abs=4 * full.uncertainty.se["total"])
+    assert 0 < full.uncertainty.se["total"] < 0.1
+
+
+def test_one_cluster_that_alone_identifies_an_effect_gives_no_standard_error():
+    adj, blocks = stochastic_block([4] * 40, 1.0, 0.0, random_state=0)
+    t = (np.arange(160) // 4 % 2).astype(int)
+    t[:4] = [0, 1, 0, 1]  # the only cluster where own treatment and the neighbours' share differ
+    y = 1 + 2 * t + shares(adj, t) + 0.1 * np.random.default_rng(0).normal(size=160)
+
+    class Mixed(Bernoulli):
+        def blocks(self):
+            return blocks
+
+    res = ExposureRegression(Mixed(n=160, p=0.5)).fit(network_data(adj, t, y)).estimate()
+    assert np.isfinite(res.estimate["direct"]) and np.isnan(res.uncertainty.se["direct"])
+    assert res.diagnostics["identification"].status.value == "warn"
+
+
+@pytest.mark.parametrize("network", ["star", "complete"])
+def test_no_standard_error_when_every_unit_depends_on_every_other(network):
+    n = 60
+    adj = np.zeros((n, n)) if network == "star" else 1 - np.eye(n)
+    if network == "star":
+        adj[0, 1:] = adj[1:, 0] = 1
+    design = Bernoulli(n=n, p=0.5)
+    rng = np.random.default_rng(0)
+    t = np.asarray(design.draw(0).treatment)
+    res = HajekExposure(design).fit(network_data(sparse.csr_matrix(adj), t, t + rng.normal(size=n))).estimate()
+    assert np.isfinite(res.estimate["direct"]) and np.isnan(res.uncertainty.se["direct"])  # was about 1e-16
+    assert "no standard error" in res.diagnostics["variance"].message
+
+
+def test_no_standard_error_for_a_mean_of_one_unit():
+    n = 100
+    t = np.zeros(n, dtype=int)
+    t[0] = 1
+    y = np.random.default_rng(0).normal(size=n)
+    data = network_data(sparse.csr_matrix((n, n)), t, y)
+    for est in (HajekExposure(CompleteRandomization(n=n, n_treated=1)), ExposureRegression()):
+        res = est.fit(data).estimate()
+        assert np.isfinite(res.estimate["direct"]) and np.isnan(res.uncertainty.se["direct"])  # was about 0.1
+
+
+@pytest.mark.parametrize("network", ["40 units", "scale free", "dense"])
+def test_intervals_cover_in_small_and_dense_networks(network):
+    adj = {
+        "40 units": lambda: erdos_renyi(40, mean_degree=4, random_state=0),
+        "scale free": lambda: barabasi_albert(300, 2, 0),
+        "dense": lambda: erdos_renyi(300, mean_degree=10, random_state=0),
+    }[network]()
+    n = adj.shape[0]
+    design = Bernoulli(n=n, p=0.5)
+    base = np.random.default_rng(5).normal(size=n)
+    has = np.mean(np.asarray(adj.sum(axis=1)).ravel() > 0)
+    q = cf.NetworkEffects("t", "y", saturation=0.5, baseline=0.25)
+    truth = np.array([1, 0.25 * has, 1 + 0.25 * has, 0.25 * (1 + has)])
+    for est in (HajekExposure(design), ExposureRegression(design)):
+        hits = []
+        for r in range(150):
+            t = np.asarray(design.draw(r).treatment)
+            res = est.fit(network_data(adj, t, base + t + shares(adj, t))).estimate(q)
+            half = 1.96 * res.uncertainty.se.to_numpy()
+            hits.append(np.where(np.isfinite(half), np.abs(res.estimate.to_numpy() - truth) <= half, True))
+        # before the correction as low as 74%; the binomial sd of 150 tests at 90% is 2.4 points
+        assert (np.mean(hits, axis=0) > 0.83).all(), (type(est).__name__, np.mean(hits, axis=0))
+
+
+# ---------------------------------------------------------------------- other cases in agents
+def test_probabilities_are_not_reused_for_another_design_or_network():
+    n = 200
+    rng = np.random.default_rng(0)
+    path = sparse.diags([np.ones(n - 1), np.ones(n - 1)], [-1, 1]).tocsr()
+    t = rng.integers(0, 2, n)
+    y = rng.normal(size=n)
+    est = HajekExposure(Bernoulli(n=n, p=0.5))
+    est.fit(network_data(path, t, y))
+    est.design = Bernoulli(n=n, p=0.3)
+    again = est.fit(network_data(path, t, y)).estimate()
+    fresh = HajekExposure(Bernoulli(n=n, p=0.3)).fit(network_data(path, t, y)).estimate()
+    pd.testing.assert_series_equal(again.estimate, fresh.estimate)
+
+
+@pytest.mark.parametrize("clustered", [False, True])
+def test_an_outcome_far_from_zero_keeps_its_digits(clustered):
+    adj, blocks = stochastic_block([10] * 30, 0.4, 0.05, random_state=0)
+    design = ClusterRandomization(clusters=blocks, p=0.5) if clustered else Bernoulli(n=300, p=0.5)
+    t = np.asarray(design.draw(0).treatment)
+    y = np.round(t + np.random.default_rng(0).normal(size=300), 2)
+    q = cf.NetworkEffects("t", "y", saturation=1.0, baseline=0.0)
+    for est in (HajekExposure(design, n_draws=300), ExposureRegression(design)):
+        near = est.fit(network_data(adj, t, y)).estimate(q)
+        far = est.fit(network_data(adj, t, y + 1e10)).estimate(q)
+        assert far.estimate.to_numpy() == pytest.approx(near.estimate.to_numpy(), abs=1e-4, nan_ok=True)
+        se = near.uncertainty.se.to_numpy()
+        assert far.uncertainty.se.to_numpy() == pytest.approx(se, rel=1e-3, nan_ok=True)
+
+
+def test_a_share_on_an_edge_goes_to_the_level_above():
+    level = FractionTreatedNeighbours(bins=5).level(np.array([1, 2, 3, 4, 5]), np.full(5, 5))
+    assert level.tolist() == [1, 2, 3, 4, 4]  # 3 of 5 was put below the edge 0.6
+
+
+def test_dynamics_reject_a_treatment_that_is_not_0_or_1():
+    dyn = NetworkDynamics(grid(4), lambda c: {"a": c.state["a"] + c.treatment}, {"a": 0.0}, steps=1)
+    with pytest.raises(ValueError, match="0/1"):
+        dyn.run([0.7, 0, 1, 0])
+    with pytest.raises(ValueError, match="0/1"):
+        dyn.data([0.7, 0, 1, 0], outcome="a")
+
+
+def test_two_noise_names_with_the_same_draws_are_an_error():
+    def update(ctx):
+        return {"a": ctx.noise("e1") - ctx.noise("F2")}
+
+    with pytest.raises(ValueError, match="rename"):
+        NetworkDynamics(grid(4), update, {"a": 0.0}, steps=1).run([0, 1, 0, 1])
+
+
+# ---------------------------------------------------------------------- simulators
+def test_models_that_share_a_mechanism_keep_their_own_levels():
+    spend = Linear({"segment": {"b": 10.0}}, noise=Gaussian(0.0))
+    first = SCM({"segment": Categorical(["a", "b"]), "spend": spend})
+    before = first.do(segment="b").sample(3, 0)["spend"]
+    second = first.replace("segment", Categorical(["b", "a"]))
+    for model in (first, second):  # building the second one used to change the first
+        assert model.do(segment="b").sample(3, 0)["spend"].tolist() == before.tolist() == [10.0] * 3
+    TemporalSCM({"segment": Categorical(["b", "a"]), "spend": spend})
+    assert first.do(segment="b").sample(3, 0)["spend"].tolist() == [10.0] * 3
+
+
+def test_truth_with_a_random_policy_matches_the_data():
+    n = 5_000
+    scm = SCM(
+        {
+            "z": Linear(),
+            "x": Linear({"z": 1.0}),
+            "t": Threshold({"x": 2.0}),
+            "y": Additive(lambda pa: pa["t"] * pa["x"], ["t", "x"], noise=Gaussian(0.1)),
+        }
+    ).policy("x", lambda pa, rng: rng.normal(size=len(pa["z"])), parents=["z"])
+    ds = simulate(scm, n, random_state=0, treatment="t", outcome="y")
+    f = ds.full
+    po = ds.truth.potential_outcomes("t", "y")
+    assert np.where(f["t"] == 1, po[1], po[0]) == pytest.approx(f["y"].to_numpy())  # differed by up to 6
+    att = f.loc[f["t"] == 1, "x"].mean()
+    assert ds.truth.ate(cf.ATE("t", "y", population="treated")) == pytest.approx(att)
+    big = ds.truth.ate(cf.ATE("t", "y", population="treated", scope="superpopulation"))
+    assert big == pytest.approx(att, abs=0.05)  # was 0
+
+
+def test_a_policy_draws_the_same_values_whatever_else_is_set():
+    def coin(pa, rng):
+        return rng.normal(size=100)
+
+    scm = SCM({"a": Linear(), "b": Linear(), "y": Linear({"a": 1.0, "b": 1.0})}).policy("a", coin).policy("b", coin)
+    noise = scm.sample_noise(100, 0)
+    both, one = scm.evaluate(noise, 3), scm.do(a=0.0).evaluate(noise, 3)
+    assert np.array_equal(both["b"], one["b"]) and not np.array_equal(both["a"], both["b"])
+
+
+def test_one_number_for_a_categorical_parent_is_an_error():
+    with pytest.raises(ValueError, match="one coefficient per level"):
+        SCM({"t": Categorical([10, 20, 30]), "y": Linear({"t": 1.0})})  # used 0, 1, 2 for 10, 20, 30
+    SCM({"t": Categorical([0, 1, 2]), "y": Linear({"t": 1.0})})
+
+
+def test_a_binary_variable_is_set_to_0_or_1():
+    scm = SCM({"t": Coin(0.5), "y": Linear({"t": 1.0})})
+    with pytest.raises(ValueError, match="binary"):
+        scm.do(t=0.5)
+    assert scm.do(t=np.array([0, 1, True])).sample(3, 0)["t"].tolist() == [0, 1, 1]
+
+
+def test_grid_width_is_positive():
+    with pytest.raises(ValueError, match="width"):
+        grid(5, width=0)

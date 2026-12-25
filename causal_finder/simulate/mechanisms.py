@@ -137,6 +137,12 @@ class LinearPredictor:
     def parents(self) -> tuple[str, ...]:
         return tuple(self.coefs)
 
+    def bound(self, specs: Mapping[str, VariableSpec]) -> LinearPredictor:
+        """A copy whose level labels are resolved to the codes of one model (models may share a mechanism)."""
+        new = LinearPredictor(self.coefs, self.intercept)
+        new.bind(specs)
+        return new
+
     def bind(self, specs: Mapping[str, VariableSpec]) -> None:
         self._bound = {}
         for p, c in self.coefs.items():
@@ -149,6 +155,12 @@ class LinearPredictor:
                     raise ValueError(f"{p!r} has no levels {sorted(map(str, unknown))}")
                 self._bound[p] = np.array([float(c.get(lv, 0.0)) for lv in spec.levels])
             else:
+                spec = specs.get(parse_parent(p)[0])
+                if spec is not None and spec.kind is VarKind.CATEGORICAL and spec.levels != tuple(range(spec.n_levels)):
+                    raise ValueError(
+                        f"{p!r} is categorical with levels {list(spec.levels)}: give one coefficient per level, "
+                        "as {level: effect}"
+                    )
                 self._bound[p] = float(c)
 
     def __call__(self, pa: Parents, n: int) -> np.ndarray:
@@ -177,7 +189,7 @@ class Mechanism:
         raise NotImplementedError
 
     def bind(self, specs: Mapping[str, VariableSpec]) -> None:
-        """Resolve level labels of categorical parents to codes. Called by the SCM."""
+        """Resolve level labels of categorical parents to codes. Called by the SCM on its own shallow copy."""
 
     def __call__(self, pa: Parents, u: np.ndarray | None, n: int) -> np.ndarray:
         raise NotImplementedError
@@ -205,7 +217,7 @@ class Linear(Mechanism):
         return self.lin.coefs
 
     def bind(self, specs):
-        self.lin.bind(specs)
+        self.lin = self.lin.bound(specs)
 
     def __call__(self, pa, u, n):
         return self.lin(pa, n) + u
@@ -260,7 +272,7 @@ class Threshold(Mechanism):
         return self._parents
 
     def bind(self, specs):
-        self.lin.bind(specs)
+        self.lin = self.lin.bound(specs)
 
     def eta(self, pa: Parents, n: int) -> np.ndarray:
         if self.f is not None:
@@ -328,8 +340,7 @@ class Categorical(Mechanism):
         return self._parents
 
     def bind(self, specs):
-        for lp in self._linear:
-            lp.bind(specs)
+        self._linear = [lp.bound(specs) for lp in self._linear]
 
     def eta(self, pa: Parents, n: int) -> np.ndarray:
         cols = []
@@ -362,7 +373,7 @@ class Poisson(Mechanism):
         return self.lin.parents
 
     def bind(self, specs):
-        self.lin.bind(specs)
+        self.lin = self.lin.bound(specs)
 
     def rate(self, pa: Parents, n: int) -> np.ndarray:
         return np.exp(np.minimum(self.lin(pa, n), self.max_log_rate))
@@ -401,7 +412,7 @@ class WeibullTime(Mechanism):
         return self._parents
 
     def bind(self, specs):
-        self.lin.bind(specs)
+        self.lin = self.lin.bound(specs)
 
     def eta(self, pa: Parents, n: int) -> np.ndarray:
         e = self.lin(pa, n)

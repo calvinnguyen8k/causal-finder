@@ -54,6 +54,10 @@ ESS_SHARE = 0.1
 CROSS_SHARE = 0.3
 #: Cluster designs: warn below this many clusters.
 MIN_CLUSTERS = 20
+#: warn when shared neighbours leave the residuals less than this share of the errors' variance
+INDEPENDENT_SHARE = 0.7
+#: below this share the data cannot give a standard error
+NO_ERROR_SHARE = 0.1
 
 
 @dataclass(frozen=True)
@@ -98,6 +102,12 @@ def dependency_matrix(adjacency, blocks: np.ndarray) -> sparse.csr_matrix:
 
 def _quad(dep: sparse.csr_matrix, psi: np.ndarray) -> float:
     return float(psi @ (dep @ psi))
+
+
+def _null_space(gram: np.ndarray) -> np.ndarray:
+    """Orthonormal columns spanning the directions in which ``gram`` (``X'X``) has no information."""
+    w, V = np.linalg.eigh((gram + gram.T) / 2)
+    return V[:, w <= 1e-12 * max(w.max(), 0.0)]
 
 
 class _NetworkEstimator(Estimator):
@@ -201,13 +211,31 @@ class _NetworkEstimator(Estimator):
             ),
         ]
 
-    def _variance_check(self) -> Check:
+    def _widened(self, var: float, share: float) -> float:
+        """The standard error for a variance whose residuals keep only ``share`` of the errors' variance."""
+        return float(np.sqrt(var / share)) if share >= NO_ERROR_SHARE else float("nan")
+
+    def _variance_check(self, shares: dict[str, float]) -> Check:
         if not self.clustered_:
+            worst = min(shares.values())
+            msg = "units are dependent when their neighbourhoods share a randomised unit (distance <= 2)"
+            if worst < INDEPENDENT_SHARE:
+                name = min(shares, key=shares.get)
+                msg += (
+                    f"; for {name} the residuals keep {max(worst, 0):.0%} of the errors' variance, "
+                    "because few units carry the estimate or many share a neighbour: "
+                    + (
+                        "no standard error can be given"
+                        if worst < NO_ERROR_SHARE
+                        else "standard errors are widened for it, but intervals are unreliable"
+                    )
+                )
             return Check(
                 "variance",
-                "pass",
-                {"method": "dependency graph", "blocks": self.n_blocks_},
-                message="units are dependent when their neighbourhoods share a randomised unit (distance <= 2)",
+                "warn" if worst < INDEPENDENT_SHARE else "pass",
+                {"method": "dependency graph", "blocks": self.n_blocks_, "residual_share": worst},
+                threshold={"residual_share": INDEPENDENT_SHARE},
+                message=msg,
             )
         warn = self.cross_share_ > CROSS_SHARE or self.n_blocks_ < MIN_CLUSTERS
         msg = (
@@ -231,8 +259,9 @@ class _NetworkEstimator(Estimator):
         G = len(reps)
         return float(np.sqrt((G - 1) / G * np.sum((reps - reps.mean()) ** 2)))
 
-    def _result(self, query, est: dict, se: dict, means: pd.DataFrame, checks, assumptions, kind: str):
-        checks = [*checks, self._variance_check()]
+    def _result(self, query, est: dict, se: dict, means: pd.DataFrame, checks, assumptions, kind: str, shares: dict):
+        checks = [*checks, self._variance_check(shares)]
+        se = {k: v if np.isfinite(est[k]) else float("nan") for k, v in se.items()}
         if self.clustered_:
             kind = "cluster jackknife"
         diag = Diagnostics()
@@ -284,13 +313,14 @@ class HajekExposure(_NetworkEstimator):
             raise ValueError("HajekExposure needs the design that assigned the treatment")
         self._inputs(data)
         self.mapping_ = self.exposure if self.exposure is not None else NeighbourCount()
-        key = (id(self.design), self.adj_.nnz, hash(self.adj_.indices.tobytes()), self.n_draws, self.random_state)
+        key = (self.adj_.indptr.tobytes(), self.adj_.indices.tobytes(), self.n_draws, self.random_state)
         cache = getattr(self, "_table_cache", None)
-        if cache is not None and cache[0] == key:  # refits on the same design and network reuse the probabilities
-            tab = cache[1]
+        # refits on the same design and network reuse the probabilities
+        if cache is not None and cache[0] is self.design and cache[1] == key:
+            tab = cache[2]
         else:
             tab = self.design.exposure_probabilities(self.adj_, self.n_draws, self.random_state)
-            self._table_cache = (key, tab)
+            self._table_cache = (self.design, key, tab)
         self.table_method_ = tab.method
         D = tab.prob.shape[2] - 1
         self.D_ = D
@@ -314,16 +344,34 @@ class HajekExposure(_NetworkEstimator):
             if self.clustered_:
                 info["reps"] = np.full(self.n_blocks_, np.nan)
             return float("nan"), np.zeros(n), info
-        m = float(np.sum(a * self.y_) / np.sum(a))
-        psi = a * (self.y_ - m) / abar
+        centre = self.y_.mean()  # keeps the digits of an outcome far from zero
+        y = self.y_ - centre
+        m = float(np.sum(a * y) / np.sum(a))
+        psi = a * (y - m) / abar
         w = a[own]
         info["ess"] = float(w.sum() ** 2 / np.sum(w**2)) if np.any(w > 0) else 0.0
         if self.clustered_:
             A = np.bincount(self.blocks_, weights=a, minlength=self.n_blocks_)
-            AY = np.bincount(self.blocks_, weights=a * self.y_, minlength=self.n_blocks_)
-            with np.errstate(divide="ignore", invalid="ignore"):
-                info["reps"] = (AY.sum() - AY) / (A.sum() - A)
-        return m, psi, info
+            AY = np.bincount(self.blocks_, weights=a * y, minlength=self.n_blocks_)
+            rest = A.sum() - A
+            alone = rest <= 1e-12 * A.sum()  # one cluster holds every unit of this mean: no jackknife
+            info["reps"] = np.where(alone, np.nan, (AY.sum() - AY) / np.where(alone, 1.0, rest))
+        info["weights"] = a
+        return m + centre, psi, info
+
+    def _residual_share(self, coef: dict, infos: dict) -> float:
+        """Expected dependency-graph variance over the true one, if the errors were independent with equal variance.
+
+        Residuals are taken from each weighted mean, so they are smaller than the errors and sum to zero over any
+        set of units that all depend on each other.
+        """
+        ks = [k for k in coef if "weights" in infos[k]]
+        W = np.column_stack([infos[k]["weights"] / infos[k]["weights"].sum() for k in ks])
+        U = W * np.array([coef[k] for k in ks])
+        c = U.sum(axis=1)
+        DU = self.dep_ @ U
+        expected = c @ c - 2 * np.sum((W * c[:, None]) * DU) + np.sum((W.T @ W) * (U.T @ DU))
+        return float(expected / (c @ c)) if c @ c > 0 else 1.0
 
     def _estimate(self, query: Query) -> Result:
         q = self._check_query(query)
@@ -333,10 +381,13 @@ class HajekExposure(_NetworkEstimator):
         means, psis_m, infos = {}, {}, {}
         for key in keys:
             means[key], psis_m[key], infos[key] = self._mean(*key)
-        est, se = {}, {}
+        est, se, shares = {}, {}, {}
         n = self.n_
         for name, c in coefs.items():
             est[name] = sum(v * means[k] for k, v in c.items())
+            if not c or not np.isfinite(est[name]):  # nothing to compare, or a mean that cannot be estimated
+                se[name], shares[name] = 0.0, 1.0
+                continue
             if self.clustered_:
                 se[name] = self._jackknife_se(sum(v * infos[k]["reps"] for k, v in c.items()))
             else:
@@ -344,17 +395,25 @@ class HajekExposure(_NetworkEstimator):
                 var = _quad(self.dep_, psi) / n**2
                 if var < 0:  # the dependency pattern is not positive semi-definite; fall back to independence
                     var = float(psi @ psi) / n**2
-                se[name] = float(np.sqrt(var))
+                shares[name] = self._residual_share(c, infos)
+                se[name] = self._widened(var, shares[name])
         checks = self._overlap_checks(infos)
         table = pd.DataFrame(
             [
                 {"own_treatment": k[0], "allocation": k[1], "mean": means[k]}
-                | {a: b for a, b in infos[k].items() if a != "reps"}
+                | {a: b for a, b in infos[k].items() if a not in ("reps", "weights")}
                 for k in keys
             ]
         )
         return self._result(
-            q, est, se, table, checks, self._assumptions(self.mapping_.describe()), "design-based (dependency graph)"
+            q,
+            est,
+            se,
+            table,
+            checks,
+            self._assumptions(self.mapping_.describe()),
+            "design-based (dependency graph)",
+            shares,
         )
 
     def _overlap_checks(self, infos: dict) -> list[Check]:
@@ -416,6 +475,11 @@ class ExposureRegression(_NetworkEstimator):
     ``q`` the share of units with neighbours. Right when the outcome is
     linear in the share; covariates only add precision. The design (if
     given) sets the dependence used in the standard errors.
+
+    An effect the data do not identify is NaN, and the ``identification``
+    check fails: when whole clusters without outside links are treated, a
+    unit's own treatment and its neighbours' always move together, so only
+    everyone treated against nobody treated can be compared.
     """
 
     def __init__(self, design: Design | None = None, covariates=None) -> None:
@@ -431,20 +495,28 @@ class ExposureRegression(_NetworkEstimator):
         t = self.t_.astype(float)
         X = np.column_stack([np.ones(self.n_), t, g, t * g, Xc])
         # An orthonormal basis of the covariates: large units or near-copies would hide the other columns. The first
-        # four columns can be equal by design, as when whole clusters are treated; they then share their effect.
+        # four columns can be equal by design, as when whole clusters are treated: see `unidentified_`.
         T = np.eye(X.shape[1])
         T[4:, 4:] = orthonormal(Xc)[1] * np.sqrt(self.n_)
         Xs = X @ T
         bread = np.linalg.pinv(Xs.T @ Xs)
-        beta = bread @ Xs.T @ self.y_
-        resid = self.y_ - Xs @ beta
+        centre = self.y_.mean()  # keeps the digits of an outcome far from zero
+        yc = self.y_ - centre
+        beta = bread @ Xs.T @ yc
+        resid = yc - Xs @ beta
+        self.unidentified_ = _null_space(Xs.T @ Xs)
+        self.fragile_ = self.unidentified_  # directions no longer identified once some cluster is left out
         if self.clustered_:
             G = self.n_blocks_
-            XtX, Xty = Xs.T @ Xs, Xs.T @ self.y_
+            XtX, Xty = Xs.T @ Xs, Xs.T @ yc
             reps = np.empty((G, X.shape[1]))
+            lost = [self.unidentified_]
             for g in range(G):
                 m = self.blocks_ == g
-                reps[g] = np.linalg.lstsq(XtX - Xs[m].T @ Xs[m], Xty - Xs[m].T @ self.y_[m], rcond=None)[0]
+                left = XtX - Xs[m].T @ Xs[m]
+                reps[g] = np.linalg.lstsq(left, Xty - Xs[m].T @ yc[m], rcond=None)[0]
+                lost.append(_null_space(left))
+            self.fragile_ = np.hstack(lost)
             dev = reps - reps.mean(axis=0)
             cov = (G - 1) / G * dev.T @ dev
         else:
@@ -452,12 +524,33 @@ class ExposureRegression(_NetworkEstimator):
             meat = Xe.T @ (self.dep_ @ Xe)
             w, V = np.linalg.eigh((meat + meat.T) / 2)  # the dependency pattern is not positive semi-definite
             cov = bread @ ((V * np.clip(w, 0, None)) @ V.T) @ bread
-        beta, cov = T @ beta, T @ cov @ T.T
-        self.coef_ = beta
-        self.cov_ = cov
+        beta[0] += centre
+        self.beta_, self.beta_cov_, self.bread_, self.Xs_, self.T_ = beta, cov, bread, Xs, T
+        self.coef_ = T @ beta
+        self.cov_ = T @ cov @ T.T
         self.feature_names_ = ["intercept", "treated", "share_treated_neighbours", "treated:share", *names]
         self.q_ = float(np.mean(self.deg_ > 0))
         self.X_, self.resid_ = X, resid
+
+    def _contrast(self, vec: np.ndarray) -> tuple[float, float, float]:
+        """Estimate, standard error and residual share of ``vec @ coef_``; NaN where the data do not identify it."""
+        v = self.T_.T @ vec
+
+        def moves(directions: np.ndarray) -> bool:
+            return bool(np.any(np.abs(v @ directions) > 1e-6 * np.linalg.norm(v)))
+
+        if not v.any():
+            return 0.0, 0.0, 1.0
+        if moves(self.unidentified_):
+            return float("nan"), float("nan"), 1.0
+        est, var = float(v @ self.beta_), max(float(v @ self.beta_cov_ @ v), 0.0)
+        if self.clustered_:
+            return est, float("nan") if moves(self.fragile_) else float(np.sqrt(var)), 1.0
+        # Residuals are smaller than the errors: compare the two if the errors were independent with equal variance.
+        c = self.Xs_ @ (self.bread_ @ v)
+        A = self.Xs_ * c[:, None]
+        share = 1.0 - float(np.sum(self.bread_ * (A.T @ (self.dep_ @ A)))) / float(c @ c)
+        return est, self._widened(var, share), share
 
     def _mean_coef(self, t: int, s: float) -> np.ndarray:
         c = np.zeros(len(self.coef_))
@@ -471,15 +564,27 @@ class ExposureRegression(_NetworkEstimator):
         q = self._check_query(query)
         s, b = float(q.saturation), float(q.baseline)
         coefs = self._contrasts(s, b)
-        est, se = {}, {}
+        est, se, shares = {}, {}, {}
         keys = sorted({k for c in coefs.values() for k in c})
         for name, c in coefs.items():
-            vec = sum(v * self._mean_coef(*k) for k, v in c.items())
-            est[name] = float(vec @ self.coef_)
-            se[name] = float(np.sqrt(max(vec @ self.cov_ @ vec, 0.0)))
+            vec = sum((v * self._mean_coef(*k) for k, v in c.items()), np.zeros(len(self.coef_)))
+            est[name], se[name], shares[name] = self._contrast(vec)
         means = pd.DataFrame(
-            [{"own_treatment": k[0], "allocation": k[1], "mean": float(self._mean_coef(*k) @ self.coef_)} for k in keys]
+            [{"own_treatment": k[0], "allocation": k[1], "mean": self._contrast(self._mean_coef(*k))[0]} for k in keys]
         )
+        lost = [k for k in EFFECTS if np.isnan(est[k])]
+        status = "fail" if lost else "pass"
+        shaky = [k for k in EFFECTS if np.isnan(se[k])] if self.clustered_ and not lost else []
+        if lost:
+            told = (
+                f"the data do not identify: {', '.join(lost)}; own treatment and the neighbours' treated share do not "
+                "vary separately (or not at all). A two-stage design, or links between clusters, would"
+            )
+        elif shaky:
+            status = "warn"
+            told = f"one cluster alone identifies: {', '.join(shaky)}; no standard error can be given"
+        else:
+            told = "own treatment and the neighbours' treated share vary separately enough for every effect"
         g = self.X_[:, 2]
         checks = [
             Check(
@@ -490,15 +595,16 @@ class ExposureRegression(_NetworkEstimator):
                 if g.min() <= s <= g.max() and g.min() <= b <= g.max()
                 else "an allocation lies outside the observed shares of treated neighbours; the linear model "
                 "extrapolates",
-            )
+            ),
+            Check("identification", status, {"effects": lost + shaky}, message=told),
         ]
         assumptions = self._assumptions("share of treated neighbours, linear") + [
             Assumption("the outcome is linear in the share of treated neighbours", testable=True, status="assumed")
         ]
-        return self._result(q, est, se, means, checks, assumptions, "model-based (dependency-graph sandwich)")
+        kind = "model-based (dependency-graph sandwich)"
+        return self._result(q, est, se, means, checks, assumptions, kind, shares)
 
     def coefficients(self) -> pd.DataFrame:
         self._check_fitted()
-        return pd.DataFrame(
-            {"coef": self.coef_, "se": np.sqrt(np.clip(np.diag(self.cov_), 0, None))}, index=self.feature_names_
-        )
+        rows = [self._contrast(e)[:2] for e in np.eye(len(self.coef_))]
+        return pd.DataFrame(rows, columns=["coef", "se"], index=self.feature_names_)

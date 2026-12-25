@@ -133,10 +133,14 @@ class NetworkDynamics:
     # ------------------------------------------------------------------ running
     def _noise_fn(self, step: int) -> Callable[[str], np.ndarray]:
         cache: dict[str, np.ndarray] = {}
+        keys: dict[int, str] = {}
 
         def noise(name: str) -> np.ndarray:
             if name not in cache:
                 key = sum(ord(c) * 31**i for i, c in enumerate(name)) % (2**31)
+                if key in keys:
+                    raise ValueError(f"noise names {keys[key]!r} and {name!r} give the same draws; rename one")
+                keys[key] = name
                 rng = np.random.default_rng([self.random_state, step, key])
                 cache[name] = _ro(rng.standard_normal((self.n, 1)))
             return cache[name]
@@ -154,12 +158,12 @@ class NetworkDynamics:
         """
         T = np.asarray(treatment)
         single = T.ndim == 1
-        T = (T[:, None] if single else T).astype(np.int64)
+        T = T[:, None] if single else T
         if T.shape[0] != self.n:
             raise ValueError(f"the treatment has {T.shape[0]} rows for {self.n} agents")
         if not np.isin(T, (0, 1)).all():
             raise ValueError("the treatment is 0/1")
-        T = _ro(T.copy())
+        T = _ro(T.astype(np.int64))
         B = T.shape[1]
         state = {}
         ctx0 = self._context(0, {}, T)
@@ -190,8 +194,8 @@ class NetworkDynamics:
 
     def data(self, treatment, outcome: str) -> CausalData:
         """One row per agent: covariates, the treatment and the final ``outcome``, with the network."""
+        final = self.run(treatment)
         t = np.asarray(treatment).astype(np.int64)
-        final = self.run(t)
         if outcome not in final:
             raise KeyError(f"{outcome!r} is not a state")
         frame = pd.DataFrame({**self.covariates, self.treatment: t, outcome: final[outcome]})

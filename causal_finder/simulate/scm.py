@@ -12,6 +12,7 @@ counterfactual: abduction is exact because the noise is known.
 from __future__ import annotations
 
 from collections.abc import Hashable, Iterable, Mapping
+from copy import copy
 from typing import Any
 
 import numpy as np
@@ -73,6 +74,7 @@ class SCM:
             n: VariableSpec(n, m.kind, levels=m.levels, observed=n not in self.hidden)
             for n, m in self.mechanisms.items()
         }
+        self.mechanisms = {n: copy(m) for n, m in self.mechanisms.items()}  # another model may use the same objects
         for m in self.mechanisms.values():
             m.bind(self.specs)
         self._graph = DAG(list(self.mechanisms), [(p, n) for n, m in self.mechanisms.items() for p in m.parents])
@@ -115,6 +117,8 @@ class SCM:
     # ------------------------------------------------------------------ interventions
     def _encode(self, node: str, value: Any) -> Any:
         spec = self.specs[node]
+        if spec.kind is VarKind.BINARY and not np.isin(value, (0, 1)).all():
+            raise ValueError(f"{node} is binary: its values are 0 and 1")
         if spec.levels is None or spec.kind is VarKind.BINARY:
             return value
         lv = {v: i for i, v in enumerate(spec.levels)}
@@ -191,18 +195,21 @@ class SCM:
     def evaluate(self, noise: Noise, random_state: RandomState = None) -> Values:
         """Values of every node given the noise, under this model's interventions.
 
-        ``random_state`` is used only by stochastic (Policy) interventions.
+        ``random_state`` is used only by stochastic (Policy) interventions. The
+        same seed gives a policy the same draws whatever else is intervened on.
         """
         n = _n_units(noise)
         rng = check_random_state(random_state)
+        has_policy = any(isinstance(iv, Policy) for iv in self.interventions.values())
+        seeds = rng.integers(2**63, size=len(self._order)) if has_policy else np.zeros(len(self._order))
         values: Values = {}
-        for node in self._order:
+        for node, seed in zip(self._order, seeds, strict=True):
             iv = self.interventions.get(node)
             if isinstance(iv, Set):
                 values[node] = np.broadcast_to(np.asarray(iv.value), (n,)).copy()
                 continue
             if isinstance(iv, Policy):
-                values[node] = np.asarray(iv.fn({p: values[p] for p in iv.parents}, rng))
+                values[node] = np.asarray(iv.fn({p: values[p] for p in iv.parents}, np.random.default_rng(seed)))
                 continue
             mech = self.mechanisms[node]
             pa = {p: values[p] for p in mech.parents}

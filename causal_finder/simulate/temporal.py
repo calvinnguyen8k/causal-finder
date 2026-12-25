@@ -15,6 +15,7 @@ parameter uncertainty, declared extrapolation and backtests is
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from copy import copy
 from typing import Any
 
 import numpy as np
@@ -31,6 +32,9 @@ Init = float | np.ndarray | Callable[[int, np.random.Generator], np.ndarray]
 
 class TemporalSCM:
     """A structural causal model unrolled over time.
+
+    Categorical variables are held as codes ``0, 1, ...`` (the position of the
+    level) in initial values, scenarios and trajectories.
 
     >>> from causal_finder.simulate.mechanisms import Linear
     >>> m = TemporalSCM({"x": Linear({"x[t-1]": 0.8}), "y": Linear({"x": 1.0, "y[t-1]": 0.5})})
@@ -57,6 +61,7 @@ class TemporalSCM:
             n: VariableSpec(n, m.kind, levels=m.levels, observed=n not in self.hidden)
             for n, m in self.mechanisms.items()
         }
+        self.mechanisms = {n: copy(m) for n, m in self.mechanisms.items()}  # another model may use the same objects
         for m in self.mechanisms.values():
             m.bind(self.specs)
 
