@@ -212,8 +212,11 @@ class _NetworkEstimator(Estimator):
         ]
 
     def _widened(self, var: float, share: float) -> float:
-        """The standard error for a variance whose residuals keep only ``share`` of the errors' variance."""
-        return float(np.sqrt(var / share)) if share >= NO_ERROR_SHARE else float("nan")
+        """The standard error for a variance whose residuals keep only ``share`` of the errors' variance.
+
+        Never narrower: units that depend on each other with opposite signs can put the share above 1.
+        """
+        return float(np.sqrt(var / min(share, 1.0))) if share >= NO_ERROR_SHARE else float("nan")
 
     def _variance_check(self, shares: dict[str, float], unknown: list[str]) -> Check:
         if not self.clustered_:
@@ -362,9 +365,10 @@ class HajekExposure(_NetworkEstimator):
         info["weights"] = a
         return m + centre, psi, info
 
-    def _residual_share(self, coef: dict, infos: dict) -> float:
-        """Expected dependency-graph variance over the true one, if the errors were independent with equal variance.
+    def _residual_share(self, coef: dict, infos: dict, dep: sparse.csr_matrix) -> float:
+        """Expected variance estimate under the dependency pattern ``dep`` over the true one.
 
+        Taken as if the errors were independent with equal variance.
         Residuals are taken from each weighted mean, so they are smaller than the errors and sum to zero over any
         set of units that all depend on each other.
         """
@@ -372,7 +376,7 @@ class HajekExposure(_NetworkEstimator):
         W = np.column_stack([infos[k]["weights"] / infos[k]["weights"].sum() for k in ks])
         U = W * np.array([coef[k] for k in ks])
         c = U.sum(axis=1)
-        DU = self.dep_ @ U
+        DU = dep @ U
         expected = c @ c - 2 * np.sum((W * c[:, None]) * DU) + np.sum((W.T @ W) * (U.T @ DU))
         return float(expected / (c @ c)) if c @ c > 0 else 1.0
 
@@ -395,10 +399,12 @@ class HajekExposure(_NetworkEstimator):
                 se[name] = self._jackknife_se(sum(v * infos[k]["reps"] for k, v in c.items()))
             else:
                 psi = sum(v * psis_m[k] for k, v in c.items())
-                var = _quad(self.dep_, psi) / n**2
+                dep = self.dep_
+                var = _quad(dep, psi) / n**2
                 if var < 0:  # the dependency pattern is not positive semi-definite; fall back to independence
-                    var = float(psi @ psi) / n**2
-                shares[name] = self._residual_share(c, infos)
+                    dep = sparse.identity(n, format="csr")
+                    var = _quad(dep, psi) / n**2
+                shares[name] = self._residual_share(c, infos, dep)
                 se[name] = self._widened(var, shares[name])
         checks = self._overlap_checks(infos)
         table = pd.DataFrame(

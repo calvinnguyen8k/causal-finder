@@ -138,6 +138,22 @@ def test_intervals_cover_in_small_and_dense_networks(network):
         assert (np.mean(hits, axis=0) > 0.83).all(), (type(est).__name__, np.mean(hits, axis=0))
 
 
+def test_the_correction_for_shared_neighbours_never_narrows():
+    design = Bernoulli(n=40, p=0.1)
+    adj = erdos_renyi(40, mean_degree=4, random_state=0)
+    q = cf.NetworkEffects("t", "y", saturation=0.5, baseline=0.25)
+    est, largest = HajekExposure(design), 0.0
+    for r in range(30):
+        t = np.asarray(design.draw(r).treatment)
+        est.fit(network_data(adj, t, t + np.random.default_rng(r).normal(size=40)))
+        infos = {(1, s): est._mean(1, s)[2] for s in (0.5, 0.25)}
+        if all("weights" in i for i in infos.values()):
+            largest = max(largest, est._residual_share({(1, 0.5): 1.0, (1, 0.25): -1.0}, infos, est.dep_))
+        est.estimate(q)
+    assert largest > 1  # the case exists: the same units with opposite signs
+    assert est._widened(4.0, largest) == 2.0
+
+
 # ---------------------------------------------------------------------- other cases in agents
 def test_probabilities_are_not_reused_for_another_design_or_network():
     n = 200
