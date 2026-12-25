@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from scipy import stats
+from sklearn.dummy import DummyClassifier
 
 import causal_finder as cf
 from causal_finder.core.campaign import FactorialCampaign
@@ -822,11 +823,11 @@ def test_arm_with_one_customer_per_group_has_no_error(cov_type):
 
 
 def test_overlap_weights_that_are_all_zero():
-    """One untreated customer: the fold without them predicts a propensity of 1, so their weight is 0."""
+    """A propensity model that is certain of the treatment leaves the treated without any weight."""
     x = np.random.default_rng(0).normal(size=12)
-    f = pd.DataFrame({"x": x, "t": [0] + [1] * 11, "y": x})
-    q = cf.ATE("t", "y", (1, 0), population="overlap")
+    data = cf.CausalData(pd.DataFrame({"x": x, "t": [0] + [1] * 11, "y": x}), "t", "y", ["x"])
+    ipw = IPW(propensity_model=DummyClassifier(strategy="most_frequent"), n_folds=1)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        res = IPW(n_folds=2, random_state=0).fit(cf.CausalData(f, treatment="t", covariates=["x"])).estimate(q)
+        res = ipw.fit(data).estimate(cf.ATE("t", "y", (1, 0), population="overlap"))
     assert np.isnan(res.estimate) and res.diagnostics["uncertainty"].status.value == "fail"
