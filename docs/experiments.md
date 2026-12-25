@@ -265,7 +265,10 @@ The formula is the test `CampaignEstimator` runs: a Wald test with unpooled
 (HC2) variances, `Var = deff (1 - R2) (v0 / (n h) + v1 / (n (1 - h)))` per
 arm, `v = mu (1 - mu)` for rates. MDE and size are solved exactly (for rates
 the variance depends on the effect). `method="simulate"` instead runs the
-estimator on simulated tests.
+estimator on simulated tests. For a mean or a ratio it takes one standard
+deviation for both groups: an effect that multiplies amounts, such as +4% on
+every fee, also raises the spread, and the true power is a little lower (77%
+instead of 79% in one benchmark plan).
 
 **With contacted holdouts**, `power(plan, estimand="rollout")` plans for the
 rollout effect. Its interval spans a range of responses, so its power is that
@@ -365,6 +368,19 @@ Three habits that make such tests go wrong, and what `ABTest` does instead:
 | "Complaints did not rise significantly, so it is safe" | A small test finds nothing, so it passes harmful variants | A guardrail needs a margin, and the variant has to show that any harm is smaller |
 | Compare fees per transaction, treating each transaction as independent | Customers were randomised, not transactions: false alarms far above 5% | `Ratio` uses each customer's contribution (the delta method) |
 
+**On a real test.** Hillstrom's e-mail test put 64,000 customers of a clothing
+shop at random into three groups: no e-mail, a men's e-mail or a women's e-mail.
+Primary metric: visits. Guardrail: spend per customer may fall by at most 10%.
+
+| Variant | Visits | Distance of spend from the largest accepted loss | Verdict |
+|---|---|---|---|
+| men's e-mail | +7.7 points (7.0 to 8.3) | +$0.77 per customer (0.48 to 1.05) | go |
+| women's e-mail | +4.5 points (3.9 to 5.2) | +$0.42 (0.17 to 0.68) | go |
+
+The verdict adds that spend rests on few buyers. Code:
+[public.py](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/ab_tests/public.py);
+result: [hillstrom.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/ab_tests/hillstrom.md).
+
 Options, assumptions and failure modes, and how to plan such a test, are in the
 [README of `experiments`](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/experiments/README.md#abtest-one-control-any-variants-several-metrics).
 The reasoning is in [the design](design.md), Section 10.13. Ratio metrics,
@@ -414,6 +430,31 @@ Full results: [simulation](https://github.com/calvinnguyen8k/causal-finder/blob/
 [recheck of the miss](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/leaky_holdouts/simulation-recheck.md),
 [Hillstrom](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/leaky_holdouts/hillstrom.md), [Criteo](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/leaky_holdouts/criteo.md),
 [planner](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/leaky_holdouts/planner.md).
+
+`ABTest` (`benchmarks/ab_tests`), against pass marks fixed before the runs, with
+10,000 tests in each of 27 simulated worlds that count for the marks:
+
+| Question | Result | Mark |
+|---|---|---|
+| Do the 95% intervals cover the truth? | in 94.2% to 95.7% of tests, over 766 intervals | 93.5% to 96.5%: passed |
+| Any false primary finding; false share of secondary findings and segments | at most 4.9%; at most 5.1% | 5.7%: passed |
+| Does a guardrail hold for a variant exactly at the margin? | in at most 2.6%; "no significant harm" passes the same variants in up to 61% | 3.0%: passed |
+| Any wrong "go" | in at most 2.5%; by habit (any metric with p < 0.05 and nothing significantly worse) in up to 90% | 5%: passed |
+| Does `power()` agree with the simulated rate, 12 plans? | up to 4.5 Monte Carlo errors off | 3: **missed** |
+| Same numbers as statsmodels and tea-tasting | to 8e-12 | 1e-8: passed |
+| False differences between random halves of Hillstrom's customers without an e-mail | 4.7% (visits), 5.4% (spend), 5.3% (spend per visit) | 4% to 6%: passed |
+
+The missed mark: for ratio metrics with an effect of 4%, `power()` promised up to
+1.8 points too much (78.9% against 77.1%). It plans with the same spread in both
+groups, but an effect that multiplies every amount also raises the spread. Add a
+few percent to the sample size if you expect that. Mark 1 leaves out metrics whose
+`relative_error` check warned in most tests (56 of 439), such as very rare events:
+at a rate of 0.1%, intervals for the lift covered in only 89%. Treating
+transactions as independent gave false alarms in 43% to 45% of tests, and
+stopping at the first "go" of ten looks a wrong "go" in 11%: `ABTest` is for one
+analysis at the planned end. Full results:
+[simulation](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/ab_tests/simulation.md), [planner](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/ab_tests/planner.md),
+[arithmetic](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/ab_tests/arithmetic.md), [Hillstrom](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/ab_tests/hillstrom.md).
 
 Power (tests/test_power.py):
 

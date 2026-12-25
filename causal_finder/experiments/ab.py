@@ -722,7 +722,7 @@ class ABTest(Estimator):
                 half = 0.0
                 for x, y, dof in spreads:
                     x = weight**2 * x
-                    q = stats.t(dof or self._dof(x, y, v)).ppf(0.5 + level / 2)
+                    q = stats.t.ppf(0.5 + level / 2, dof or self._dof(x, y, v))
                     half = np.maximum(half, q * np.sqrt(x + y))
                 lo, hi = distance - half, distance + half
                 # Without spread in a group, its error is not known: too little to call anything safe.
@@ -902,7 +902,7 @@ class ABTest(Estimator):
 
     def _effect(self, idx: tuple[int, ...], v: int, level: float | None = None) -> dict[str, float]:
         a, va, b, vb = self._compare(idx, v)
-        q = stats.t(self._dof(va, vb, v)).ppf(0.5 + (self.level if level is None else level) / 2)
+        q = stats.t.ppf(0.5 + (self.level if level is None else level) / 2, self._dof(va, vb, v))
         est, se = b - a, float(np.sqrt(va + vb))
         lift = lift_se = float("nan")
         if a != 0:
@@ -924,7 +924,7 @@ class ABTest(Estimator):
         """The larger p-value of Welch's t test and Student's, which assumes equal spread."""
         if not va + vb > 0:
             return float("nan")
-        return max(float(2 * stats.t(dof).sf(abs(difference) / se)) for se, dof in self._tests(va, vb, v, n_coef))
+        return max(float(2 * stats.t.sf(abs(difference) / se, dof)) for se, dof in self._tests(va, vb, v, n_coef))
 
     def _tests(self, va: float, vb: float, v: int, n_coef: int | None = None) -> list[tuple[float, float]]:
         """Standard error and degrees of freedom of Welch's and of Student's t test."""

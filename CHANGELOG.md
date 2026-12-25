@@ -22,6 +22,10 @@
   Benjamini-Yekutieli adjusted p-values.
 - `cf.simulate.worlds.ab_test`: a simulated A/B test with exactly known effects
   on rates, counts, amounts and a ratio, overall and per region.
+- `benchmarks/ab_tests`: evidence for `ABTest`. With 10,000 tests per simulated
+  world, 95% intervals covered the truth in 94.2% to 95.7%, and a wrong "go" came
+  in at most 2.5%. Six of seven pass marks passed. `power()` missed its mark: up
+  to 1.8 points too optimistic for ratio metrics with an effect of 4%.
 
 ### Fixed
 - Columns with very large values (a balance in a currency with large numbers, a
