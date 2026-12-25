@@ -117,8 +117,6 @@ class SCM:
     # ------------------------------------------------------------------ interventions
     def _encode(self, node: str, value: Any) -> Any:
         spec = self.specs[node]
-        if spec.kind is VarKind.BINARY and not np.isin(value, (0, 1)).all():
-            raise ValueError(f"{node} is binary: its values are 0 and 1")
         if spec.levels is None or spec.kind is VarKind.BINARY:
             return value
         lv = {v: i for i, v in enumerate(spec.levels)}
@@ -139,6 +137,8 @@ class SCM:
         self._check_nodes(a)
         iv = dict(self.interventions)
         for k, v in a.items():
+            if self.specs[k].kind is VarKind.BINARY and not np.isin(v, (0, 1)).all():
+                raise ValueError(f"{k} is binary: its values are 0 and 1")
             iv[k] = Set(self._encode(k, v))
         return self._copy(interventions=iv)
 

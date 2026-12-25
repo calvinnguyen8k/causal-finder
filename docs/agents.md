@@ -118,8 +118,8 @@ randomised unit:
   and this check warns. Use a two-stage design with untreated clusters.
 - `variance`: which variance was used, and its warnings. It warns when the
   residuals keep less than 70% of the errors' variance.
-- `identification` (regression): effects that the data do not identify, or that
-  a single cluster identifies.
+  With clusters, it names the effects that a single cluster carries (no error).
+- `identification` (regression): effects that the data do not identify.
 
 ## What the checks show
 

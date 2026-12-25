@@ -73,7 +73,20 @@ def test_one_cluster_that_alone_identifies_an_effect_gives_no_standard_error():
 
     res = ExposureRegression(Mixed(n=160, p=0.5)).fit(network_data(adj, t, y)).estimate()
     assert np.isfinite(res.estimate["direct"]) and np.isnan(res.uncertainty.se["direct"])
-    assert res.diagnostics["identification"].status.value == "warn"
+    assert "one cluster alone carries direct" in res.diagnostics["variance"].message
+
+
+def test_one_treated_cluster_is_named_as_the_reason_for_no_standard_error():
+    adj, blocks = stochastic_block([5] * 30, 1.0, 0.0, random_state=0)
+    t = (blocks == 0).astype(int)
+    data = network_data(adj, t, t + np.random.default_rng(0).normal(size=150))
+    design = ClusterRandomization(clusters=blocks, p=0.5)
+    q = cf.NetworkEffects("t", "y", saturation=1.0, baseline=0.0)
+    for est in (HajekExposure(design, n_draws=300), ExposureRegression(design)):
+        res = est.fit(data).estimate(q)
+        assert np.isfinite(res.estimate["total"]) and np.isnan(res.uncertainty.se["total"])
+        check = res.diagnostics["variance"]
+        assert check.status.value == "warn" and "total" in check.message.split("carries")[1]
 
 
 @pytest.mark.parametrize("network", ["star", "complete"])
@@ -229,6 +242,9 @@ def test_a_binary_variable_is_set_to_0_or_1():
     with pytest.raises(ValueError, match="binary"):
         scm.do(t=0.5)
     assert scm.do(t=np.array([0, 1, True])).sample(3, 0)["t"].tolist() == [0, 1, 1]
+    noise = scm.sample_noise(3, 0)
+    held = scm.cut("t", "y", 0.5).evaluate(noise)["y"] - scm.cut("t", "y", 0).evaluate(noise)["y"]
+    assert held == pytest.approx([0.5] * 3)  # y sees t held at its mean; t itself is not set
 
 
 def test_grid_width_is_positive():

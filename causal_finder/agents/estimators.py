@@ -215,7 +215,7 @@ class _NetworkEstimator(Estimator):
         """The standard error for a variance whose residuals keep only ``share`` of the errors' variance."""
         return float(np.sqrt(var / share)) if share >= NO_ERROR_SHARE else float("nan")
 
-    def _variance_check(self, shares: dict[str, float]) -> Check:
+    def _variance_check(self, shares: dict[str, float], unknown: list[str]) -> Check:
         if not self.clustered_:
             worst = min(shares.values())
             msg = "units are dependent when their neighbourhoods share a randomised unit (distance <= 2)"
@@ -237,7 +237,7 @@ class _NetworkEstimator(Estimator):
                 threshold={"residual_share": INDEPENDENT_SHARE},
                 message=msg,
             )
-        warn = self.cross_share_ > CROSS_SHARE or self.n_blocks_ < MIN_CLUSTERS
+        warn = self.cross_share_ > CROSS_SHARE or self.n_blocks_ < MIN_CLUSTERS or bool(unknown)
         msg = (
             f"leave-one-cluster-out jackknife over {self.n_blocks_} clusters; "
             f"{self.cross_share_:.1%} of edges join different clusters"
@@ -246,6 +246,8 @@ class _NetworkEstimator(Estimator):
             msg += "; dependence across clusters is ignored, so intervals may be too narrow"
         if self.n_blocks_ < MIN_CLUSTERS:
             msg += f"; with fewer than {MIN_CLUSTERS} clusters intervals are unreliable"
+        if unknown:
+            msg += f"; one cluster alone carries {', '.join(unknown)}: no standard error can be given"
         return Check(
             "variance",
             "warn" if warn else "pass",
@@ -260,8 +262,9 @@ class _NetworkEstimator(Estimator):
         return float(np.sqrt((G - 1) / G * np.sum((reps - reps.mean()) ** 2)))
 
     def _result(self, query, est: dict, se: dict, means: pd.DataFrame, checks, assumptions, kind: str, shares: dict):
-        checks = [*checks, self._variance_check(shares)]
         se = {k: v if np.isfinite(est[k]) else float("nan") for k, v in se.items()}
+        unknown = [k for k in EFFECTS if np.isfinite(est[k]) and np.isnan(se[k])]
+        checks = [*checks, self._variance_check(shares, unknown)]
         if self.clustered_:
             kind = "cluster jackknife"
         diag = Diagnostics()
@@ -573,16 +576,11 @@ class ExposureRegression(_NetworkEstimator):
             [{"own_treatment": k[0], "allocation": k[1], "mean": self._contrast(self._mean_coef(*k))[0]} for k in keys]
         )
         lost = [k for k in EFFECTS if np.isnan(est[k])]
-        status = "fail" if lost else "pass"
-        shaky = [k for k in EFFECTS if np.isnan(se[k])] if self.clustered_ and not lost else []
         if lost:
             told = (
                 f"the data do not identify: {', '.join(lost)}; own treatment and the neighbours' treated share do not "
                 "vary separately (or not at all). A two-stage design, or links between clusters, would"
             )
-        elif shaky:
-            status = "warn"
-            told = f"one cluster alone identifies: {', '.join(shaky)}; no standard error can be given"
         else:
             told = "own treatment and the neighbours' treated share vary separately enough for every effect"
         g = self.X_[:, 2]
@@ -596,7 +594,7 @@ class ExposureRegression(_NetworkEstimator):
                 else "an allocation lies outside the observed shares of treated neighbours; the linear model "
                 "extrapolates",
             ),
-            Check("identification", status, {"effects": lost + shaky}, message=told),
+            Check("identification", "fail" if lost else "pass", {"not_identified": lost}, message=told),
         ]
         assumptions = self._assumptions("share of treated neighbours, linear") + [
             Assumption("the outcome is linear in the share of treated neighbours", testable=True, status="assumed")
