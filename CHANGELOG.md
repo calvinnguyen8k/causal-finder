@@ -110,7 +110,9 @@
 - An arm with one customer in each group tells nothing about its spread. With
   `cov_type="HC1"` or `"HC0"`, `CampaignEstimator` still gave the difference between
   such an arm and another a finite interval, and its rollout interval came back
-  with its ends reversed. Both are NaN now, as with the default.
+  with its ends reversed. Both are NaN now, as with the default. `verdict()`, which
+  stopped with an error or blamed the contact records for such an arm, says "cannot
+  say: too few customers".
 - `IPW` and `AIPW` stopped with a division error when every unit of an arm had
   weight 0, for the overlap-weighted effect, the ATT or the ATC. The estimate is
   now NaN and the `uncertainty` check fails, and `sensitivity()` says that there is

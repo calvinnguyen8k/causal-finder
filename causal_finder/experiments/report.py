@@ -325,6 +325,8 @@ def _answer(result, table, fmt: _Fmt, outcome: str, words: str, better: str) -> 
                     f"{fmt.between(lo, hi)} (estimate {fmt.effect(me['estimate'])}); for this outcome that "
                     f"favours the {favours} arm's targeting."
                 )
+            elif not (np.isfinite(lo) and np.isfinite(hi)):
+                body = f"the estimate is {fmt.effect(me['estimate'])}, without an interval (see the checks)."
             else:
                 body = (
                     f"the model effect is {fmt.between_signed(lo, hi)} (estimate {fmt.effect(me['estimate'])}); "

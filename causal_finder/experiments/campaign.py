@@ -131,7 +131,7 @@ class CampaignResult(Result):
           zero (for the rollout effect, over the whole stated range);
         - ``"cannot say: too few customers"``: the interval includes zero
           even when contacted holdouts are taken to have responded like the
-          others;
+          others, or a group is too small for an interval;
         - ``"cannot say: depends on the contacted holdouts"``: it includes
           zero only for some of the stated responses or record errors;
         - ``"do not use"``: the holdout share differs from the plan, holdout
@@ -159,7 +159,7 @@ class CampaignResult(Result):
             r = self.rollout.loc[f"{name}, rollout"] if rolled else self.estimate.loc[f"{name}, ITT"]
             lo, hi = float(r["ci_low"]), float(r["ci_high"])
             at_1 = (float(r["ci_low_at_1"]), float(r["ci_high_at_1"])) if rolled else (lo, hi)
-            if rolled and not np.isfinite([lo, hi]).all():
+            if rolled and np.isinf([lo, hi]).any():
                 why.append("as far as the contact records tell, holdouts may have been contacted as often as the rest")
             elif rolled and r["first_stage_F"] < self.weak_f:
                 why.append("assignment barely changed who was contacted")
@@ -172,6 +172,8 @@ class CampaignResult(Result):
                 favourable = (lo > 0) == (better == "higher")
                 if "clusters" in self.diagnostics and self.diagnostics["clusters"].status == Status.WARN:
                     reason += "; there are few clusters, see the clusters check"
+            elif np.isnan([lo, hi]).any():
+                verdict, reason = "cannot say: too few customers", "too few to know how uncertain the estimate is"
             elif at_1[0] <= 0 <= at_1[1]:
                 verdict, reason = "cannot say: too few customers", "the interval includes zero"
             else:

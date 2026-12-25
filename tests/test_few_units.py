@@ -15,7 +15,7 @@ import causal_finder as cf
 from causal_finder.core.campaign import FactorialCampaign
 from causal_finder.estimation import AIPW, IPW, TwoStageLS, Wald
 from causal_finder.estimation.iv import _side_scale, anderson_rubin, cluster_factors
-from causal_finder.experiments import ABTest, CampaignEstimator, CampaignPlan, Metric, Ratio, power
+from causal_finder.experiments import ABTest, CampaignEstimator, CampaignPlan, Metric, Ratio, power, report
 
 DESIGN = FactorialCampaign("arm", "z", contacted="d", holdout=0, campaign=1, planned_holdout_share=0.5)
 
@@ -816,8 +816,14 @@ def test_arm_with_one_customer_per_group_has_no_error(cov_type):
     contacted = np.where(group == "campaign", 1, np.arange(402) % 10 == 3).astype(int)
     f = pd.DataFrame({"arm": arm, "group": group, "contacted": contacted, "y": contacted + rng.normal(size=402)})
     design = FactorialCampaign("arm", "group", "contacted", reference_arm="a")
-    est = CampaignEstimator(design, cov_type=cov_type, estimands=("itt", "cace", "rollout"))
-    res = est.fit(cf.CausalData(f, outcome="y")).estimate()
+    data = cf.CausalData(f, outcome="y")
+    for estimands in (("itt",), ("itt", "cace", "rollout")):
+        res = CampaignEstimator(design, cov_type=cov_type, estimands=estimands).fit(data).estimate()
+        verdict = res.verdict()["verdict"]
+        assert verdict["campaign effect (b)"] == "adds"
+        assert (verdict[["campaign effect (a)", "model effect (b - a)"]] == "cannot say: too few customers").all()
+        text = report(res).to_markdown()
+        assert "too few to know how uncertain the estimate is" in text and "between n/a" not in text
     t = res.estimate
     alone = t.loc[["campaign effect (a), ITT", "campaign effect (a), rollout"]]
     between = t.loc[[f"model effect (b - a), {e}" for e in ("ITT", "CACE", "rollout")]]
