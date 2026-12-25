@@ -940,13 +940,13 @@ def test_few_events_with_a_weak_first_stage():
     res = few(frame)
     assert res.diagnostics["first_stage[a]"].status.value == "warn"
     # the Anderson-Rubin set is the effects whose test, with the wider error of the outcome, does not reject
-    w, row = res.diagnostics["few_events[a]"].value["wider"], res.row("campaign effect (a), CACE")
+    row, itt = (res.row(f"campaign effect (a), {q}") for q in ("CACE", "ITT"))
     a = frame[frame["arm"] == "a"]
     for limit in (row["ci_low"], row["ci_high"]):
-        z = a["z"] == 1
-        u, wide = a["y"] - limit * a["d"], w * a["y"] - limit * a["d"]
-        gap, error = u[z].mean() - u[~z].mean(), np.sqrt(wide[z].var() / z.sum() + wide[~z].var() / (~z).sum())
-        assert abs(gap) / error == pytest.approx(stats.t.ppf(0.975, 199), rel=1e-3)
+        z, u = a["z"] == 1, a["y"] - limit * a["d"]
+        own, more = (v[z].var() / z.sum() + v[~z].var() / (~z).sum() for v in (u, a["y"]))
+        error = np.sqrt(own + itt["se"] ** 2 - more)
+        assert abs(u[z].mean() - u[~z].mean()) / error == pytest.approx(stats.t.ppf(0.975, 199), rel=1e-3)
 
 
 def test_repeated_rows_are_not_more_events():
@@ -961,7 +961,7 @@ def test_repeated_rows_are_not_more_events():
 def test_equal_groups_need_no_wider_errors():
     res = few(counted(*((arm, z, 137, [1, 13][z], 137 * z) for arm in "ab" for z in (0, 1))))
     check = res.diagnostics["few_events[a]"]
-    assert check.status.value == "pass" and check.value["wider"] == 1
+    assert check.status.value == "pass" and check.value["wider"] == pytest.approx(1)
 
 
 def test_nobody_converted():
@@ -1010,3 +1010,34 @@ def test_groups_that_differ_completely():
     res = few(counted(*((arm, z, [1_000, 5_000][z], 5_000 * z, 5_000 * z) for arm in "ab" for z in (0, 1))))
     assert res.row("campaign effect (a), ITT")["ci_low"] == pytest.approx(1)
     assert res.verdict().loc["campaign effect (a)", "verdict"] == "adds"
+
+
+def test_few_events_and_many_covariates():
+    """The slopes shrink the holdouts' residuals, which the errors already allow for: not a second time."""
+    sizes, errors, estimates = [], [], []
+    for s in range(40):
+        g = np.random.default_rng(s)
+        f = rare(s, 40, 2_000, rates=(0.3, 0.3)).assign(**{f"x{j}": g.normal(size=4_080) for j in range(15)})
+        data = cf.CausalData(f, outcome="y", covariates=[f"x{j}" for j in range(15)])
+        res = CampaignEstimator(RARE, adjust="lin", estimands=("itt",)).fit(data).estimate()
+        t = res.estimate.loc[["campaign effect (a), ITT", "campaign effect (b), ITT"]]
+        sizes += [res.diagnostics[f"few_events[{a}]"].value["wider"] for a in "ab"]
+        errors, estimates = errors + [*t["se"]], estimates + [*t["estimate"]]
+    assert np.median(sizes) < 1.05
+    assert np.mean(errors) == pytest.approx(np.std(estimates), rel=0.25)
+
+
+@pytest.mark.parametrize("cov_type", ["HC0", "HC1", "HC2"])
+def test_one_holdout_does_not_make_a_campaign_look_good(cov_type):
+    cells = ((arm, z, [1, 2_000][z], 34 * z, 2_000 * z) for arm in "ab" for z in (0, 1))
+    res = few(counted(*cells), cov_type=cov_type)
+    row = res.row("campaign effect (a), ITT")
+    assert row["se"] == pytest.approx(np.sqrt(0.017 * 0.983 * (1 + 1 / 2_000)), rel=0.01) and row["ci_low"] < 0
+
+
+def test_relative_lift_if_nobody_converted_in_the_campaign():
+    cells = ((arm, z, [2_000, 200][z], [40, 0][z], [0, 200][z]) for arm in "ab" for z in (0, 1))
+    res = few(counted(*cells))
+    lift, itt = (res.row(f"{q} (a), ITT") for q in ("relative lift", "campaign effect"))
+    assert lift["estimate"] == pytest.approx(-1)
+    assert lift["se"] == pytest.approx(np.sqrt(itt["se"] ** 2 - 0.02 * 0.98 / 2_000) / 0.02, rel=0.01)

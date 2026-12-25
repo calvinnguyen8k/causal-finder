@@ -437,7 +437,7 @@ def anderson_rubin(
     cov_type: str = "HC1",
     groups: np.ndarray | None = None,
     dof: float = np.inf,
-    wider: float = 1.0,
+    extra: float = 0.0,
 ) -> ARSet:
     """Robust Anderson-Rubin confidence set for the coefficient on one endogenous ``d``.
 
@@ -452,8 +452,8 @@ def anderson_rubin(
     For other instruments the covariance comes from the clusters' residuals
     under the tested ``b0``, because the residuals of the regression itself
     are too small when a few clusters decide the fit. Covariates that vary
-    only between clusters take a degree of freedom each. ``wider`` multiplies
-    the errors of ``y``, for a reason the rows do not show.
+    only between clusters take a degree of freedom each. ``extra`` is
+    more variance of the instruments' coefficients on ``y`` than the rows show.
     The test statistic is a ratio of quadratics in ``b0``: the set is solved
     exactly for one instrument and by root finding for several.
     """
@@ -481,7 +481,7 @@ def anderson_rubin(
     Zf, B = orthonormal(Zf)
     B = B[:m]
     a, b = B @ (Zf.T @ y), B @ (Zf.T @ d)
-    uy = wider * (y - Zf @ (Zf.T @ y))
+    uy = y - Zf @ (Zf.T @ y)
     ud = d - Zf @ (Zf.T @ d)
 
     def meat_cov(u1, u2):
@@ -503,7 +503,7 @@ def anderson_rubin(
             # then all contain its error. The estimate does not depend on that fit, so large clusters weigh less in it
             light = np.bincount(codes)[codes, None] ** -0.25
             fitted = W @ least_squares(light * W, light * np.column_stack([y, d]))
-            u = [np.sqrt(G / free) * w * (v - f) for v, f, w in zip((y, d), fitted.T, (wider, 1.0), strict=True)]
+            u = [np.sqrt(G / free) * (v - f) for v, f in zip((y, d), fitted.T, strict=True)]
             c = free * c / (dof + c)  # the same test, for a covariance that is not centred on the estimate
         else:
             u = np.array([uy, ud]) * side[0]
@@ -519,6 +519,7 @@ def anderson_rubin(
     else:
         Vyy, Vdd = meat_cov(uy, uy), meat_cov(ud, ud)
         Vyd = meat_cov(uy, ud)
+    Vyy = Vyy + extra * np.eye(m)
     Vyd = (Vyd + Vyd.T) / 2
 
     wald = _Wald(B, Zf, groups is not None)
