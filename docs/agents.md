@@ -99,6 +99,8 @@ randomised unit:
   network, or when few customers carry an estimate, the residuals are clearly
   smaller than the errors, so the variance is divided by the share they would
   keep if errors were independent. Below 10% there is no standard error (NaN).
+  If the variance comes out negative, independent customers are assumed and the
+  check warns.
 - Cluster designs: a leave-one-cluster-out jackknife. The dependency-graph
   version ran about 10% too narrow with 25 clusters; the jackknife allows for
   the small number of clusters.

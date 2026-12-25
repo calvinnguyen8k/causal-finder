@@ -218,7 +218,7 @@ class _NetworkEstimator(Estimator):
         """
         return float(np.sqrt(var / min(share, 1.0))) if share >= NO_ERROR_SHARE else float("nan")
 
-    def _variance_check(self, shares: dict[str, float], unknown: list[str]) -> Check:
+    def _variance_check(self, shares: dict[str, float], unknown: list[str], negative: list[str]) -> Check:
         if not self.clustered_:
             worst = min(shares.values())
             msg = "units are dependent when their neighbourhoods share a randomised unit (distance <= 2)"
@@ -233,9 +233,11 @@ class _NetworkEstimator(Estimator):
                         else "standard errors are widened for it, but intervals are unreliable"
                     )
                 )
+            if negative:
+                msg += f"; that variance came out negative for {', '.join(negative)}, so independent units were assumed"
             return Check(
                 "variance",
-                "warn" if worst < INDEPENDENT_SHARE else "pass",
+                "warn" if worst < INDEPENDENT_SHARE or negative else "pass",
                 {"method": "dependency graph", "blocks": self.n_blocks_, "residual_share": worst},
                 threshold={"residual_share": INDEPENDENT_SHARE},
                 message=msg,
@@ -264,10 +266,12 @@ class _NetworkEstimator(Estimator):
         G = len(reps)
         return float(np.sqrt((G - 1) / G * np.sum((reps - reps.mean()) ** 2)))
 
-    def _result(self, query, est: dict, se: dict, means: pd.DataFrame, checks, assumptions, kind: str, shares: dict):
+    def _result(
+        self, query, est: dict, se: dict, means: pd.DataFrame, checks, assumptions, kind: str, shares: dict, negative=()
+    ):
         se = {k: v if np.isfinite(est[k]) else float("nan") for k, v in se.items()}
         unknown = [k for k in EFFECTS if np.isfinite(est[k]) and np.isnan(se[k])]
-        checks = [*checks, self._variance_check(shares, unknown)]
+        checks = [*checks, self._variance_check(shares, unknown, list(negative))]
         if self.clustered_:
             kind = "cluster jackknife"
         diag = Diagnostics()
@@ -362,7 +366,7 @@ class HajekExposure(_NetworkEstimator):
             rest = A.sum() - A
             alone = rest <= 1e-12 * A.sum()  # one cluster holds every unit of this mean: no jackknife
             info["reps"] = np.where(alone, np.nan, (AY.sum() - AY) / np.where(alone, 1.0, rest))
-        info["weights"] = a
+        info["weights"], info["target"] = a, target
         return m + centre, psi, info
 
     def _residual_share(self, coef: dict, infos: dict, dep: sparse.csr_matrix) -> float:
@@ -388,10 +392,13 @@ class HajekExposure(_NetworkEstimator):
         means, psis_m, infos = {}, {}, {}
         for key in keys:
             means[key], psis_m[key], infos[key] = self._mean(*key)
-        est, se, shares = {}, {}, {}
+        est, se, shares, same, negative = {}, {}, {}, [], []
         n = self.n_
         for name, c in coefs.items():
             est[name] = sum(v * means[k] for k, v in c.items())
+            if np.isfinite(est[name]) and self._same_units(c, infos):
+                est[name] = float("nan")
+                same.append(name)
             if not c or not np.isfinite(est[name]):  # nothing to compare, or a mean that cannot be estimated
                 se[name], shares[name] = 0.0, 1.0
                 continue
@@ -399,18 +406,18 @@ class HajekExposure(_NetworkEstimator):
                 se[name] = self._jackknife_se(sum(v * infos[k]["reps"] for k, v in c.items()))
             else:
                 psi = sum(v * psis_m[k] for k, v in c.items())
-                dep = self.dep_
-                var = _quad(dep, psi) / n**2
-                if var < 0:  # the dependency pattern is not positive semi-definite; fall back to independence
-                    dep = sparse.identity(n, format="csr")
-                    var = _quad(dep, psi) / n**2
-                shares[name] = self._residual_share(c, infos, dep)
-                se[name] = self._widened(var, shares[name])
-        checks = self._overlap_checks(infos)
+                shares[name] = share = self._residual_share(c, infos, self.dep_)
+                var = _quad(self.dep_, psi) / n**2
+                if var < 0 and share >= NO_ERROR_SHARE:  # the pattern is not positive semi-definite: use independence
+                    alone = sparse.identity(n, format="csr")
+                    var, share = _quad(alone, psi) / n**2, self._residual_share(c, infos, alone)
+                    negative.append(name)
+                se[name] = self._widened(var, share)
+        checks = self._overlap_checks(infos, same)
         table = pd.DataFrame(
             [
                 {"own_treatment": k[0], "allocation": k[1], "mean": means[k]}
-                | {a: b for a, b in infos[k].items() if a not in ("reps", "weights")}
+                | {a: b for a, b in infos[k].items() if a not in ("reps", "weights", "target")}
                 for k in keys
             ]
         )
@@ -423,9 +430,22 @@ class HajekExposure(_NetworkEstimator):
             self._assumptions(self.mapping_.describe()),
             "design-based (dependency graph)",
             shares,
+            negative,
         )
 
-    def _overlap_checks(self, infos: dict) -> list[Check]:
+    def _same_units(self, coef: dict, infos: dict) -> bool:
+        """True if an effect compares the same units with the same weights although the allocations differ.
+
+        For example, when every untreated unit has the same number of treated neighbours: nothing is learnt about
+        others. With allocations that give every unit the same exposure (no neighbours), the effect is 0 instead.
+        """
+        ks = list(coef)
+        if len(ks) < 2 or all(np.allclose(infos[k]["target"], infos[ks[0]]["target"]) for k in ks):
+            return False
+        U = np.column_stack([coef[k] * infos[k]["weights"] / infos[k]["weights"].sum() for k in ks])
+        return bool(np.linalg.norm(U.sum(axis=1)) <= 1e-9 * np.linalg.norm(U))
+
+    def _overlap_checks(self, infos: dict, same: list[str]) -> list[Check]:
         worst_unsup = max(v["unsupported_target_mass"] for v in infos.values())
         empty = [k for k, v in infos.items() if v["ess"] == 0]
         ess_ratio = min((v["ess"] / v["n_arm"]) if v["n_arm"] else 0.0 for v in infos.values())
@@ -437,6 +457,12 @@ class HajekExposure(_NetworkEstimator):
                     f"no unit has an exposure the target allocation gives for {sorted(empty)} (own treatment, "
                     "allocation); that mean cannot be estimated from this design"
                 ),
+            )
+        elif same:
+            status = "fail"
+            msg = (
+                f"every unit that counts for {', '.join(same)} has the same exposure under this draw, so the data say "
+                "nothing about another allocation"
             )
         elif worst_unsup > UNSUPPORTED_SHARE:
             status, msg = (

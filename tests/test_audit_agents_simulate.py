@@ -103,6 +103,37 @@ def test_no_standard_error_when_every_unit_depends_on_every_other(network):
     assert "no standard error" in res.diagnostics["variance"].message
 
 
+def test_dense_networks_give_no_finite_error_by_chance():
+    # the dependency-graph variance is often negative here, and was then replaced by the one for independent units
+    adj, design = erdos_renyi(40, mean_degree=8, random_state=0), Bernoulli(n=40, p=0.5)
+    q = cf.NetworkEffects("t", "y", saturation=0.5, baseline=0.25)
+    est, negative = HajekExposure(design), 0
+    for r in range(60):
+        t = np.asarray(design.draw(r).treatment)
+        res = est.fit(network_data(adj, t, t + np.random.default_rng(r).normal(size=40))).estimate(q)
+        check = res.diagnostics["variance"]
+        if check.value["residual_share"] < 0.1:
+            assert res.uncertainty.se.isna().any()
+        if "negative" in check.message:
+            negative += 1
+            assert check.status.value == "warn"
+    assert negative > 0
+
+
+def test_untreated_units_that_all_look_alike_say_nothing_about_spillover():
+    n, design = 60, Bernoulli(n=60, p=0.5)
+    adj = sparse.csr_matrix(1 - np.eye(n))
+    t = np.asarray(design.draw(0).treatment)
+    q = cf.NetworkEffects("t", "y", saturation=0.5, baseline=0.25)
+    data = network_data(adj, t, t + shares(adj, t) + np.random.default_rng(0).normal(size=n))
+    res = HajekExposure(design).fit(data).estimate(q)
+    assert np.isnan(res.estimate["spillover"]) and np.isnan(res.uncertainty.se["spillover"])  # was 0 with error 0
+    assert res.diagnostics["network_overlap"].status.value == "fail"
+    alone = network_data(sparse.csr_matrix((n, n)), t, t + np.random.default_rng(0).normal(size=n))
+    res = HajekExposure(design).fit(alone).estimate(q)
+    assert res.estimate["spillover"] == 0 and res.diagnostics["network_overlap"].status.value == "pass"
+
+
 def test_no_standard_error_for_a_mean_of_one_unit():
     n = 100
     t = np.zeros(n, dtype=int)
