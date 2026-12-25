@@ -22,6 +22,10 @@
   Benjamini-Yekutieli adjusted p-values.
 - `cf.simulate.worlds.ab_test`: a simulated A/B test with exactly known effects
   on rates, counts, amounts and a ratio, overall and per region.
+- `benchmarks/ab_tests`: evidence for `ABTest`. With 10,000 tests per simulated
+  world, 95% intervals covered the truth in 94.2% to 95.7%, and a wrong "go" came
+  in at most 2.5%. Six of seven pass marks passed. `power()` missed its mark: up
+  to 1.8 points too optimistic for ratio metrics with an effect of 4%.
 
 ### Fixed
 - Columns with very large values (a balance in a currency with large numbers, a
@@ -103,6 +107,18 @@
   error in `CampaignEstimator` and `TwoStageLS`: they were taken for one cluster.
   With 6 branches per group and 4 covariates of branches, the ITT's 95% interval
   with `adjust="lin"` held the truth in 48% of 200 simulated tests, now in 99%.
+- An arm with one customer in each group tells nothing about its spread. With
+  `cov_type="HC1"` or `"HC0"`, `CampaignEstimator` still gave the difference between
+  such an arm and another a finite interval, and its rollout interval came back
+  with its ends reversed. Both are NaN now, as with the default. `verdict()`, which
+  stopped with an error or blamed the contact records for such an arm, says "cannot
+  say: too few customers".
+- `IPW` and `AIPW` stopped with "Weights sum to zero" when every unit of an arm had
+  weight 0, for the overlap-weighted effect, the ATT or the ATC. The message now
+  says why and what to do. Messages about integer arms say `arm 1`, not
+  `arm np.int64(1)`.
+- `refute()` called it a failed refutation when the estimator gave no estimate. That
+  is an error now, and refits without an estimate are left out and counted.
 - `CampaignResult.mde()` and the report use the t distribution too (new:
   `CampaignResult.dof`): with 3 clusters per group, the effect they gave for 80%
   power was found in 28% of simulated tests.

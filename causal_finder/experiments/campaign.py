@@ -131,7 +131,7 @@ class CampaignResult(Result):
           zero (for the rollout effect, over the whole stated range);
         - ``"cannot say: too few customers"``: the interval includes zero
           even when contacted holdouts are taken to have responded like the
-          others;
+          others, or a group is too small for an interval;
         - ``"cannot say: depends on the contacted holdouts"``: it includes
           zero only for some of the stated responses or record errors;
         - ``"do not use"``: the holdout share differs from the plan, holdout
@@ -159,7 +159,7 @@ class CampaignResult(Result):
             r = self.rollout.loc[f"{name}, rollout"] if rolled else self.estimate.loc[f"{name}, ITT"]
             lo, hi = float(r["ci_low"]), float(r["ci_high"])
             at_1 = (float(r["ci_low_at_1"]), float(r["ci_high_at_1"])) if rolled else (lo, hi)
-            if rolled and not np.isfinite([lo, hi]).all():
+            if rolled and np.isinf([lo, hi]).any():
                 why.append("as far as the contact records tell, holdouts may have been contacted as often as the rest")
             elif rolled and r["first_stage_F"] < self.weak_f:
                 why.append("assignment barely changed who was contacted")
@@ -172,6 +172,8 @@ class CampaignResult(Result):
                 favourable = (lo > 0) == (better == "higher")
                 if "clusters" in self.diagnostics and self.diagnostics["clusters"].status == Status.WARN:
                     reason += "; there are few clusters, see the clusters check"
+            elif np.isnan([lo, hi]).any():
+                verdict, reason = "cannot say: too few customers", "too few to know how uncertain the estimate is"
             elif at_1[0] <= 0 <= at_1[1]:
                 verdict, reason = "cannot say: too few customers", "the interval includes zero"
             else:
@@ -443,15 +445,14 @@ class CampaignEstimator(Estimator):
         group with no more customers than coefficients then has no residuals:
         it borrows the other group's spread (see ``hc2``) and does not count.
         With clusters, only covariates that vary between them count, and
-        clusters of unequal size count as fewer.
+        clusters of unequal size count as fewer. NaN if an arm has no group that counts.
         """
         slopes = slopes or self.groups_ is not None
-        dof = [
-            max(self.free_[cell] * left, 1.0)
-            for cell, k in self.units_.items()
-            if cell[0] in arms and k > 1 and (left := 1 - self.slopes_[cell] * slopes / (k - 1)) > 0
-        ]
-        return min(dof, default=np.nan)
+        dof = {arm: np.nan for arm in arms}
+        for cell, k in self.units_.items():
+            if cell[0] in arms and k > 1 and (left := 1 - self.slopes_[cell] * slopes / (k - 1)) > 0:
+                dof[cell[0]] = np.fmin(dof[cell[0]], max(self.free_[cell] * left, 1.0))
+        return float(np.min(list(dof.values())))
 
     def _scale(self, slopes: bool) -> np.ndarray | None:
         """With clusters: what makes each residual count its group's clusters, less the coefficients they tell."""
@@ -468,7 +469,7 @@ class CampaignEstimator(Estimator):
         return self._t(self._joint_dof(*arms))
 
     def _joint_dof(self, *arms: Any) -> float:
-        return min(self._dof(*arms), self._dof(*arms, slopes=True))
+        return float(np.minimum(self._dof(*arms), self._dof(*arms, slopes=True)))
 
     def _t(self, dof: float) -> float:
         return float(stats.t.ppf(0.5 + self.level / 2, dof))
@@ -549,6 +550,8 @@ class CampaignEstimator(Estimator):
         cace_on, rollout_on = "cace" in tuple(self.estimands), "rollout" in tuple(self.estimands)
 
         def add(name, est, se, dof, estimand, causal, note="", ci=None):
+            if np.isnan(dof):  # an arm without two customers in any group tells nothing about its spread
+                se = np.nan
             half = self._t(dof) * se
             lo, hi = ci if ci is not None else (est - half, est + half)
             rows_out.append(

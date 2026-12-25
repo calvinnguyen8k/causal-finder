@@ -1,17 +1,21 @@
 """Intervals and checks of the campaign and instrument methods with few customers or few clusters in a group."""
 
 import pickle
+import warnings
+from functools import partial
+from itertools import product
 
 import numpy as np
 import pandas as pd
 import pytest
 from scipy import stats
+from sklearn.dummy import DummyClassifier
 
 import causal_finder as cf
 from causal_finder.core.campaign import FactorialCampaign
-from causal_finder.estimation import TwoStageLS, Wald
+from causal_finder.estimation import AIPW, IPW, TwoStageLS, Wald
 from causal_finder.estimation.iv import _side_scale, anderson_rubin, cluster_factors
-from causal_finder.experiments import ABTest, CampaignEstimator, CampaignPlan, Metric, Ratio, power
+from causal_finder.experiments import ABTest, CampaignEstimator, CampaignPlan, Metric, Ratio, power, report
 
 DESIGN = FactorialCampaign("arm", "z", contacted="d", holdout=0, campaign=1, planned_holdout_share=0.5)
 
@@ -801,3 +805,54 @@ def test_contact_in_one_branch_says_nothing_about_who_was_contacted():
         f["d"] = np.where(f["z"] == 1, 1, (c == g.integers(20)) & (g.random(len(c)) < 0.3)).astype(int)
         f["y"] = g.normal(size=len(c))
         assert fit(f, cluster="branch").diagnostics["who_contaminated[a]"].status == "not_run"
+
+
+@pytest.mark.parametrize("cov_type", ["HC2", "HC1"])
+def test_arm_with_one_customer_per_group_has_no_error(cov_type):
+    """Nothing tells its spread, so neither its effects nor its comparison with another arm can have an interval."""
+    rng = np.random.default_rng(0)
+    arm = np.array(["a"] * 2 + ["b"] * 400)
+    group = np.array(["campaign", "holdout"] * 201)
+    contacted = np.where(group == "campaign", 1, np.arange(402) % 10 == 3).astype(int)
+    f = pd.DataFrame({"arm": arm, "group": group, "contacted": contacted, "y": contacted + rng.normal(size=402)})
+    design = FactorialCampaign("arm", "group", "contacted", reference_arm="a")
+    data = cf.CausalData(f, outcome="y")
+    for estimands in (("itt",), ("itt", "cace", "rollout")):
+        res = CampaignEstimator(design, cov_type=cov_type, estimands=estimands).fit(data).estimate()
+        verdict = res.verdict()["verdict"]
+        assert verdict["campaign effect (b)"] == "adds"
+        assert (verdict[["campaign effect (a)", "model effect (b - a)"]] == "cannot say: too few customers").all()
+        text = report(res).to_markdown()
+        assert "too few to know how uncertain the estimate is" in text and "between n/a" not in text
+    unsure = f.assign(contacted=f["contacted"].where(f.index != 1))  # arm a's holdout may have been contacted
+    r = CampaignEstimator(design, cov_type=cov_type, estimands=("itt", "rollout")).fit(
+        cf.CausalData(unsure, outcome="y")
+    )
+    assert r.estimate().verdict().loc["campaign effect (a)", "reason"].startswith("as far as the contact records tell")
+    t = res.estimate
+    alone = t.loc[["campaign effect (a), ITT", "campaign effect (a), rollout"]]
+    between = t.loc[[f"model effect (b - a), {e}" for e in ("ITT", "CACE", "rollout")]]
+    assert pd.concat([alone, between])[["se", "ci_low", "ci_high"]].isna().all().all()
+    unknown = res.rollout.loc[["campaign effect (a), rollout", "model effect (b - a), rollout"]]
+    assert unknown[["se", "ci_low", "ci_high", "ci_low_at_1", "ci_high_at_1"]].isna().all().all()
+    assert np.isfinite(t.loc["campaign effect (b), ITT", ["se", "ci_low", "ci_high"]].astype(float)).all()
+
+
+@pytest.mark.parametrize(
+    ("make", "population"),
+    [
+        *product([IPW, partial(AIPW, outcome_model="linear")], ["overlap", "control", "treated"]),
+        *product([partial(IPW, normalize=False)], ["control", "treated"]),
+    ],
+)
+def test_arm_without_any_weight(make, population):
+    """A propensity model that is certain of the treatment can leave an arm without any weight."""
+    x = np.random.default_rng(0).normal(size=40)
+    t = np.arange(40) % 4 != 0
+    frame = pd.DataFrame({"x": x, "t": (t if population != "treated" else ~t).astype(int), "y": 10 + x})
+    est = make(propensity_model=DummyClassifier(strategy="most_frequent"), n_folds=2)
+    query = cf.ATE("t", "y", (1, 0), population=population)
+    for covariates in (["x"], []):
+        with warnings.catch_warnings(), pytest.raises(ValueError, match="has weight 0"):
+            warnings.simplefilter("ignore")
+            est.fit(cf.CausalData(frame, "t", "y", covariates)).estimate(query)

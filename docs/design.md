@@ -2532,6 +2532,20 @@ details.
   level, so they match the adjusted intervals next to them.
 - The Hillstrom worked example is with the Hillstrom results of part 4.
 
+**Part 4: evidence.** `benchmarks/ab_tests`, results in
+`benchmarks/results/ab_tests`. 281,000 simulated tests in 33 worlds, 12 plans and
+10,000 splits of Hillstrom's customers without an e-mail, seeds from 10,000.
+
+- Marks 1 to 4, 6 and 7 passed. Mark 5 was missed: for ratios with an effect of
+  4%, `power()` is up to 4.5 Monte Carlo errors (1.8 points) too optimistic. It
+  uses one spread for both groups, while an effect that multiplies fees raises
+  the spread by the same 4%. The variant's own spread explains the 1.8 points
+  (a separate check); `power()` has no input for it, so the docs state the limit.
+- Guardrail plans for ratios were within 0.5 Monte Carlo errors.
+- The rules for unequal and few clusters changed after the main run (see Part 1).
+  The two worlds with branches were run again in full; for every other world the
+  first, middle and last 50 tests were repeated and were identical.
+
 ---
 
 ## 11. Roadmap

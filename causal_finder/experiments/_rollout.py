@@ -238,15 +238,12 @@ class RolloutFit:
             return [value(self._tau(a), p1, p0, r) for p1, p0, r in ends]
 
         zero = [(0.0, np.zeros_like(self.theta))]
-        lo, hi, z = np.inf, -np.inf, self._z(arm, ref)
-        for (e1, g1), (e0, g0) in product(every(arm), every(ref) if ref is not None else zero):
-            est, se = e1 - e0, standard_error(g1 - g0, self.V)
-            if np.isfinite(est) and np.isnan(se):
-                return np.nan, np.nan
-            if not np.isfinite(est):
-                return -np.inf, np.inf
-            lo, hi = min(lo, est - z * se), max(hi, est + z * se)
-        return float(lo), float(hi)
+        ends = list(product(every(arm), every(ref) if ref is not None else zero))
+        if not all(np.isfinite(e1 - e0) for (e1, _), (e0, _) in ends):
+            return -np.inf, np.inf
+        est = np.array([e1 - e0 for (e1, _), (e0, _) in ends])
+        half = self._z(arm, ref) * np.array([standard_error(g1 - g0, self.V) for (_, g1), (_, g0) in ends])
+        return float(np.min(est - half)), float(np.max(est + half))  # NaN if an error is not known
 
     def break_even(self, arm: Any, ref: Any) -> float:
         """The response, the same in both arms, at which their rollout effects are equal; NaN if not above 0."""
@@ -288,6 +285,7 @@ class RolloutFit:
         lo, hi = self.envelope(rollout_value, arm, ref)
         free = self.no_assumption_bounds(arm, ref)
         half = self._z(arm, ref) * se
+        se = np.nan if np.isnan(half) else se  # too few customers to know it
         return {
             "estimate": est,
             "se": se,

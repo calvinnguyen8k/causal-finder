@@ -333,16 +333,22 @@ class _CrossFitted(Estimator):
         in_a, in_b = prep.t == a, prep.t == b
         labels = (str(prep.arms[a]), str(prep.arms[b]))
         checks = overlap_checks(ea, eb, in_a, in_b, query.population, self.clip, n_clipped, labels)
+        if query.population == "all":
+            w_a, w_b = 1 / ea[in_a], 1 / eb[in_b]
+        elif query.population == "treated":
+            w_a, w_b = np.ones(in_a.sum()), (ea / eb)[in_b]
+        elif query.population == "control":
+            w_a, w_b = (eb / ea)[in_a], np.ones(in_b.sum())
+        else:
+            wa_all, wb_all = overlap_arm_weights(ea, eb)
+            w_a, w_b = wa_all[in_a], wb_all[in_b]
+        for arm, w in ((prep.arms[a], w_a), (prep.arms[b], w_b)):
+            if not w.sum() > 0:
+                raise ValueError(
+                    f"every unit of arm {arm!r} has weight 0: the propensity model is certain who gets which arm, "
+                    "so there is nobody to compare; use fewer covariates or a simpler propensity model"
+                )
         if prep.X.shape[1]:
-            if query.population == "all":
-                w_a, w_b = 1 / ea[in_a], 1 / eb[in_b]
-            elif query.population == "treated":
-                w_a, w_b = np.ones(in_a.sum()), (ea / eb)[in_b]
-            elif query.population == "control":
-                w_a, w_b = (eb / ea)[in_a], np.ones(in_b.sum())
-            else:
-                wa_all, wb_all = overlap_arm_weights(ea, eb)
-                w_a, w_b = wa_all[in_a], wb_all[in_b]
             smd = standardized_mean_differences(prep.X, prep.feature_names, in_a, in_b, w_a, w_b)
             checks.append(balance_check(smd, "weighted_balance", weighted=True))
             if query.population == "overlap":
