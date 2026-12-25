@@ -1,6 +1,17 @@
 # causal-finder
 
-Find causes, measure effects, simulate what's next.
+**Did your model create more conversions, or just find customers who would convert anyway?**
+
+In 2,000 simulated campaign tests with contaminated holdouts, a targeting model's
+campaign group converted **7.55 percentage points** more often than the rule's.
+Yet its true incremental assignment-effect advantage was **−0.22 points**;
+causal-finder estimated **−0.26 points** on average.
+
+[Run the interactive notebook](https://colab.research.google.com/github/calvinnguyen8k/causal-finder/blob/main/examples/campaign_targeting_paradox.ipynb)
+· [See the benchmark and assumptions](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/campaign_shortcuts.md)
+· [Install](#install)
+
+Install with `pip install causal-finder` (Python 3.11+).
 
 A Python library for the whole causal workflow: simulate data whose causal
 truth is known, discover structure, estimate effects (ATE, CATE, ITE, uplift),
@@ -38,7 +49,7 @@ The tempting comparison is B4 against B2: whose campaign group converted more?
 It can be wrong in both directions. We simulated 2,000 tests of each kind
 below, where the true answer is known:
 
-| If the model picks... | True model effect | B4 − B2 says | causal-finder says |
+| If the model picks... | True assignment-effect advantage (ITT) | B4 − B2 says | causal-finder estimates (ITT) |
 |---|---|---|---|
 | customers the campaign persuades | **+3.3 points** | −0.2 points: a good model looks useless | +3.4 points; the 95% interval contains the truth in 95% of tests |
 | customers who would have bought anyway | **−0.2 points** | +7.5 points: a model that adds nothing looks like a winner in every test | −0.3 points; the 95% interval contains the truth in 94% of tests, and 2% of tests call this model a winner |
