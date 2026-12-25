@@ -1705,7 +1705,7 @@ contact effect is the compliers' effect.
 **Fails when (and says so).**
 - The assumed effect and variance are wrong. They are the largest source of
   error; `from_history` and `power_curve` over the effect are the remedy.
-- Rare outcomes or small cells: warns when a cell expects fewer than 10
+- Rare outcomes or small cells: warns when a cell expects fewer than 30
   events (or non-events) and points to `method="simulate"`.
 - Repeated looks at the data (peeking) inflate the false-positive rate; this
   plans one look. Several quantities tested together: lower `alpha` yourself.

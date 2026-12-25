@@ -119,6 +119,13 @@
   `arm np.int64(1)`.
 - `refute()` called it a failed refutation when the estimator gave no estimate. That
   is an error now, and refits without an estimate are left out and counted.
+- Rare conversions and a small holdout: if too few holdouts converted by luck, or
+  none, `CampaignEstimator` took their rate as almost exactly known. With 200
+  holdouts, 2,000 campaign customers and a rate of 1%, a campaign without effect
+  was called "adds" in 13% of simulated tests. With fewer than 30 conversions in a
+  group, errors now use at least the spread of both groups together (now under
+  0.1%), and a `few_events` check says so. Real effects are found less often there:
+  `small_cells` of `power()` now warns below 30 expected conversions, too.
 - `CampaignResult.mde()` and the report use the t distribution too (new:
   `CampaignResult.dof`): with 3 clusters per group, the effect they gave for 80%
   power was found in 28% of simulated tests.
