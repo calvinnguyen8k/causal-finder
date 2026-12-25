@@ -2,7 +2,7 @@
 
 causal-finder 0.4.0, 281,000 simulated tests, 10,000 per world with a mark. Produced by `python benchmarks/ab_tests/run.py simulation`. Design and pass marks: docs/design.md, Section 10.13, fixed before this run.
 
-The worlds without branches were run on development versions of `ABTest`, before the last changes to its rules for clusters. The two worlds with branches were run again in full on the final version, and replace the first run. For each of the others, the first, middle and last 50 tests were repeated on the final version: all results were identical.
+The worlds without branches were run on development versions of `ABTest`, before the last changes to its rules for clusters. The two worlds with branches were run again in full on the final version, and replace the first run. For each of the others, the first, middle and last 50 tests were repeated on the final version: all results were identical. The false alarms of treating every transaction as independent were computed again for all tests, after a correction of that calculation.
 
 Every test is a simulated table of customers from `cf.simulate.worlds.ab_test`, whose true effects are known exactly, analysed by `ABTest`. All worlds are causal-finder's own simulations. They share their seeds, so chance moves similar worlds together.
 
@@ -259,5 +259,5 @@ How often each variant got each verdict.
 
 ## Two mistakes this avoids or cannot see
 
-- **Treating every transaction as independent** declares a difference in fees per transaction at 5% when there is none in 42.7% to 44.7% of tests (43 cases).
+- **Treating every transaction as independent** declares a difference in fees per transaction at 5% when there is none in 31.5% to 33.1% of tests (43 cases).
 - **Looking at a running test ten times** and stopping at the first "go": a wrong "go" in 10.8% of tests of a variant without effect. `ABTest` is made for one analysis at the planned end, and cannot notice this.

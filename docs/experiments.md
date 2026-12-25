@@ -450,7 +450,7 @@ groups, but an effect that multiplies every amount also raises the spread. Add a
 few percent to the sample size if you expect that. Mark 1 leaves out metrics whose
 `relative_error` check warned in most tests (56 of 439), such as very rare events:
 at a rate of 0.1%, intervals for the lift covered in only 89%. Treating
-transactions as independent gave false alarms in 43% to 45% of tests, and
+transactions as independent gave false alarms in 31.5% to 33.1% of tests, and
 stopping at the first "go" of ten looks a wrong "go" in 11%: `ABTest` is for one
 analysis at the planned end. Full results:
 [simulation](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/ab_tests/simulation.md), [planner](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/ab_tests/planner.md),
