@@ -115,8 +115,9 @@
   say: too few customers".
 - `IPW` and `AIPW` stopped with a division error when every unit of an arm had
   weight 0, for the overlap-weighted effect, the ATT or the ATC. The estimate is
-  now NaN and the `uncertainty` check fails, and `sensitivity()` says that there is
-  no estimate to test. Messages about integer arms say `arm 1`, not `arm np.int64(1)`.
+  now NaN and the `uncertainty` check fails, and `sensitivity()` and `refute()`
+  say that there is no estimate to test. Refits of `refute()` without an estimate are
+  counted in its message. Messages about integer arms say `arm 1`, not `arm np.int64(1)`.
 - `CampaignResult.mde()` and the report use the t distribution too (new:
   `CampaignResult.dof`): with 3 clusters per group, the effect they gave for 80%
   power was found in 28% of simulated tests.

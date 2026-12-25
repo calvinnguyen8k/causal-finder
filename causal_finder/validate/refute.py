@@ -48,11 +48,11 @@ class Refutation:
 
     @property
     def mean(self) -> float:
-        return float(np.mean(self.estimates))
+        return float(np.nanmean(self.estimates))  # refits without an estimate are left out
 
     @property
     def sd(self) -> float:
-        return float(np.std(self.estimates, ddof=1)) if len(self.estimates) > 1 else 0.0
+        return float(np.nanstd(self.estimates, ddof=1)) if len(self.estimates) > 1 else 0.0
 
     def summary(self) -> str:
         return f"[{self.check.status.value}] {self.name}: {self.check.message}"
@@ -84,7 +84,21 @@ def _original(estimator, data, graph, query):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         fitted, (orig, se), q = _fit_estimate(estimator, data, graph, query)
+    if not np.isfinite(orig):
+        raise ValueError("there is no valid estimate to test; see the diagnostics of estimate()")
     return fitted, orig, se, q
+
+
+def _check(name: str, est: np.ndarray, compare) -> Check:
+    """``compare`` the refits that gave an estimate; warn if some did not."""
+    valid = est[np.isfinite(est)]
+    if len(valid) == len(est):
+        return compare(name, est)
+    message = f"{len(est) - len(valid)} of {len(est)} refits gave no estimate"
+    if not len(valid):
+        return Check(name, "warn", {"n": 0}, message=message)
+    check = compare(name, valid)
+    return Check(name, "warn", check.value, threshold=check.threshold, message=f"{message}; {check.message}")
 
 
 def _zero_check(name: str, est: np.ndarray, orig: float, what: str) -> Check:
@@ -145,12 +159,15 @@ def placebo_treatment(
     t = data.frame[data.treatment].to_numpy()
     draws = [rng.permutation(t) for _ in range(n_sims)]
     est = np.array(
-        parallel_map(
-            lambda d: _fit_estimate(estimator, data.with_columns({data.treatment: d}), graph, q)[1][0], draws
-        )
+        parallel_map(lambda d: _fit_estimate(estimator, data.with_columns({data.treatment: d}), graph, q)[1][0], draws)
     )
     return Refutation(
-        "placebo_treatment", orig, se, est, "zero", _zero_check("placebo_treatment", est, orig, "treatment")
+        "placebo_treatment",
+        orig,
+        se,
+        est,
+        "zero",
+        _check("placebo_treatment", est, lambda name, e: _zero_check(name, e, orig, "treatment")),
     )
 
 
@@ -170,7 +187,7 @@ def placebo_outcome(
     est = np.array(
         parallel_map(lambda d: _fit_estimate(estimator, data.with_columns({data.outcome: d}), graph, q)[1][0], draws)
     )
-    check = _zero_check("placebo_outcome", est, orig, "outcome")
+    check = _check("placebo_outcome", est, lambda name, e: _zero_check(name, e, orig, "outcome"))
     return Refutation("placebo_outcome", orig, se, est, "zero", check)
 
 
@@ -204,7 +221,8 @@ def random_common_cause(
         return _fit_estimate(estimator, noisy, None, q, covariates=[*adj, name])[1][0]
 
     est = np.array(parallel_map(refit, draws))
-    check = _unchanged_check("random_common_cause", est, orig, se, "with a random common cause added", subset=False)
+    what = "with a random common cause added"
+    check = _check("random_common_cause", est, lambda name, e: _unchanged_check(name, e, orig, se, what, subset=False))
     return Refutation("random_common_cause", orig, se, est, "unchanged", check)
 
 
@@ -226,7 +244,8 @@ def data_subset(
     k = int(round(fraction * n))
     draws = [np.sort(rng.choice(n, k, replace=False)) for _ in range(n_sims)]
     est = np.array(parallel_map(lambda rows: _fit_estimate(estimator, data.subset(rows), graph, q)[1][0], draws))
-    check = _unchanged_check("data_subset", est, orig, se, f"on random {fraction:.0%} subsets", subset=True)
+    what = f"on random {fraction:.0%} subsets"
+    check = _check("data_subset", est, lambda name, e: _unchanged_check(name, e, orig, se, what, subset=True))
     return Refutation("data_subset", orig, se, est, "unchanged", check)
 
 

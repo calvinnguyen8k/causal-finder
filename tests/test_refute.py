@@ -39,14 +39,35 @@ class _Stub(Estimator):
         self.dim_ = float(y[t == 1].mean() - y[t == 0].mean())
         self.n_cov_ = len(self.covariates) if self.covariates is not None else len(data.covariates)
         self.n_ = len(f)
+        self.first_ = y[0]
         self.query_ = cf.ATE(data.treatment, data.outcome)
 
     def _default_query(self):
         return self.query_
 
     def _estimate(self, query):
-        bias = {"none": 0.0, "constant": 1.0, "per_covariate": 0.5 * self.n_cov_, "size": self.n_ / 1000}[self.defect]
+        if self.defect == "never" or (self.defect == "sometimes" and self.first_ > 0):
+            return EffectResult(query, float("nan"), uncertainty=None, provenance=self._provenance())
+        bias = {
+            "none": 0.0,
+            "sometimes": 0.0,
+            "constant": 1.0,
+            "per_covariate": 0.5 * self.n_cov_,
+            "size": self.n_ / 1000,
+        }[self.defect]
         return EffectResult(query=query, estimate=self.dim_ + bias, uncertainty=None, provenance=self._provenance())
+
+
+def test_refits_without_an_estimate_are_reported(ds):
+    f = ds.data.frame.assign(**{ds.data.outcome: np.random.default_rng(0).normal(size=len(ds.data))})
+    f = f.assign(**{ds.data.outcome: np.r_[-1.0, f[ds.data.outcome].to_numpy()[1:]]})
+    data = cf.CausalData(f, treatment=ds.data.treatment, outcome=ds.data.outcome, covariates=ds.data.covariates)
+    r = placebo_outcome(_Stub(defect="sometimes"), data, n_sims=20, random_state=0)
+    lost = int(np.isnan(r.estimates).sum())
+    assert 0 < lost < 20 and r.check.status is cf.Status.WARN
+    assert f"{lost} of 20 refits gave no estimate" in r.check.message and np.isfinite(r.check.value["mean"])
+    with pytest.raises(ValueError, match="no valid estimate to test"):
+        placebo_outcome(_Stub(defect="never"), data)
 
 
 @pytest.mark.parametrize("make", [RegressionAdjustment, lambda: AIPW(outcome_model="linear", random_state=0)])

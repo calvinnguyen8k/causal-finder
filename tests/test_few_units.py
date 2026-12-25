@@ -824,6 +824,11 @@ def test_arm_with_one_customer_per_group_has_no_error(cov_type):
         assert (verdict[["campaign effect (a)", "model effect (b - a)"]] == "cannot say: too few customers").all()
         text = report(res).to_markdown()
         assert "too few to know how uncertain the estimate is" in text and "between n/a" not in text
+    unsure = f.assign(contacted=f["contacted"].where(f.index != 1))  # arm a's holdout may have been contacted
+    r = CampaignEstimator(design, cov_type=cov_type, estimands=("itt", "rollout")).fit(
+        cf.CausalData(unsure, outcome="y")
+    )
+    assert r.estimate().verdict().loc["campaign effect (a)", "reason"].startswith("as far as the contact records tell")
     t = res.estimate
     alone = t.loc[["campaign effect (a), ITT", "campaign effect (a), rollout"]]
     between = t.loc[[f"model effect (b - a), {e}" for e in ("ITT", "CACE", "rollout")]]
