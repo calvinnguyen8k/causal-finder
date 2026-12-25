@@ -29,15 +29,12 @@ def standardized_mean_differences(
     arm) when given; the scale always uses the unweighted variances, so
     weighting cannot shrink a difference by inflating the denominator. A
     column that is constant in both arms at different values gives infinity.
-    NaN if an arm has no units, or only units with weight 0.
     """
     X = np.asarray(X, float)
     in_a, in_b = np.asarray(in_a, bool), np.asarray(in_b, bool)
     Xa, Xb = X[in_a], X[in_b]
-    ma, mb = (
-        np.average(x, axis=0, weights=w) if len(x) and (w is None or np.sum(w) > 0) else np.full(X.shape[1], np.nan)
-        for x, w in ((Xa, w_a), (Xb, w_b))
-    )
+    ma = np.average(Xa, axis=0, weights=w_a) if len(Xa) else np.full(X.shape[1], np.nan)
+    mb = np.average(Xb, axis=0, weights=w_b) if len(Xb) else np.full(X.shape[1], np.nan)
     va = Xa.var(axis=0, ddof=1) if len(Xa) > 1 else np.zeros(X.shape[1])
     vb = Xb.var(axis=0, ddof=1) if len(Xb) > 1 else np.zeros(X.shape[1])
     scale = np.sqrt((va + vb) / 2)

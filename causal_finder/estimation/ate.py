@@ -343,6 +343,12 @@ class _CrossFitted(Estimator):
             else:
                 wa_all, wb_all = overlap_arm_weights(ea, eb)
                 w_a, w_b = wa_all[in_a], wb_all[in_b]
+            for arm, w in ((prep.arms[a], w_a), (prep.arms[b], w_b)):
+                if not w.sum() > 0:
+                    raise ValueError(
+                        f"every unit of arm {arm!r} has weight 0: the propensity model is certain who gets which arm, "
+                        "so there is nobody to compare; use fewer covariates or a simpler propensity model"
+                    )
             smd = standardized_mean_differences(prep.X, prep.feature_names, in_a, in_b, w_a, w_b)
             checks.append(balance_check(smd, "weighted_balance", weighted=True))
             if query.population == "overlap":
@@ -474,8 +480,6 @@ def ipw_score(
         wa, wb = A, B * ea / eb
     else:
         wa, wb = A * eb / ea, B
-    if not (wa.sum() > 0 and wb.sum() > 0):  # no weight in an arm: there is nothing to compare
-        return float("nan"), np.full(n, np.nan)
     if population in ("all", "overlap"):
         scale = 1.0
     else:
@@ -674,16 +678,12 @@ def aipw_score(
     """Doubly robust estimate and its influence function for one contrast.
 
     For ``population="overlap"``, ``ea`` and ``eb`` must be the unclipped
-    propensities, since they define the target weights ``h``. NaN if every unit
-    of an arm has weight 0: nothing would correct the outcome model there.
+    propensities, since they define the target weights ``h``.
     """
     A, B = in_a.astype(float), in_b.astype(float)
-    nothing = float("nan"), np.full(len(y), np.nan)
     if population == "overlap":
         h = overlap_weights(ea, eb)
         wa, wb = overlap_arm_weights(ea, eb)  # h / e_a, h / e_b
-        if not ((A * wa).any() and (B * wb).any()):
-            return nothing
         # dh/de_a = (e_b / (e_a + e_b))^2 and dh/de_b = (e_a / (e_a + e_b))^2
         c = wa**2 * (A - ea) + wb**2 * (B - eb)
         tau = mu_a - mu_b
@@ -694,8 +694,6 @@ def aipw_score(
         phi = mu_a - mu_b + A * (y - mu_a) / ea - B * (y - mu_b) / eb
         est = float(phi.mean())
         return est, phi - est
-    if not ((B * ea).any() if population == "treated" else (A * eb).any()):
-        return nothing
     if population == "treated":
         p = A.mean()
         num = A * (y - mu_b) - B * (ea / eb) * (y - mu_b)

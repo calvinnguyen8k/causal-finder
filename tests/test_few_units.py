@@ -851,11 +851,7 @@ def test_arm_without_any_weight(make, population):
     t = np.arange(40) % 4 != 0
     frame = pd.DataFrame({"x": x, "t": (t if population != "treated" else ~t).astype(int), "y": 10 + x})
     est = make(propensity_model=DummyClassifier(strategy="most_frequent"), n_folds=2)
-    with warnings.catch_warnings():
+    query = cf.ATE("t", "y", (1, 0), population=population)
+    with warnings.catch_warnings(), pytest.raises(ValueError, match="has weight 0"):
         warnings.simplefilter("ignore")
-        query = cf.ATE("t", "y", (1, 0), population=population)
-        res = est.fit(cf.CausalData(frame, "t", "y", ["x"])).estimate(query)
-    assert np.isnan(res.estimate) and res.diagnostics["uncertainty"].status.value == "fail"
-    if isinstance(est, AIPW) and population != "overlap":
-        with pytest.raises(ValueError, match="no valid estimate"):
-            est.sensitivity(query)
+        est.fit(cf.CausalData(frame, "t", "y", ["x"])).estimate(query)

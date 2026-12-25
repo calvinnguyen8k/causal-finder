@@ -113,11 +113,12 @@
   with its ends reversed. Both are NaN now, as with the default. `verdict()`, which
   stopped with an error or blamed the contact records for such an arm, says "cannot
   say: too few customers".
-- `IPW` and `AIPW` stopped with a division error when every unit of an arm had
-  weight 0, for the overlap-weighted effect, the ATT or the ATC. The estimate is
-  now NaN and the `uncertainty` check fails, and `sensitivity()` and `refute()`
-  say that there is no estimate to test. Refits of `refute()` without an estimate are
-  counted in its message. Messages about integer arms say `arm 1`, not `arm np.int64(1)`.
+- `IPW` and `AIPW` stopped with "Weights sum to zero" when every unit of an arm had
+  weight 0, for the overlap-weighted effect, the ATT or the ATC. The message now
+  says why and what to do. Messages about integer arms say `arm 1`, not
+  `arm np.int64(1)`.
+- `refute()` called it a failed refutation when the estimator gave no estimate. That
+  is an error now, and refits without an estimate are left out and counted.
 - `CampaignResult.mde()` and the report use the t distribution too (new:
   `CampaignResult.dof`): with 3 clusters per group, the effect they gave for 80%
   power was found in 28% of simulated tests.
