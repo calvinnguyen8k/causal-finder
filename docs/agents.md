@@ -113,7 +113,8 @@ randomised unit:
 - `network_overlap`: the share of the target allocation's exposures that the
   design never produces. Under whole-cluster randomisation a customer is
   never treated while all its neighbours are untreated, so direct effects at
-  `s < 1` are not supported. It also warns when less than 80% of the target's
+  `s < 1` are not supported: they are NaN when the design cannot produce half of
+  the exposures. It also warns when less than 80% of the target's
   exposures appear in the data, and fails, with NaN, for an effect that needs
   exposures nobody has: if every customer has a treated neighbour, the data say
   nothing about a baseline where most have none.

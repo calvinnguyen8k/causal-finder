@@ -21,7 +21,17 @@ from causal_finder.agents import (
     stochastic_block,
     watts_strogatz,
 )
-from causal_finder.simulate import SCM, Additive, Categorical, Gaussian, Linear, TemporalSCM, Threshold, simulate
+from causal_finder.simulate import (
+    SCM,
+    Additive,
+    Categorical,
+    Custom,
+    Gaussian,
+    Linear,
+    TemporalSCM,
+    Threshold,
+    simulate,
+)
 from causal_finder.simulate import Bernoulli as Coin
 
 pytestmark = pytest.mark.filterwarnings("ignore::causal_finder.core.exceptions.AssumptionWarning")
@@ -61,6 +71,20 @@ def test_closed_clusters_identify_only_everyone_against_nobody():
     assert full.estimate[["direct", "spillover"]].isna().all()
     assert full.estimate["total"] == pytest.approx(3.0, abs=4 * full.uncertainty.se["total"])
     assert 0 < full.uncertainty.se["total"] < 0.1
+
+
+@pytest.mark.parametrize("sizes", [[4] * 40, [3, 4, 5, 6] * 10])
+def test_weighting_gives_no_effect_for_exposures_the_design_cannot_produce(sizes):
+    adj, blocks = stochastic_block(sizes, 1.0, 0.0, random_state=0)
+    design = ClusterRandomization(clusters=blocks, p=0.5)
+    t = np.asarray(design.draw(0).treatment)
+    y = 1 + 2 * t + shares(adj, t) + 0.1 * np.random.default_rng(0).normal(size=len(t))
+    est = HajekExposure(design, n_draws=1000).fit(network_data(adj, t, y))
+    half = est.estimate(cf.NetworkEffects("t", "y", saturation=0.5, baseline=0.0))
+    assert half.estimate.isna().all()  # total was 3.0 with error 0.01, for a true 2.5
+    assert "total" in half.diagnostics["network_overlap"].message
+    full = est.estimate(cf.NetworkEffects("t", "y", saturation=1.0, baseline=0.0))
+    assert full.estimate["total"] == pytest.approx(3.0, abs=4 * full.uncertainty.se["total"])
 
 
 def test_one_cluster_that_alone_identifies_an_effect_gives_no_standard_error():
@@ -315,6 +339,12 @@ def test_a_binary_variable_is_set_to_0_or_1():
     with pytest.raises(ValueError, match="binary"):
         scm.do(t=0.5)
     assert scm.do(t=np.array([0, 1, True])).sample(3, 0)["t"].tolist() == [0, 1, 1]
+    labels = Custom(lambda pa, u: np.where(u > 0, "yes", "no"), [], Gaussian(), kind="binary", levels=("no", "yes"))
+    named = SCM({"t": labels, "y": Additive(lambda pa: 3.0 * (pa["t"] == "yes"), ["t"])})
+    ds = simulate(named, 50, random_state=0, treatment="t", outcome="y")
+    assert ds.truth.ate(cf.ATE("t", "y", contrast=("yes", "no"))) == pytest.approx(3.0)
+    with pytest.raises(ValueError, match="no and yes"):
+        named.do(t="maybe")
     noise = scm.sample_noise(3, 0)
     held = scm.cut("t", "y", 0.5).evaluate(noise)["y"] - scm.cut("t", "y", 0).evaluate(noise)["y"]
     assert held == pytest.approx([0.5] * 3)  # y sees t held at its mean; t itself is not set

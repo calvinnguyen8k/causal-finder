@@ -60,6 +60,8 @@ INDEPENDENT_SHARE = 0.7
 NO_ERROR_SHARE = 0.1
 #: warn when less than this share of a target allocation's exposures appears in the data
 SEEN_SHARE = 0.8
+#: no estimate when the design cannot produce this share of a target allocation's exposures
+IMPOSSIBLE_SHARE = 0.5
 
 
 @dataclass(frozen=True)
@@ -432,12 +434,15 @@ class HajekExposure(_NetworkEstimator):
         )
 
     def _untold(self, coef: dict, infos: dict) -> bool:
-        """True if the data say nothing about an effect because all units of an own treatment have one exposure.
+        """True if the data say nothing about an effect.
 
-        They then have one mean for every allocation: it says nothing about the difference between two allocations
-        (spillover), nor about an allocation that rarely gives that exposure. Nothing is lost if both allocations give
-        every unit the same exposures (when no unit has neighbours).
+        Either the design cannot produce most of the exposures that an allocation gives, or all units of an own
+        treatment have one exposure. They then have one mean for every allocation: it says nothing about the difference
+        between two allocations (spillover), nor about an allocation that rarely gives that exposure. Nothing is lost
+        if both allocations give every unit the same exposures (when no unit has neighbours).
         """
+        if max(infos[k]["unsupported_target_mass"] for k in coef) >= IMPOSSIBLE_SHARE:
+            return True
         for t in (0, 1):
             ks = [k for k in coef if k[0] == t]
             if not ks or np.ptp(self.level_[self.t_ == t]) > 0:
@@ -466,9 +471,9 @@ class HajekExposure(_NetworkEstimator):
         elif untold:
             status = "fail"
             msg = (
-                "all units with the same own treatment have the same exposure in these data, which say nothing about "
-                f"an allocation with other exposures: no estimate of {', '.join(untold)}; at least {seen:.0%} of each "
-                "allocation's exposures appear"
+                f"no estimate of {', '.join(untold)}: units with one own treatment have one exposure in these data, or "
+                f"cannot have most exposures an allocation gives (never produced by the design: {worst_unsup:.0%}, "
+                f"present in the data: {seen:.0%}, for the worst allocation)"
             )
         elif worst_unsup > UNSUPPORTED_SHARE:
             status, msg = (

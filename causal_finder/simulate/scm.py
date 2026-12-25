@@ -137,8 +137,9 @@ class SCM:
         self._check_nodes(a)
         iv = dict(self.interventions)
         for k, v in a.items():
-            if self.specs[k].kind is VarKind.BINARY and not np.isin(v, (0, 1)).all():
-                raise ValueError(f"{k} is binary: its values are 0 and 1")
+            spec = self.specs[k]
+            if spec.kind is VarKind.BINARY and not pd.Series(np.ravel(v)).isin([0, 1, *(spec.levels or ())]).all():
+                raise ValueError(f"{k} is binary: its values are {' and '.join(map(str, spec.levels or (0, 1)))}")
             iv[k] = Set(self._encode(k, v))
         return self._copy(interventions=iv)
 
