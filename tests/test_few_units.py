@@ -778,3 +778,26 @@ def test_ab_test_charges_covariates_within_clusters_to_the_rows():
         row = ABTest("group", "old", [Metric("y")], cluster="c", adjust=adjust).fit(data).estimate().table().iloc[0]
         width.append(row["ci_high"] - row["ci_low"])
     assert width[1] < 1.5 * width[0]  # was 1,900 times
+
+
+def test_customers_in_two_waves_assigned_row_by_row():
+    """Pairs have half of a random assignment's variance between them by chance."""
+    names = [f"x{j}" for j in range(4)]
+    for s in range(40):
+        g = np.random.default_rng(s)
+        c = np.repeat(np.arange(12), 2)
+        f = pd.DataFrame(g.normal(size=(12, 4))[c], columns=names).assign(c=c, arm="a", y=g.normal(size=24))
+        f["z"] = f["d"] = g.permutation(24) % 2
+        est = CampaignEstimator(DESIGN, adjust="lin", cluster="c", estimands=("itt",))
+        res = est.fit(cf.CausalData(f, outcome="y", covariates=names)).estimate()  # half of these raised an error
+        assert 1 <= res.dof["campaign effect (a), ITT"] <= 11
+
+
+def test_contact_in_one_branch_says_nothing_about_who_was_contacted():
+    for s in range(10):
+        g = np.random.default_rng(s)
+        c = np.repeat(np.arange(20), 400)
+        f = pd.DataFrame({"branch": c, "arm": "a", "z": g.integers(0, 2, len(c)), "x": g.normal(size=20)[c]})
+        f["d"] = np.where(f["z"] == 1, 1, (c == g.integers(20)) & (g.random(len(c)) < 0.3)).astype(int)
+        f["y"] = g.normal(size=len(c))
+        assert fit(f, cluster="branch").diagnostics["who_contaminated[a]"].status == "not_run"

@@ -44,8 +44,8 @@ from ..core.query import CampaignEffects, Query
 from ..core.result import Assumption, Check, Diagnostics, Result, Status
 from ..estimation.iv import (
     anderson_rubin,
+    assigned_whole,
     between_clusters,
-    between_share,
     cluster_codes,
     cluster_factors,
     first_stage,
@@ -377,18 +377,16 @@ class CampaignEstimator(Estimator):
         if self.groups_ is not None:
             for arm, g, c in cells:
                 rows = self.s_ == arm
-                whole = between_share(self.z_[rows].astype(float), self.groups_[rows]) > 0.5
+                whole = assigned_whole(self.z_[rows].astype(float), self.groups_[rows])
                 q = between_clusters(self.Xadj_[c], self.groups_[c]) if whole else 0.0
                 k, others, free = self.units_[arm, g], self.slopes_[arm, g] - q, c.sum() - 1
                 if others and free - others < 1e-6:
                     raise ValueError(f"a group of arm {arm!r} has {c.sum()} rows, too few to adjust for the covariates")
                 self.absorbed_[arm, g] = free / (free - others) if others else 1.0
                 self.slopes_[arm, g] = q
-                if whole:
-                    self.factors_[arm, g], self.free_[arm, g] = cluster_factors(pd.factorize(self.groups_[c])[0])
-                else:
-                    factor, self.free_[arm, g] = cluster_factors(pd.factorize(self.groups_[rows])[0], split=True)
-                    self.factors_[arm, g] = factor[c[rows]]
+                codes = pd.factorize(self.groups_[c])[0]
+                self.factors_[arm, g], self.free_[arm, g] = cluster_factors(codes, split=not whole)
+                self.free_[arm, g] = min(self.free_[arm, g], free - others)  # with few rows, these count
                 if q and k - 1 - q < 1e-6:
                     raise ValueError(
                         f"a group of arm {arm!r} has {k} clusters, too few to adjust for {q:.3g} covariates that vary "
@@ -880,22 +878,15 @@ class CampaignEstimator(Estimator):
         units differ: its variance is NaN.
         """
         counts, sums = [], []
-        both, split = a | b, False
-        if self.groups_ is not None:
-            codes = pd.factorize(self.groups_[both])[0]
-            split = codes.max() > 0 and between_share(a[both].astype(float), codes) <= 0.5
-        if split:
-            shared = np.ones(len(v))
-            shared[both], free = cluster_factors(codes, split=True)
+        both = a | b
+        split = self.groups_ is not None and not assigned_whole(a[both].astype(float), self.groups_[both])
         for side in (a, b):
             dev = (v[side] - v[side].mean()) / side.sum()
             k = len(dev) if self.groups_ is None else len(np.unique(self.groups_[side]))
             factor = k / (k - 1) if k > 1 else np.nan
-            if split:
-                factor, k = shared[side], free / 2 + 1  # the two sides have the same clusters: count them once
-            elif self.groups_ is not None and k > 1:
-                factor, free = cluster_factors(pd.factorize(self.groups_[side])[0])
-                k = free + 1
+            if self.groups_ is not None and k > 1:
+                factor, free = cluster_factors(pd.factorize(self.groups_[side])[0], split)
+                k = 1 + (free / 2 if split else free)  # the two sides have the same clusters: count them once
             dev = dev * np.sqrt(factor)
             if self.groups_ is not None:
                 dev = np.bincount(self.groups_[side], dev, self.groups_.max() + 1)
@@ -1076,8 +1067,7 @@ class CampaignEstimator(Estimator):
                 size = np.bincount(self.groups_[rows])
                 held = np.bincount(self.groups_[rows], z == 0)[size > 0]
                 size = size[size > 0]
-                chance = (len(size) - 1) / (n - 1)  # the share between clusters if customers were assigned one by one
-                if between_share(z.astype(float), self.groups_[rows]) > (1 + chance) / 2:
+                if assigned_whole(z.astype(float), self.groups_[rows]):
                     # assigned as a whole, up to a few mistakes: a share of clusters or of customers can be meant
                     is_held = held > size / 2
                     gap = abs(k - share * n) / np.sqrt(share * (1 - share) * (size.astype(float) ** 2).sum())

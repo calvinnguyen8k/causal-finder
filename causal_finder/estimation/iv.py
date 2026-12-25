@@ -242,11 +242,18 @@ def first_stage(
     return {"coef": coef, "cov": cov, "F": F, "m": len(coef)}
 
 
-def between_share(moved: np.ndarray, codes: np.ndarray) -> float:
-    """Share of the variance of the instruments or the assignment that is between clusters, not within them."""
+def assigned_whole(moved: np.ndarray, codes: np.ndarray) -> bool:
+    """Whether clusters got the instruments or the assignment as a whole, up to a few exceptions.
+
+    So if the share of the variance between clusters is closer to 1 than to
+    what chance gives if rows were assigned one by one: about half in
+    clusters of 2.
+    """
     moved = centred(moved.reshape(len(codes), -1))
     moved = moved[:, moved.any(axis=0)]
-    return _between(moved / np.sqrt((moved**2).sum(axis=0)), codes) / max(moved.shape[1], 1)
+    G, n = len(np.unique(codes)), len(codes)
+    share = _between(moved / np.sqrt((moved**2).sum(axis=0)), codes) / max(moved.shape[1], 1)
+    return G == n or bool(share > (1 + (G - 1) / (n - 1)) / 2)
 
 
 def between_clusters(X: np.ndarray, codes: np.ndarray) -> float:
@@ -283,9 +290,9 @@ def cluster_factors(codes: np.ndarray, split: bool = False) -> tuple[np.ndarray,
     equal clusters that would do as well. With equal clusters the factor is
     ``G / (G - 1)`` and the degrees of freedom are ``G - 1``.
 
-    ``split``: the rows are those of two compared groups, and clusters are
-    split between them. What a cluster's rows share then cancels, if both
-    groups get the same factor: ``1 / (1 - p)``, unbiased for independent rows.
+    ``split``: clusters are split between the compared groups, so what a
+    cluster's rows share cancels, and the factor is ``1 / (1 - p)``: unbiased
+    for independent rows, and nearly the same in both groups.
     """
     p = np.bincount(codes) / len(codes)
     S = (p**2).sum()
@@ -299,21 +306,17 @@ def _side_scale(
 
     Each side's clusters are charged for its mean and, if ``W`` is given, for
     their part of the slopes on ``W``, which both sides share: the leverage
-    of the side's clusters. Also the smaller side's degrees of freedom, and Welch's for the
-    difference between the sides if all clusters are equally variable; both
-    are 0 if a side has no clusters left. ``None`` for other instruments.
+    of the side's clusters. Also the smaller side's degrees of freedom, and
+    Welch's for the difference between the sides if all clusters are equally
+    variable; both are 0 if a side has no clusters left. ``None`` for other
+    instruments.
     Without ``whole``, clusters are split between the sides.
     """
     sides = _sides(Z)
     if sides is None:
         return None
-    if not whole:
-        if codes.max() == 0:
-            return np.ones(len(codes)), 0.0, 0.0
-        factor, dof = cluster_factors(codes, split=True)
-        return np.sqrt(factor), dof, dof
     leverage = np.zeros(len(codes))
-    if W is not None and W.shape[1] > 1:
+    if whole and W is not None and W.shape[1] > 1:
         within = W - sum(np.outer(side, W[side].mean(axis=0)) for side in sides)
         size = np.maximum(np.bincount(codes), 1)
         for u in orthonormal(within)[0].T:
@@ -323,12 +326,13 @@ def _side_scale(
         k, used = len(np.unique(codes[side])), 1 + leverage[side].sum()
         if k - used < 1e-6:
             return np.ones(len(codes)), 0.0, 0.0
-        factor, free = cluster_factors(codes[side])
+        factor, free = cluster_factors(codes[side], split=not whole)
         left = (k - used) / (k - 1)
         scale[side] = np.sqrt(factor / left)
         dof.append(max(free * left, 1.0))
         var.append(1 / (free + 1))
-    return scale, min(dof), sum(var) ** 2 / sum(v**2 / k for v, k in zip(var, dof, strict=True))
+    welch = sum(var) ** 2 / sum(v**2 / k for v, k in zip(var, dof, strict=True))
+    return scale, min(dof), welch if whole else min(welch, cluster_factors(codes)[1])  # count clusters once
 
 
 def _effective_clusters(x: np.ndarray, codes: np.ndarray) -> float:
@@ -464,7 +468,7 @@ def anderson_rubin(
     m = Z.shape[1]
     fixed = not _own_part(d.reshape(n, 1), W).any()  # everyone treated, say
     if groups is not None:
-        between = between_share(Z, codes) > 0.5
+        between = assigned_whole(Z, codes)
         used = 1 + (between_clusters(W, codes) if between else 0.0)
         side = _side_scale(given, codes, between, W)
         dof = G - used if side is None else side[1]
@@ -676,7 +680,7 @@ class TwoStageLS(Estimator):
         if self.groups_ is not None:
             own = _own_part(Z, self.W_)
             decides = own @ least_squares(own, self.d_)  # what the estimate is computed from
-            G, whole = self.groups_.max() + 1, between_share(decides, self.groups_) > 0.5
+            G, whole = self.groups_.max() + 1, assigned_whole(decides, self.groups_)
             taken = between_clusters(self.W_, self.groups_) if whole else 0.0
             worth = min(_effective_clusters(decides, self.groups_), cluster_factors(self.groups_)[1] + 1)
             self.clusters_ = 1 + (worth - 1) * max(G - 1 - taken, 0.0) / max(G - 1, 1)
