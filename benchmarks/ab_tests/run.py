@@ -416,7 +416,7 @@ def run_arithmetic(jobs: int, seed: int, dev: bool, partial: Path | None) -> dic
 
 
 def report_arithmetic(raw: dict) -> tuple[str, dict]:
-    df = pd.DataFrame(raw["differences"])
+    df = pd.DataFrame(raw["differences"]).fillna({"difference": np.inf})  # a missing number does not agree
     worst = df.loc[df["difference"].idxmax()]
     marks = [
         mark(

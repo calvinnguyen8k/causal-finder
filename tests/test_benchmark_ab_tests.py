@@ -127,6 +127,12 @@ def test_arithmetic_agrees():
     assert max(d["difference"] for d in arithmetic.compare(0, 1)) < 1e-8
 
 
+def test_a_missing_number_does_not_agree():
+    same = {"what": "x", "reference": "y", "difference": 1e-12}
+    assert run.report_arithmetic({"differences": [same]})[1]["marks"][0]["passed"]
+    assert not run.report_arithmetic({"differences": [same, same | {"difference": np.nan}]})[1]["marks"][0]["passed"]
+
+
 @pytest.mark.parametrize("step", ["arithmetic", "simulation", "planner", "hillstrom"])
 def test_published_results_follow_from_the_records(step):
     record = json.loads((RESULTS / f"{step}.json").read_text(encoding="utf-8"))
@@ -135,7 +141,8 @@ def test_published_results_follow_from_the_records(step):
     for m in record["marks"]:
         assert f"| {m['mark']} | {m['question']} | {m['result']} | {'pass' if m['passed'] else '**miss**'} |" in text
     if step in ("simulation", "planner"):
-        again = {"simulation": run.report_simulation, "planner": run.report_planner}[step](record)[1]
+        report = {"simulation": run.report_simulation, "planner": run.report_planner}[step]
+        again = report({k: v for k, v in record.items() if k != "marks"})[1]
         assert [(m["mark"], m["passed"], m["result"]) for m in again["marks"]] == [
             (m["mark"], m["passed"], m["result"]) for m in record["marks"]
         ]

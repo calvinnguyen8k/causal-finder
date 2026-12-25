@@ -2,6 +2,8 @@
 
 import pickle
 import warnings
+from functools import partial
+from itertools import product
 
 import numpy as np
 import pandas as pd
@@ -11,7 +13,7 @@ from sklearn.dummy import DummyClassifier
 
 import causal_finder as cf
 from causal_finder.core.campaign import FactorialCampaign
-from causal_finder.estimation import IPW, TwoStageLS, Wald
+from causal_finder.estimation import AIPW, IPW, TwoStageLS, Wald
 from causal_finder.estimation.iv import _side_scale, anderson_rubin, cluster_factors
 from causal_finder.experiments import ABTest, CampaignEstimator, CampaignPlan, Metric, Ratio, power
 
@@ -822,12 +824,20 @@ def test_arm_with_one_customer_per_group_has_no_error(cov_type):
     assert np.isfinite(t.loc["campaign effect (b), ITT", ["se", "ci_low", "ci_high"]].astype(float)).all()
 
 
-def test_overlap_weights_that_are_all_zero():
-    """A propensity model that is certain of the treatment leaves the treated without any weight."""
-    x = np.random.default_rng(0).normal(size=12)
-    data = cf.CausalData(pd.DataFrame({"x": x, "t": [0] + [1] * 11, "y": x}), "t", "y", ["x"])
-    ipw = IPW(propensity_model=DummyClassifier(strategy="most_frequent"), n_folds=1)
+@pytest.mark.parametrize(
+    ("make", "population"),
+    [
+        *product([IPW, partial(AIPW, outcome_model="linear")], ["overlap", "control", "treated"]),
+        *product([partial(IPW, normalize=False)], ["control", "treated"]),
+    ],
+)
+def test_arm_without_any_weight(make, population):
+    """A propensity model that is certain of the treatment can leave an arm without any weight."""
+    x = np.random.default_rng(0).normal(size=40)
+    t = np.arange(40) % 4 != 0
+    frame = pd.DataFrame({"x": x, "t": (t if population != "treated" else ~t).astype(int), "y": 10 + x})
+    est = make(propensity_model=DummyClassifier(strategy="most_frequent"), n_folds=2)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        res = ipw.fit(data).estimate(cf.ATE("t", "y", (1, 0), population="overlap"))
+        res = est.fit(cf.CausalData(frame, "t", "y", ["x"])).estimate(cf.ATE("t", "y", (1, 0), population=population))
     assert np.isnan(res.estimate) and res.diagnostics["uncertainty"].status.value == "fail"
