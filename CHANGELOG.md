@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-25)
+
+General A/B tests: several variants, metrics and guardrails, ratio metrics with
+the right errors, and one verdict by fixed rules. And a check of the methods on
+unusual data: extreme units, very few customers or clusters, odd columns. It
+found many wrong results, listed under "Fixed".
+
+**Some existing results change.** Intervals of `CampaignEstimator`, and those of
+`TwoStageLS` with `cluster=`, are wider with few customers, few clusters or few
+conversions in a group. Without clusters, with 200 or more customers and 30 or more
+conversions (and non-conversions) in every group, `CampaignEstimator`'s change by
+less than 1%. Standard errors of the network estimators are larger, and
+effects that the data cannot identify are NaN instead of a number.
+`ScenarioSimulator` draws different random numbers for the same seed.
 
 ### Added
 - `cf.experiments.ABTest`: a general A/B test of one or more variants against a
