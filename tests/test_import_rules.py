@@ -78,6 +78,7 @@ def test_no_optional_dependency_imported_at_module_level():
         "functools",
         "contextlib",
         "contextvars",
+        "copy",
         "uuid",
         "pathlib",
         "inspect",

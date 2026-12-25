@@ -111,7 +111,8 @@ class FractionTreatedNeighbours(ExposureMapping):
         k, d = np.asarray(k, float), np.asarray(d, float)
         frac = np.divide(k, d, out=np.zeros_like(k), where=d > 0)
         e = self._edges()
-        return np.clip(np.searchsorted(e, frac, side="right") - 1, 0, len(e) - 2).astype(np.int64)
+        # 3 of 5 is on the edge 0.6, which linspace stores a hair above it
+        return np.clip(np.searchsorted(e, frac + 1e-12, side="right") - 1, 0, len(e) - 2).astype(np.int64)
 
     def n_levels(self, max_degree):
         if self.bins is None and self.edges is None:

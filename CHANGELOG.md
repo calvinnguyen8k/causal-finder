@@ -120,6 +120,28 @@
   50 customers: the formula, a z-test, is too optimistic there.
 - `who_contaminated` no longer calls a chance difference between a few contacted
   holdouts and the others a sign that contact was not random.
+- Network effects (`cf.agents`): `ExposureRegression` split an effect it could not
+  identify over its columns and gave it a small error, for example when everyone
+  was treated, or when whole clusters without outside links were (direct 1.5 and
+  spillover 0.5 for a true 2 and 1). Such an effect is now NaN, and a new
+  `identification` check fails.
+- Standard errors of both network estimators were too small in small or dense
+  networks and when few units carry an estimate, down to 0 when every unit has a
+  neighbour in common. On nine networks of 40 to 1,000 units, 95% intervals held
+  the truth in 74% to 96% of 300 simulated tests, now in 93% to 98%. Where the
+  data cannot give an error, it is NaN and the `variance` check says so.
+- `HajekExposure` could reuse the exposure probabilities of another design or
+  network when one object was fitted again. `FractionTreatedNeighbours` put 3 of
+  5 into the bin below the edge 0.6. `NetworkDynamics` took a treatment of 0.7
+  for 0, and now also refuses two noise names that would give the same draws.
+- Simulated truth with a random `SCM.policy`: the truth drew other values than the
+  data, so potential outcomes did not match the outcomes, and the effect on the
+  treated ignored who was treated. A policy now draws the same values in both.
+- Two models that share a mechanism object, as after `SCM.replace`, could use each
+  other's category codes. Each model now has its own copy.
+- One number as the coefficient of a categorical parent with levels such as 10, 20
+  and 30 silently used 0, 1 and 2; it is an error now. So is `do()` with a value
+  other than 0 or 1 for a binary variable.
 
 ## 0.4.0 (2026-12-23)
 

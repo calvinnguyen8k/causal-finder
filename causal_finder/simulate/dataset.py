@@ -142,9 +142,9 @@ class Truth:
                 raise ValueError("a network world is a fixed population; use scope='sample'")
             rng = np.random.default_rng([self._seed, 1])
             noise = self.scm.sample_noise(n_mc, rng)
-            f = self.scm.evaluate(noise, rng)
-            ya = self.scm.do({t: a}).evaluate(noise, rng)[y]
-            yb = self.scm.do({t: b}).evaluate(noise, rng)[y]
+            f = self.scm.evaluate(noise, self._seed)
+            ya = self.scm.do({t: a}).evaluate(noise, self._seed)[y]
+            yb = self.scm.do({t: b}).evaluate(noise, self._seed)[y]
             if query.population == "overlap":
                 mech = self._treatment_mechanism(t)
                 pa = {p: f[p] for p in mech.parents}
@@ -260,8 +260,8 @@ class Truth:
             rep = {v: np.repeat(fixed[v][start:stop], n_mc) for v in by}
             noise = self.scm.sample_noise(m * n_mc, rng)
             fixed_scm = self.scm._do_codes(rep)
-            ya = fixed_scm.do({t: a}).evaluate(noise, rng)[y]
-            yb = fixed_scm.do({t: b}).evaluate(noise, rng)[y]
+            ya = fixed_scm.do({t: a}).evaluate(noise, np.random.default_rng([self._seed, 5, start]))[y]
+            yb = fixed_scm.do({t: b}).evaluate(noise, np.random.default_rng([self._seed, 5, start]))[y]
             out[start:stop] = (ya - yb).reshape(m, n_mc).mean(axis=1)
         return pd.Series(out, index=index, name=f"cate[{a} vs {b}]")
 
@@ -346,9 +346,9 @@ class Truth:
                 raise ValueError("a network world is a fixed population; use scope='sample'")
             rng = np.random.default_rng([self._seed, 3])
             noise = self.scm.sample_noise(n_mc, rng)
-            factual = self.scm.evaluate(noise, rng)
-            y_a = self.scm.do({t: a}).evaluate(noise, rng)[y]
-            y_b = self.scm.do({t: b}).evaluate(noise, rng)[y]
+            factual = self.scm.evaluate(noise, self._seed)
+            y_a = self.scm.do({t: a}).evaluate(noise, self._seed)[y]
+            y_b = self.scm.do({t: b}).evaluate(noise, self._seed)[y]
             tf, y_f = factual[t], factual[y]
         else:
             y_a = self._world({t: a})[y][self._rows]
@@ -523,7 +523,7 @@ def simulate(
         seed = int(random_state) if random_state is not None else int(np.random.SeedSequence().entropy % 2**31)
         rng = np.random.default_rng(seed)
     noise = scm.sample_noise(n, rng)
-    factual = scm.evaluate(noise, rng)
+    factual = scm.evaluate(noise, seed)  # the seed the truth uses, so a random policy draws the same values there
     roles = {
         k: v for k, v in {"treatment": treatment, "outcome": outcome, "covariates": covariates}.items() if v is not None
     }

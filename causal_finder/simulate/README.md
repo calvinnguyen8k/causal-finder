@@ -46,7 +46,7 @@ print(scm.sample(5, random_state=0))      # a plain DataFrame
 print(scm.do(offer=1))                    # intervene: offer set to 1 for everyone (a new SCM)
 print(scm.shift(age=5))                   # add 5 to age
 print(scm.cut("age", "offer"))            # remove one edge (age no longer affects the offer)
-print(scm.policy("offer", lambda pa: (pa["age"] < 35).astype(int), parents=["age"]))   # a rule that sets the offer
+print(scm.policy("offer", lambda pa, rng: (pa["age"] < 35).astype(int), parents=["age"]).sample(3, 0))   # a rule
 print(scm.replace("spend", Linear({"offer": 3.0, "age": 0.1}, noise=Gaussian(3))))
 ```
 

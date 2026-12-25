@@ -13,7 +13,7 @@ import pytest
 from sklearn.inspection import partial_dependence
 
 import causal_finder as cf
-from causal_finder.agents import Bernoulli, ClusterRandomization, ExposureRegression, stochastic_block
+from causal_finder.agents import Bernoulli, ExposureRegression, TwoStageSaturation, stochastic_block
 from causal_finder.core.design import HistGradientBoostingRegressor, gram_inverse, is_collinear, least_squares
 from causal_finder.discovery import Granger
 from causal_finder.discovery.lingam import prune
@@ -161,7 +161,7 @@ def test_lingam_pruning(method):
 def test_network_regression(clustered):
     A, blocks = stochastic_block([20] * 30, 0.3, 0.0, random_state=0)
     n = A.shape[0]
-    design = ClusterRandomization(clusters=blocks, p=0.5) if clustered else Bernoulli(n=n, p=0.5)
+    design = TwoStageSaturation(clusters=blocks, saturations=(0.0, 0.5)) if clustered else Bernoulli(n=n, p=0.5)
     t = np.asarray(design.draw(1).treatment)
     act = np.random.default_rng(0).normal(size=n)
     y = t + act + np.random.default_rng(1).normal(size=n)
@@ -993,7 +993,7 @@ def test_when_everyone_is_treated_the_effect_can_be_anything(holdouts):
 def test_spillover_effects_next_to_a_rounded_copy_of_a_covariate(clustered, decimals):
     rng = np.random.default_rng(0)
     network, blocks = stochastic_block([20] * 30, 0.3, 0.0, random_state=1)
-    design = ClusterRandomization(clusters=blocks, p=0.5) if clustered else Bernoulli(n=600, p=0.5)
+    design = TwoStageSaturation(clusters=blocks, saturations=(0.0, 0.5)) if clustered else Bernoulli(n=600, p=0.5)
     t = np.asarray(design.draw(1).treatment)
     balance = np.round(rng.normal(5000, 1000, 600), 2)
     y = 0.6 * t + balance / 1000 + 0.3 * rng.normal(size=600)

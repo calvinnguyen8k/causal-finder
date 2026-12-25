@@ -149,6 +149,10 @@ class _Fmt:
         """``lo`` to ``hi`` with the unit once: "+0.81 to +5.2 points"."""
         return f"{self._scaled(lo, signed)} to {self._scaled(hi, signed)}{self.unit}"
 
+    def between_signed(self, lo: float, hi: float) -> str:
+        """With signs: "between -0.81 and +5.2 points"."""
+        return f"between {self._scaled(lo, True)} and {self._scaled(hi, True)}{self.unit}"
+
     def between(self, a: float, b: float) -> str:
         """Magnitudes, smaller first: "between 0.81 and 5.2 points"."""
         a, b = sorted((abs(a), abs(b)))
@@ -323,7 +327,7 @@ def _answer(result, table, fmt: _Fmt, outcome: str, words: str, better: str) -> 
                 )
             else:
                 body = (
-                    f"the model effect is between {fmt.span(lo, hi)} (estimate {fmt.effect(me['estimate'])}); "
+                    f"the model effect is {fmt.between_signed(lo, hi)} (estimate {fmt.effect(me['estimate'])}); "
                     "the test cannot tell it from zero."
                 )
             if est == "CACE":
@@ -374,8 +378,8 @@ def _rollout_answer(verdicts: pd.DataFrame, words: str, fmt: _Fmt) -> list[str]:
         s = f"Rollout, {q}: estimate {fmt.effect(v['estimate'])} on {words}"
         if np.isfinite([v["ci_low"], v["ci_high"]]).all():
             s += (
-                f", between {fmt.span(v['ci_low'], v['ci_high'])} over the stated range of how strongly the contacted "
-                "holdouts responded"
+                f", {fmt.between_signed(v['ci_low'], v['ci_high'])} over the stated range of how strongly the "
+                "contacted holdouts responded"
             )
         out.append(s + ".")
     return out

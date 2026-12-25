@@ -151,6 +151,8 @@ def grid(n: int, width: int | None = None):
     if n < 1:
         raise ValueError("n must be positive")
     w = int(width) if width is not None else int(np.ceil(np.sqrt(n)))
+    if w < 1:
+        raise ValueError("width must be positive")
     idx = np.arange(n)
     right = idx[(idx % w < w - 1) & (idx + 1 < n)]
     down = idx[idx + w < n]
