@@ -66,6 +66,8 @@ def test_refits_without_an_estimate_are_reported(ds):
     lost = int(np.isnan(r.estimates).sum())
     assert 0 < lost < 20 and r.check.status is cf.Status.WARN
     assert f"{lost} of 20 refits gave no estimate" in r.check.message and np.isfinite(r.check.value["mean"])
+    r = placebo_outcome(_Stub(defect="sometimes"), data, n_sims=2, random_state=3)
+    assert np.isnan(r.estimates).sum() == 1 and "too few are left" in r.check.message
     with pytest.raises(ValueError, match="no valid estimate to test"):
         placebo_outcome(_Stub(defect="never"), data)
 

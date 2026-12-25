@@ -95,8 +95,8 @@ def _check(name: str, est: np.ndarray, compare) -> Check:
     if len(valid) == len(est):
         return compare(name, est)
     message = f"{len(est) - len(valid)} of {len(est)} refits gave no estimate"
-    if not len(valid):
-        return Check(name, "warn", {"n": 0}, message=message)
+    if len(valid) < 2:
+        return Check(name, "warn", {"n": len(valid)}, message=f"{message}: too few are left to compare")
     check = compare(name, valid)
     return Check(name, "warn", check.value, threshold=check.threshold, message=f"{message}; {check.message}")
 
