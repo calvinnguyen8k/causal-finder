@@ -128,7 +128,7 @@
 - Standard errors of both network estimators were too small in small or dense
   networks and when few units carry an estimate, down to 0 when every unit has a
   neighbour in common. On nine networks of 40 to 1,000 units, 95% intervals held
-  the truth in 74% to 96% of 300 simulated tests, now in 87% to 97%. Where the
+  the truth in 74% to 96% of 300 simulated tests, now in 93% to 98%. Where the
   data cannot give an error, it is NaN and the `variance` check says so.
 - `HajekExposure` could reuse the exposure probabilities of another design or
   network when one object was fitted again. `FractionTreatedNeighbours` put 3 of

@@ -100,26 +100,24 @@ def test_no_standard_error_when_every_unit_depends_on_every_other(network):
     design = Bernoulli(n=n, p=0.5)
     rng = np.random.default_rng(0)
     t = np.asarray(design.draw(0).treatment)
-    res = HajekExposure(design).fit(network_data(sparse.csr_matrix(adj), t, t + rng.normal(size=n))).estimate()
+    data = network_data(sparse.csr_matrix(adj), t, t + rng.normal(size=n))
+    res = HajekExposure(design, exposure=FractionTreatedNeighbours(bins=1)).fit(data).estimate()
     assert np.isfinite(res.estimate["direct"]) and np.isnan(res.uncertainty.se["direct"])  # was about 1e-16
     assert "no standard error" in res.diagnostics["variance"].message
 
 
-def test_dense_networks_give_no_finite_error_by_chance():
-    # the dependency-graph variance is often negative here, and was then replaced by the one for independent units
-    adj, design = erdos_renyi(40, mean_degree=8, random_state=0), Bernoulli(n=40, p=0.5)
+def test_no_tiny_errors_by_chance_in_dense_networks():
+    # the dependency-graph variance is often negative or near 0 here
+    adj, design = erdos_renyi(100, mean_degree=8, random_state=0), Bernoulli(n=100, p=0.5)
     q = cf.NetworkEffects("t", "y", saturation=0.5, baseline=0.25)
-    est, negative = HajekExposure(design), 0
-    for r in range(60):
-        t = np.asarray(design.draw(r).treatment)
-        res = est.fit(network_data(adj, t, t + np.random.default_rng(r).normal(size=40))).estimate(q)
-        check = res.diagnostics["variance"]
-        if check.value["residual_share"] < 0.1:
-            assert res.uncertainty.se.isna().any()
-        if "negative" in check.message:
-            negative += 1
-            assert check.status.value == "warn"
-    assert negative > 0
+    for est in (HajekExposure(design), ExposureRegression(design)):
+        ses = []
+        for r in range(100):
+            t = np.asarray(design.draw(r).treatment)
+            y = t + shares(adj, t) + np.random.default_rng(r).normal(size=100)
+            ses.append(est.fit(network_data(adj, t, y)).estimate(q).uncertainty.se)
+        ses = pd.DataFrame(ses)
+        assert (ses.min() > 0.3 * ses.median()).all()  # was down to 3% of the median
 
 
 def test_untreated_units_that_all_look_alike_say_nothing_about_spillover():
@@ -134,6 +132,17 @@ def test_untreated_units_that_all_look_alike_say_nothing_about_spillover():
     alone = network_data(sparse.csr_matrix((n, n)), t, t + np.random.default_rng(0).normal(size=n))
     res = HajekExposure(design).fit(alone).estimate(q)
     assert res.estimate["spillover"] == 0 and res.diagnostics["network_overlap"].status.value == "pass"
+
+
+def test_a_rare_exposure_that_is_present_is_not_called_missing():
+    ring = watts_strogatz(1000, 4, 0.0, 0)
+    design = Bernoulli(n=1000, p=0.5)
+    q = cf.NetworkEffects("t", "y", saturation=0.5, baseline=0.0)
+    est = HajekExposure(design)
+    for r in range(20):
+        t = np.asarray(design.draw(r).treatment)
+        res = est.fit(network_data(ring, t, t + np.random.default_rng(r).normal(size=1000))).estimate(q)
+        assert res.diagnostics["network_overlap"].status.value == "pass"  # the sample size check warns instead
 
 
 def test_a_baseline_nobody_has_is_not_estimated():
@@ -183,14 +192,13 @@ def test_intervals_cover_in_small_and_dense_networks(network):
             res = est.fit(network_data(adj, t, base + t + shares(adj, t))).estimate(q)
             half = 1.96 * res.uncertainty.se.to_numpy()
             hits.append(np.where(np.isfinite(half), np.abs(res.estimate.to_numpy() - truth) <= half, True))
-        # before the correction as low as 74%; the binomial sd of 150 tests at 90% is 2.4 points
-        assert (np.mean(hits, axis=0) > 0.83).all(), (type(est).__name__, np.mean(hits, axis=0))
+        # before the correction as low as 74%; the binomial sd of 150 tests at 95% is 1.8 points
+        assert (np.mean(hits, axis=0) > 0.89).all(), (type(est).__name__, np.mean(hits, axis=0))
 
 
 def test_the_correction_for_shared_neighbours_never_narrows():
     design = Bernoulli(n=40, p=0.1)
     adj = erdos_renyi(40, mean_degree=4, random_state=0)
-    q = cf.NetworkEffects("t", "y", saturation=0.5, baseline=0.25)
     est, largest = HajekExposure(design), 0.0
     for r in range(30):
         t = np.asarray(design.draw(r).treatment)
@@ -198,9 +206,9 @@ def test_the_correction_for_shared_neighbours_never_narrows():
         infos = {(1, s): est._mean(1, s)[2] for s in (0.5, 0.25)}
         if all("weights" in i for i in infos.values()):
             largest = max(largest, est._residual_share({(1, 0.5): 1.0, (1, 0.25): -1.0}, infos, est.dep_))
-        est.estimate(q)
     assert largest > 1  # the case exists: the same units with opposite signs
-    assert est._widened(4.0, largest) == 2.0
+    psi = np.full(40, 0.1)
+    assert est._unit_se(psi, largest, 1.0) >= est._unit_se(psi, 1.0, 1.0)
 
 
 # ---------------------------------------------------------------------- other cases in agents

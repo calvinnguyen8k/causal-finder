@@ -95,12 +95,12 @@ together, and only everyone treated against nobody treated can be compared.
 randomised unit:
 
 - Unit-level designs: the variance sums `psi_i psi_j` over pairs at network
-  distance 2 or less (a dependency-graph variance). In a small or dense
+  distance 2 or less (a dependency-graph variance). That sum can come out near 0
+  or negative by chance, so the variance for independent customers is used if it
+  is larger. In a small or dense
   network, or when few customers carry an estimate, the residuals are clearly
   smaller than the errors, so the variance is divided by the share they would
   keep if errors were independent. Below 10% there is no standard error (NaN).
-  If the variance comes out negative, independent customers are assumed and the
-  check warns.
 - Cluster designs: a leave-one-cluster-out jackknife. The dependency-graph
   version ran about 10% too narrow with 25 clusters; the jackknife allows for
   the small number of clusters.
@@ -144,8 +144,7 @@ population.
 - **Small and dense networks** (tests/test_audit_agents_simulate.py): in 300
   redraws each on random networks of 40 to 400 customers, a grid of 49 and
   scale-free networks of 300 and 1,000, 95% intervals covered the truth 74–96%
-  of the time without the correction above and 87–97% with it. Expect intervals
-  to be somewhat too narrow below a few hundred customers.
+  of the time with the plain dependency-graph variance, and 93–98% now.
 - **Nonlinear spillover:** when spillover grows with the square root of the
   share, the Hájek estimator stays on target. The regression's spillover is
   biased (a documented failure mode).
