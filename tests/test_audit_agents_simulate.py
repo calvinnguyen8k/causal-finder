@@ -7,6 +7,7 @@ from scipy import sparse
 
 import causal_finder as cf
 from causal_finder.agents import (
+    AnyTreatedNeighbour,
     Bernoulli,
     ClusterRandomization,
     CompleteRandomization,
@@ -18,6 +19,7 @@ from causal_finder.agents import (
     erdos_renyi,
     grid,
     stochastic_block,
+    watts_strogatz,
 )
 from causal_finder.simulate import SCM, Additive, Categorical, Gaussian, Linear, TemporalSCM, Threshold, simulate
 from causal_finder.simulate import Bernoulli as Coin
@@ -132,6 +134,19 @@ def test_untreated_units_that_all_look_alike_say_nothing_about_spillover():
     alone = network_data(sparse.csr_matrix((n, n)), t, t + np.random.default_rng(0).normal(size=n))
     res = HajekExposure(design).fit(alone).estimate(q)
     assert res.estimate["spillover"] == 0 and res.diagnostics["network_overlap"].status.value == "pass"
+
+
+def test_a_baseline_nobody_has_is_not_estimated():
+    ring = watts_strogatz(1000, 12, 0.0, 0)
+    design = Bernoulli(n=1000, p=0.5)
+    t = np.asarray(design.draw(0).treatment)
+    y = t + 3.0 * (shares(ring, t) > 0) + np.random.default_rng(0).normal(size=1000)
+    est = HajekExposure(design, exposure=AnyTreatedNeighbour()).fit(network_data(ring, t, y))
+    res = est.estimate(cf.NetworkEffects("t", "y", saturation=0.5, baseline=0.05))
+    assert res.estimate["direct"] == pytest.approx(1.0, abs=4 * res.uncertainty.se["direct"])
+    assert res.estimate[["spillover", "total", "overall"]].isna().all()  # total was 0.9 for a true 2.6
+    check = res.diagnostics["network_overlap"]
+    assert check.status.value == "fail" and "total" in check.message
 
 
 def test_no_standard_error_for_a_mean_of_one_unit():

@@ -58,6 +58,8 @@ MIN_CLUSTERS = 20
 INDEPENDENT_SHARE = 0.7
 #: below this share the data cannot give a standard error
 NO_ERROR_SHARE = 0.1
+#: warn when less than this share of a target allocation's exposures appears in the data
+SEEN_SHARE = 0.8
 
 
 @dataclass(frozen=True)
@@ -349,6 +351,8 @@ class HajekExposure(_NetworkEstimator):
         abar = a.mean()
         unsupported = float(np.sum(np.where(~self.support_[:, t, :], target, 0.0)) / n)
         info = {"unsupported_target_mass": unsupported, "n_arm": int(own.sum())}
+        chance = self.pd_[own, t, :].sum(axis=1)  # of this own treatment, whatever the exposure
+        info["target_mass_seen"] = float(a.sum() / np.sum(1 / chance)) if own.any() else 0.0
         if abar <= 0:
             info["ess"] = 0.0
             if self.clustered_:
@@ -392,13 +396,14 @@ class HajekExposure(_NetworkEstimator):
         means, psis_m, infos = {}, {}, {}
         for key in keys:
             means[key], psis_m[key], infos[key] = self._mean(*key)
-        est, se, shares, same, negative = {}, {}, {}, [], []
+        blind = self._blind_means(infos)
+        est, se, shares, untold, negative = {}, {}, {}, [], []
         n = self.n_
         for name, c in coefs.items():
             est[name] = sum(v * means[k] for k, v in c.items())
-            if np.isfinite(est[name]) and self._same_units(c, infos):
+            if np.isfinite(est[name]) and blind & set(c):
                 est[name] = float("nan")
-                same.append(name)
+                untold.append(name)
             if not c or not np.isfinite(est[name]):  # nothing to compare, or a mean that cannot be estimated
                 se[name], shares[name] = 0.0, 1.0
                 continue
@@ -413,7 +418,7 @@ class HajekExposure(_NetworkEstimator):
                     var, share = _quad(alone, psi) / n**2, self._residual_share(c, infos, alone)
                     negative.append(name)
                 se[name] = self._widened(var, share)
-        checks = self._overlap_checks(infos, same)
+        checks = self._overlap_checks(infos, untold)
         table = pd.DataFrame(
             [
                 {"own_treatment": k[0], "allocation": k[1], "mean": means[k]}
@@ -433,21 +438,25 @@ class HajekExposure(_NetworkEstimator):
             negative,
         )
 
-    def _same_units(self, coef: dict, infos: dict) -> bool:
-        """True if an effect compares the same units with the same weights although the allocations differ.
+    def _blind_means(self, infos: dict) -> set:
+        """Means ``m(t, s)`` that the data say nothing about.
 
-        For example, when every untreated unit has the same number of treated neighbours: nothing is learnt about
-        others. With allocations that give every unit the same exposure (no neighbours), the effect is 0 instead.
+        If all units with own treatment ``t`` have the same exposure, they can speak only for the allocation that
+        gives the most units that exposure, and for others with the same exposures (when no unit has neighbours).
         """
-        ks = list(coef)
-        if len(ks) < 2 or all(np.allclose(infos[k]["target"], infos[ks[0]]["target"]) for k in ks):
-            return False
-        U = np.column_stack([coef[k] * infos[k]["weights"] / infos[k]["weights"].sum() for k in ks])
-        return bool(np.linalg.norm(U.sum(axis=1)) <= 1e-9 * np.linalg.norm(U))
+        out = set()
+        for t in (0, 1):
+            ks = [k for k in infos if k[0] == t and "weights" in infos[k]]
+            if not ks or np.ptp(self.level_[self.t_ == t]) > 0:
+                continue
+            best = max(ks, key=lambda k: infos[k]["target_mass_seen"])
+            out |= {k for k in ks if not np.allclose(infos[k]["target"], infos[best]["target"])}
+        return out
 
-    def _overlap_checks(self, infos: dict, same: list[str]) -> list[Check]:
+    def _overlap_checks(self, infos: dict, untold: list[str]) -> list[Check]:
         worst_unsup = max(v["unsupported_target_mass"] for v in infos.values())
         empty = [k for k, v in infos.items() if v["ess"] == 0]
+        seen = min(v["target_mass_seen"] for v in infos.values())
         ess_ratio = min((v["ess"] / v["n_arm"]) if v["n_arm"] else 0.0 for v in infos.values())
         out = []
         if empty:
@@ -458,11 +467,11 @@ class HajekExposure(_NetworkEstimator):
                     "allocation); that mean cannot be estimated from this design"
                 ),
             )
-        elif same:
+        elif untold:
             status = "fail"
             msg = (
-                f"every unit that counts for {', '.join(same)} has the same exposure under this draw, so the data say "
-                "nothing about another allocation"
+                "all units with the same own treatment have the same exposure in these data, which say nothing about "
+                f"an allocation with other exposures: no estimate of {', '.join(untold)}"
             )
         elif worst_unsup > UNSUPPORTED_SHARE:
             status, msg = (
@@ -470,6 +479,14 @@ class HajekExposure(_NetworkEstimator):
                 (
                     f"{worst_unsup:.1%} of the target allocation's exposure mass is never produced by the design; "
                     "the estimate leaves those exposures out and is biased if outcomes differ there"
+                ),
+            )
+        elif seen < SEEN_SHARE:
+            status, msg = (
+                "warn",
+                (
+                    f"only {seen:.0%} of a target allocation's exposures appear in these data; the estimate leaves "
+                    "the rest out and is biased if outcomes differ there"
                 ),
             )
         else:
