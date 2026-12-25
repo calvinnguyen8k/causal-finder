@@ -147,6 +147,9 @@ def test_a_baseline_nobody_has_is_not_estimated():
     assert res.estimate[["spillover", "total", "overall"]].isna().all()  # total was 0.9 for a true 2.6
     check = res.diagnostics["network_overlap"]
     assert check.status.value == "fail" and "total" in check.message
+    res = est.estimate(cf.NetworkEffects("t", "y", saturation=0.5, baseline=0.4))  # nearly everyone has one there too
+    assert res.estimate["total"] == pytest.approx(1.0, abs=4 * res.uncertainty.se["total"])
+    assert np.isnan(res.estimate["spillover"])
 
 
 def test_no_standard_error_for_a_mean_of_one_unit():

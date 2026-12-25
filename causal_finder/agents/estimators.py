@@ -396,12 +396,11 @@ class HajekExposure(_NetworkEstimator):
         means, psis_m, infos = {}, {}, {}
         for key in keys:
             means[key], psis_m[key], infos[key] = self._mean(*key)
-        blind = self._blind_means(infos)
         est, se, shares, untold, negative = {}, {}, {}, [], []
         n = self.n_
         for name, c in coefs.items():
             est[name] = sum(v * means[k] for k, v in c.items())
-            if np.isfinite(est[name]) and blind & set(c):
+            if np.isfinite(est[name]) and self._untold(c, infos):
                 est[name] = float("nan")
                 untold.append(name)
             if not c or not np.isfinite(est[name]):  # nothing to compare, or a mean that cannot be estimated
@@ -438,20 +437,23 @@ class HajekExposure(_NetworkEstimator):
             negative,
         )
 
-    def _blind_means(self, infos: dict) -> set:
-        """Means ``m(t, s)`` that the data say nothing about.
+    def _untold(self, coef: dict, infos: dict) -> bool:
+        """True if the data say nothing about an effect because all units of an own treatment have one exposure.
 
-        If all units with own treatment ``t`` have the same exposure, they can speak only for the allocation that
-        gives the most units that exposure, and for others with the same exposures (when no unit has neighbours).
+        They then have one mean for every allocation: it says nothing about the difference between two allocations
+        (spillover), nor about an allocation that rarely gives that exposure. Nothing is lost if both allocations give
+        every unit the same exposures (when no unit has neighbours).
         """
-        out = set()
         for t in (0, 1):
-            ks = [k for k in infos if k[0] == t and "weights" in infos[k]]
+            ks = [k for k in coef if k[0] == t]
             if not ks or np.ptp(self.level_[self.t_ == t]) > 0:
                 continue
-            best = max(ks, key=lambda k: infos[k]["target_mass_seen"])
-            out |= {k for k in ks if not np.allclose(infos[k]["target"], infos[best]["target"])}
-        return out
+            if min(infos[k]["target_mass_seen"] for k in ks) < SEEN_SHARE:
+                return True
+            differ = any(not np.allclose(infos[k]["target"], infos[ks[0]]["target"]) for k in ks)
+            if differ and {k[0] for k in coef} == {t}:
+                return True
+        return False
 
     def _overlap_checks(self, infos: dict, untold: list[str]) -> list[Check]:
         worst_unsup = max(v["unsupported_target_mass"] for v in infos.values())
@@ -471,7 +473,8 @@ class HajekExposure(_NetworkEstimator):
             status = "fail"
             msg = (
                 "all units with the same own treatment have the same exposure in these data, which say nothing about "
-                f"an allocation with other exposures: no estimate of {', '.join(untold)}"
+                f"an allocation with other exposures: no estimate of {', '.join(untold)}; at least {seen:.0%} of each "
+                "allocation's exposures appear"
             )
         elif worst_unsup > UNSUPPORTED_SHARE:
             status, msg = (
