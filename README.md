@@ -3,9 +3,9 @@
 Find causes, measure effects, simulate what's next.
 
 A Python library for the whole causal workflow: simulate data whose causal
-truth is known, discover structure, estimate effects (ATE, CATE, ITE, uplift),
-answer unit-level counterfactuals, and simulate scenarios and agents, with
-validation built into every result. The architecture is in
+truth is known, discover structure, analyse campaign and A/B tests, estimate
+effects (ATE, CATE, ITE, uplift), answer unit-level counterfactuals, and
+simulate scenarios and agents, with validation built into every result. The architecture is in
 [docs/design.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/design.md).
 
 [![PyPI](https://img.shields.io/pypi/v/causal-finder)](https://pypi.org/project/causal-finder/)
@@ -13,7 +13,7 @@ validation built into every result. The architecture is in
 [![tests](https://github.com/calvinnguyen8k/causal-finder/actions/workflows/test.yml/badge.svg)](https://github.com/calvinnguyen8k/causal-finder/actions/workflows/test.yml)
 [![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](https://github.com/calvinnguyen8k/causal-finder/blob/main/LICENSE)
 
-**Status:** alpha. Simulation, discovery, effect estimation,
+**Status:** alpha. Simulation, discovery, campaign and A/B tests, effect estimation,
 counterfactuals, scenarios and policy, network effects, validation and
 evaluation are all in place, and every method is tested against known truth.
 The API may still change between minor versions. See the
@@ -158,358 +158,183 @@ print(cf.__version__)
 
 ## What's inside
 
-| Area | Methods |
-|---|---|
-| Simulation | Structural causal models with mixed types, time lags, hidden confounders, interventions and network spillover; ready-made next-best-offer, churn and campaign worlds with the true effects stored |
-| Discovery | PC, GES, DirectLiNGAM, ICA-LiNGAM, VARLiNGAM, NOTEARS, Granger, bootstrap ensembles |
-| Average effects | Difference in means, regression adjustment, IPW, AIPW, double machine learning, IV (2SLS, Wald), campaign experiments, survival effects (time to churn) |
-| Uplift modelling | S, T, X, R and DR meta-learners for any number of offers; Qini, AUUC and uplift at top k%; calibration checks; next best offer per customer |
-| Counterfactuals | Abduction, action and prediction for individual units; probability of causation bounds |
-| Futures and policy | Scenario simulation over time, backtesting, policy learning under budgets |
-| Networks | Direct, spillover, total and overall effects with network-aware variance |
-| Validation | Overlap checks, sensitivity analysis, refutation tests, interval coverage studies |
-| Evaluation | SHD, edge precision and recall, bias and RMSE against the truth, PEHE, policy value |
+| Area | Methods | Guide |
+|---|---|---|
+| Campaign tests | Rule-versus-model campaign tests with contacted holdouts (`CampaignEstimator`): ITT, CACE and rollout effects, and a plain verdict; power and sample size before the test | [experiments](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/experiments.md) |
+| A/B tests | One control and any number of variants (`ABTest`): rates, means and ratios such as fees per transaction, guardrails with a stated margin, corrections for several metrics and variants, segments, and one verdict per variant; CUPED and CUPAC adjustment; a `report` of the whole test | [A/B tests](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/experiments/README.md#abtest-one-control-any-variants-several-metrics) |
+| Average effects | Difference in means, regression adjustment, IPW, AIPW, double machine learning, IV (2SLS, Wald) | [estimation](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/estimation.md) |
+| Time to churn | Kaplan-Meier contrasts, inverse probability of censoring weighting, and a doubly robust estimator | [survival](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/survival.md) |
+| Uplift modelling | S, T, X, R and DR meta-learners for any number of offers; Qini, AUUC and uplift at top k%; calibration checks; next best offer per customer | [uplift](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/uplift.md) |
+| Policy | Who gets which offer under a budget and per-offer limits; the value of any policy on held-out customers | [policy](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/policy.md) |
+| Counterfactuals | Abduction, action and prediction for individual units; probability of causation bounds; intervals for individual effects | [counterfactuals](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/counterfactuals.md) |
+| Futures | Scenario simulation over time, backtesting | [futures](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/futures.md) |
+| Networks | Direct, spillover, total and overall effects with network-aware variance | [agents](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/agents.md) |
+| Discovery | PC, GES, DirectLiNGAM, ICA-LiNGAM, VARLiNGAM, NOTEARS, Granger, bootstrap ensembles | [discovery](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/discovery.md) |
+| Identification | Whether a graph lets you measure an effect, and what to adjust for | [core](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/core/README.md#identification) |
+| Simulation | Structural causal models with mixed types, time lags, hidden confounders, interventions and network spillover; ready-made next-best-offer, churn, campaign and A/B test worlds with the true effects stored | [simulate](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/simulate/README.md) |
+| Validation | Overlap checks, sensitivity analysis, refutation tests, interval coverage studies | [sensitivity](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/sensitivity.md), [validate](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/validate/README.md) |
+| Evaluation | SHD, edge precision and recall, bias and RMSE against the truth, PEHE, policy value | [evaluate](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/evaluate/README.md) |
+| Scale and tracking | The same results on one core, on all cores (joblib) or on Spark; MLflow logging | [scale](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/scale.md) |
 
-## The banking examples: churn, next best offer, campaign tests
+The examples in the guides run as written (CI runs them all), and the guides say
+what each method assumes and when it fails.
 
-The examples use three synthetic banking worlds, because these are the
-problems the library was built for. They are invented: no real customer data,
-schemas or business details.
+## Examples
 
-- **Churn** is a customer leaving: closing their accounts or moving their
-  money elsewhere. Banks try to prevent it with retention offers, such as a
-  waived fee. Churn can be measured as yes/no ("left within 6 months") or as
-  the time until the customer leaves.
-- **Next best action (NBA)** and **next best offer (NBO)** mean choosing, for
-  each customer, the one action (NBA) or product offer (NBO) that does the
-  most good compared with doing nothing, or choosing nothing. Causally, it is
-  an uplift question (how much does each offer change this customer's
-  outcome?) followed by a policy (who gets which offer, within a budget). The
-  `nba_nbo` world simulates the offer case.
-- A **campaign test** checks whether a marketing campaign works: from the
-  customers picked for it, a random holdout group is not contacted, and the
-  two groups are compared.
-
-| World | What it represents | Treatment | Outcome | The true effect |
-|---|---|---|---|---|
-| `churn` | customers who may leave; some get a retention offer, targeted on engagement and balance | `offer`: `none`, `fee_waiver`, `rate_bump` | `churned_6m` (1 if the customer left within 6 months); also time to churn (`churn`: `months_observed`, `churned`) | how the churn rate would change if every customer got the offer instead of none: a fee waiver lowers 6-month churn from about 14% to 10% |
-| `nba_nbo` | customers given one of three product offers, or none, by a legacy targeting rule | `offer`: `none`, `credit_card`, `personal_loan`, `savings_plus` | `converted` (1 if the customer took up a new product); `margin` (its value minus the offer's cost) | each offer's uplift against no offer, for each customer and on average (a credit card offer raises conversion from about 7% to 17%), and the value of any rule that picks offers |
-| `campaign_2x2` | a campaign where a business rule and a model each pick customers, each with a holdout; some holdouts are contacted anyway | assignment to the campaign (`group`) and actual contact (`contacted`) | `converted` | the campaign effect within each arm, and the model effect: how much more the campaign gains on the model's picks than on the rule's |
-
-Offers in `churn` and `nba_nbo` are targeted, so a naive comparison is
-confounded; `randomized=True` gives a randomised test and
-`hidden_confounding=` adds an unobserved driver. The true effects come from
-each simulated customer's own outcome under every offer, so they are exact
-for the sample drawn. More in the
+The examples use synthetic banking worlds, because these are the problems the
+library was built for. No real customer data is involved, and the true effects
+are stored with the data, so you can check every answer. What each world
+contains is in the
 [simulate README](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/simulate/README.md#ready-made-worlds).
 
-## Quick look
+- A **campaign test** checks whether a marketing campaign works: from the
+  customers picked for it, a random holdout group is not contacted, and the
+  two groups are compared. The example is in *Why causal-finder*, above.
+- An **A/B test** puts customers at random into a control group and one or
+  more variants, and compares them.
+- **Churn** is a customer leaving: closing their accounts or moving their
+  money elsewhere. Banks try to prevent it with retention offers, such as a
+  waived fee.
+- **Next best action (NBA)** and **next best offer (NBO)** mean choosing, for
+  each customer, the one action (NBA) or product offer (NBO) that does the
+  most good compared with doing nothing, or choosing nothing.
+
+To use your own data, put it in
+`cf.CausalData(df, treatment=..., outcome=..., covariates=[...])`. Covariates
+must be measured before the treatment. `ABTest` needs only `covariates`, because
+you name the groups and metrics in the test itself.
+
+### A/B test: which variant should go live?
+
+Two offers are tested against a control. Both raise conversion, but offer B
+also doubles complaints. You name what a variant should improve (the primary
+metric) and what it must not harm (a guardrail, with the largest harm you
+would accept):
 
 ```python
 import causal_finder as cf
+from causal_finder.experiments import ABTest, Metric, Ratio, report
 
-# A synthetic churn world: retention offers, churn as yes/no and as time to churn.
-ds = cf.simulate.worlds.churn(n=20_000, hidden_confounding=0.5, random_state=0)
-print(ds.data)  # observed columns, with roles (treatment, outcome, covariates)
-print(ds.truth.admg)  # true graph over observed variables (hidden confounding as <->)
+# 60,000 simulated customers: both offers raise conversion from 10% to 12%; offer_b takes complaints from 2% to 4%
+ds = cf.simulate.worlds.ab_test(
+    n=60_000, shares={"control": 0.5, "offer_a": 0.25, "offer_b": 0.25},
+    lifts={"offer_a": {"converted": 0.2}, "offer_b": {"converted": 0.2, "complained": 1.0}}, random_state=0,
+)
+test = ABTest(
+    group="variant", control="control",
+    primary=[Metric("converted")],
+    guardrails=[Metric("complained", better="lower", margin=0.005)],  # at most 0.5 points more complaints
+    secondary=[Ratio("fees", "transactions")],  # total fees / total transactions
+    planned_shares=ds.planned_shares, adjust="lin",
+)
+res = test.fit(ds.data).estimate()
 
-# Exact answers to causal questions, from the stored noise of every customer
-print(ds.truth.answer(cf.ATE("offer", "churned_6m", contrast=("fee_waiver", "none"))))
-print(ds.truth.answer(cf.SurvivalEffect("offer", "churn", ("rate_bump", "none"), horizon=12, measure="rmst")))
-print(ds.truth.answer(cf.ITE("offer", "churned_6m", ("fee_waiver", "none"))))  # per customer
-
-# Identification from a graph
-g = cf.DAG(edges=["u -> t", "u -> y", "t -> m", "m -> y"])
-print(cf.identify(g, "t", "y", hidden=["u"]))  # front-door through m
-
-# Build your own world
-from causal_finder.simulate import SCM, Linear, Threshold, simulate
-
-scm = SCM({"z": Linear(), "t": Threshold({"z": 1.0}), "y": Linear({"t": 2.0, "z": 1.0})})
-train, test = simulate(scm, 10_000, random_state=1, treatment="t", outcome="y").split(0.5, random_state=2)
+print(res.verdict())  # offer_a: go. offer_b: no go, because the complaints guardrail is breached
+print(res.table()[["role", "estimate", "ci_low", "ci_high", "finding"]])  # offer_a: +1.8 points (1.2 to 2.4)
+print(ds.truth.table)  # the true effects: +2 points of conversion for both
+print(report(res))  # the whole test as one readout, in Markdown
 ```
 
-## Discovery
+"Go" means that a primary metric improved, none got worse, every guardrail
+holds, and the group sizes and balance show no problem. With several primary
+metrics or variants, the findings are corrected for the number of comparisons.
+The verdict assumes random assignment, that one customer's offer does not affect
+another's outcome, and one analysis at the planned end: looking every day and
+stopping when it looks good breaks it. To plan such a test, see
+[planning an A/B test](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/experiments/README.md#planning-an-ab-test-several-variants-guardrails-and-ratios);
+for ratio metrics the planner can promise up to 1.8 points too much power.
+
+### Churn: does a retention offer keep customers?
+
+Offers were targeted on engagement and balance, so customers who got one differ
+from those who did not, and a plain comparison is misleading. AIPW adjusts for
+the traits that drove the targeting:
 
 ```python
 import causal_finder as cf
-from causal_finder.discovery import PC, GES, DirectLiNGAM, BootstrapEnsemble
-from causal_finder.simulate import linear_gaussian_scm, random_dag, simulate
+from causal_finder.estimation import AIPW, SurvivalAIPW
 
-# 8 variables, linear effects, uniform (non-Gaussian) noise; the true graph is stored
-scm = linear_gaussian_scm(random_dag(8, random_state=0), noise="uniform", random_state=0)
-ds = simulate(scm, 5_000, random_state=0)
-print(ds.truth.graph)  # the answer: 8 edges, and x4 is unconnected
-
-res = PC(alpha=0.01).fit(ds.data).estimate()
-print(res.estimate)  # the equivalence class: x0 -- x3 and x0 -- x7 can point either way
-print(cf.evaluate.score(res, ds.truth))  # shd 0.0: every edge right, scored against the true class
-
-print(DirectLiNGAM().fit(ds.data).estimate().estimate)  # non-Gaussian noise orients every edge: all 8 right
-
-ens = BootstrapEnsemble(GES(), n_bootstrap=50, random_state=0).fit(ds.data)
-print(ens.estimate().estimate)  # consensus over 50 resamples: the true class again
-print(ens.edge_frequencies_.head(10))  # how often each edge appeared; x4 -> x2 (0.30) is noise
-```
-
-PC reads each collider from all separating sets (`collider_rule="majority"`,
-the default). With `collider_rule="standard"`, one test fooled by a
-near-cancellation (`x2` and `x5` look independent given `x6`) orients
-`x1 -> x2` backwards here, and the score shows `shd 1.0`.
-
-PC, GES, a GES/PC hybrid, DirectLiNGAM, ICA-LiNGAM, NOTEARS, VAR-LiNGAM and
-Granger, with mixed-type tests and scores, background knowledge and bootstrap
-edge stability. What each assumes, how each fails, and the benchmark are in
-[docs/discovery.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/discovery.md).
-
-## Effect estimation
-
-```python
-import causal_finder as cf
-from causal_finder.estimation import AIPW, DML
-
+# yes/no: did the customer leave within 6 months?
 ds = cf.simulate.worlds.churn(n=20_000, random_state=0)
+print(ds.data.frame.groupby("offer")["churned_6m"].mean())  # plain comparison: a fee waiver looks like only -1.4 points
+q = cf.ATE("offer", "churned_6m", contrast=("fee_waiver", "none"))
 est = AIPW(random_state=0).fit(ds.data, graph=ds.graph)  # adjustment set chosen from the graph
-res = est.estimate(cf.ATE("offer", "churned_6m", contrast=("fee_waiver", "none")))
-print(res.estimate, res.ci())  # about -0.036 (-0.048, -0.024); the truth here is -0.042
+res = est.estimate(q)
+print(res.estimate, res.ci())  # -3.6 points of churn (-4.8 to -2.4)
+print(ds.truth.answer(q))  # the truth: -4.2 points
 print(res.diagnostics)  # overlap, clipping, effective sample size, balance, nuisance fit
-print(est.estimate(cf.ATT("offer", "churned_6m", ("rate_bump", "none"))))  # same fit, another question
+print(est.sensitivity(q).summary())  # how strong a hidden confounder must be to explain the effect away
+
+# time to churn: customers whose follow-up ended early are censored, not counted as staying
+ds = cf.simulate.worlds.churn(n=20_000, dropout=0.04, dropout_by=1.0, random_state=0)
+q = cf.SurvivalEffect("offer", "churn", ("fee_waiver", "none"), horizon=6.0, measure="rmst")
+res = SurvivalAIPW(random_state=0).fit(ds.data).estimate(q)
+print(res.estimate, res.ci())  # months gained in the first 6: 0.15 (0.11 to 0.19)
+print(ds.truth.answer(q))  # the truth: 0.12
 ```
 
-Difference in means, regression adjustment, IPW, AIPW and double machine
-learning (interactive and partially linear models), with cross-fitting, any
-number of arms, ATE/ATT/ATC, overlap and balance diagnostics, and Monte Carlo
-coverage checks (`cf.validate.coverage_study`). Assumptions, failure modes,
-coverage results and the comparisons with DoubleML, EconML and DoWhy are in
-[docs/estimation.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/estimation.md).
+Both assume that no unmeasured trait drives both the offer and churn. The data
+cannot prove that. The sensitivity analysis says how strong such a trait would
+have to be to explain the first result away.
 
-## Uplift modelling
+### Next best offer: who should get which offer?
 
-Which customers should get which offer? Uplift models estimate, for each customer,
-how much an offer changes the outcome compared with no offer, and the metrics score
-that ranking on held-out data.
+First an uplift model estimates how much each offer changes each customer's
+chance of buying, and is checked on customers it has not seen. Then a policy
+picks offers within a budget:
 
 ```python
 import causal_finder as cf
 from causal_finder.estimation import DRLearner, cate_calibration
 from causal_finder.evaluate import uplift_report
 
-ds = cf.simulate.worlds.nba_nbo(n=16_000, random_state=5)
-train, test = ds.split(0.5, random_state=0)
+# a test that gave each customer one of three offers, or none, at random
+ds = cf.simulate.worlds.nba_nbo(n=20_000, randomized=True, random_state=1)
+train, test = ds.data.split(0.5, random_state=0)
 q = cf.Uplift("offer", "converted", arms=("credit_card", "personal_loan", "savings_plus"), control="none")
-res = DRLearner(final_model="boosting", random_state=0).fit(train.data).estimate(q)
+uplift = DRLearner(final_model="boosting", random_state=0).fit(train).estimate(q)
+print(uplift.predict(test).head())  # predicted uplift of each offer against no offer, per customer
+print(uplift_report(uplift, test))  # Qini, AUUC, uplift in the top 10%, per offer; refuses training rows
+print(cate_calibration(uplift, test, arm="credit_card").summary())  # warns: real differences are 0.8 times those predicted
 
-scores = res.predict(test.data)  # predicted uplift of each offer against no offer
-best = scores.idxmax(axis=1).where(scores.max(axis=1) > 0, "none")  # next best offer per customer
-print(uplift_report(res, test.data))  # Qini, AUUC, uplift in the top 10%, per offer; refuses training rows
-print(cate_calibration(res, test.data, arm="credit_card").summary())  # BLP and GATES on held-out data
-```
-
-S, T, X, R and DR learners for any number of arms, DR pointwise intervals with
-a linear final stage, Qini/AUUC/uplift-at-k, PEHE and policy value against the
-truth, and a calibration check (best linear predictor and sorted group effects).
-Details, failure modes and the comparisons with CausalML and EconML are in
-[docs/uplift.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/uplift.md).
-
-## Sensitivity and refutation
-
-```python
-import causal_finder as cf
-from causal_finder.estimation import AIPW
-
-ds = cf.simulate.worlds.churn(n=20_000, random_state=0)
-est = AIPW(random_state=0).fit(ds.data, graph=ds.graph)
-s = est.sensitivity(cf.ATE("offer", "churned_6m", ("fee_waiver", "none")), benchmarks=["engagement"], data=ds.data)
-print(s.summary())  # robustness value: how strong a hidden confounder must be to explain the effect away
-q = cf.ATE("offer", "churned_6m", ("fee_waiver", "none"))
-print(cf.validate.refute(AIPW(random_state=0), ds.data, query=q, graph=ds.graph))  # placebo, random common cause, subsets
-```
-
-Omitted-variable bounds for AIPW and DML with any models (Chernozhukov et al.,
-2022), Cinelli–Hazlett sensitivity for linear regression, E-values, and four
-refuters. Each is checked against known truth and against DoubleML,
-PySensemakr or DoWhy; see [docs/sensitivity.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/sensitivity.md).
-
-## Campaign experiments
-
-```python
-import causal_finder as cf
-from causal_finder.experiments import CampaignEstimator
-
-# rule-selected and model-selected customers, each split into holdout and campaign;
-# some holdouts were contacted anyway
-ds = cf.simulate.worlds.campaign_2x2(holdout_share=0.2, contamination=0.1, contamination_by="baseline")
-res = CampaignEstimator(ds.design, adjust="lin").fit(ds.data).estimate()
-print(res.table())  # campaign effect per arm (ITT and CACE), model effect, descriptive rows labelled as such
-```
-
-The model effect is the interaction (B4 − B3) − (B2 − B1), not B4 − B2. ITT
-stays valid whatever the contamination; the CACE (two-stage least squares
-with assignment as the instrument, Anderson–Rubin sets when the first stage
-is weak) recovers the effect of contact on compliers. Checks flag
-contamination, who was contaminated, contamination gaps between arms, weak
-first stages, imbalance and sample ratio mismatch. `TwoStageLS` and `Wald`
-are also available on their own. All eight known-truth scenarios of the
-design, and the comparisons with linearmodels and DoWhy, are in
-[docs/experiments.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/experiments.md).
-
-## Time to churn
-
-```python
-import causal_finder as cf
-from causal_finder.estimation import SurvivalAIPW
-
-ds = cf.simulate.worlds.churn(n=20_000, dropout=0.04, dropout_by=1.0)  # censoring that depends on engagement
-q = cf.SurvivalEffect("offer", "churn", ("fee_waiver", "none"), horizon=6.0, measure="rmst")
-print(SurvivalAIPW(random_state=0).fit(ds.data).estimate(q))  # months gained by month 6, censoring handled
-```
-
-Kaplan-Meier contrasts, inverse probability of censoring weighting and the
-doubly robust estimator, for survival and risk at a horizon and restricted
-mean survival time. Customers whose follow-up ended early are censored, not
-counted as non-churners. Coverage, failure modes and the comparison with
-lifelines are in [docs/survival.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/survival.md).
-
-## Counterfactuals
-
-```python
-import causal_finder as cf
-
-ds = cf.simulate.worlds.churn(n=20_000, random_state=0)
-sub = ds.truth.admg.subgraph(["tenure", "segment", "log_balance", "engagement", "offer", "churned_6m"])
-G = cf.DAG(sub.nodes, sub.edges)
-f = ds.data.frame
-churned = f.index[(f["offer"] == "none") & (f["churned_6m"] == 1)].tolist()
-q = cf.Counterfactual(do={"offer": "fee_waiver"}, outcome="churned_6m", units=churned)
-print(cf.counterfactual.FittedSCM(G, random_state=0).fit(ds.data).estimate(q).bounds)  # would each have stayed?
-```
-
-`FittedSCM` answers "what would this customer have done" by abduction,
-action and prediction: exact points for additive-noise continuous variables,
-and for yes/no outcomes bounds that hold under any noise model (or a
-probability when a noise model is asserted). `PNSBounds` bounds the
-probabilities of causation (did the offer cause this customer to stay?), and
-`ConformalITE` gives each customer's effect an interval with a coverage
-guarantee. Assumptions, checks against the truth and the comparison with
-DoWhy are in [docs/counterfactuals.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/counterfactuals.md).
-
-## Scenarios over time
-
-```python
-import causal_finder as cf
-from causal_finder.simulate.mechanisms import Gaussian, Linear
-
-world = cf.simulate.TemporalSCM({  # a known-truth panel: outreach x drives balance y
-    "x": Linear({"x[t-1]": 0.6}, intercept=0.5),
-    "y": Linear({"x": 1.0, "y[t-1]": 0.5, "x[t-1]": -0.3}, noise=Gaussian(0.7)),
-})
-panel = world.simulate(200, 30, random_state=0).frame  # 200 units x 30 months
-history = cf.CausalData(panel, unit="unit", time="time")
-
-sim = cf.futures.ScenarioSimulator(world.graph, horizon=8, draws=300, random_state=0).fit(history)
-push = sim.estimate(cf.Scenario("Retention push").at(32, x=cf.Ramp(3.0, over=3)))
-print(push.contrast(sim.estimate()).mean("y"))  # effect per month, same draws in both scenarios
-print(cf.futures.rolling_origin(cf.futures.ScenarioSimulator(world.graph, draws=200), history,
-                          origins=[20, 24], horizon=4))  # refits on pre-origin rows only
-```
-
-Scenario forecasts from a temporal model fitted to history, or declared with
-equations, parameter priors and levers (`cf.futures.TemporalSCM`, ported from
-PyCausalSim's futures engine). Every scenario runs on the same parameter
-draws and noise, so contrasts are causal and identical scenarios differ by
-exactly zero; extrapolation is flagged; backtests refit on what was known at
-each origin. See [docs/futures.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/futures.md).
-
-## Next best offer under a budget
-
-```python
-import causal_finder as cf
-
-data = cf.simulate.worlds.nba_nbo(n=20_000, random_state=1).data.with_roles(outcome="margin")
-train, test = data.split(0.5, random_state=0)
+# who gets what, with at most 6 per customer to spend and loans for at most 10% of customers
+train, test = train.with_roles(outcome="margin"), test.with_roles(outcome="margin")  # value minus the offer's cost
 q = cf.Policy("offer", "margin", cost={"credit_card": 15, "personal_loan": 25, "savings_plus": 5},
               budget_per_unit=6.0, max_share={"personal_loan": 0.10})
-res = cf.futures.DRPolicyLearner(random_state=0).fit(train).estimate(q)  # who gets which offer, within budget
-ev = cf.futures.evaluate_policies(test, {"learned": res}, cost=q.cost)  # doubly robust value on held-out rows
-print(ev.difference("learned", "observed"))                                    # against what was actually done
+policy = cf.futures.DRPolicyLearner(random_state=0).fit(train).estimate(q)
+print(policy.assign(test, exact=True).value_counts())  # one offer, or none, each; meets both limits on this list
+ev = cf.futures.evaluate_policies(
+    test, {"learned": policy, "savings for all": "savings_plus"}, cost=q.cost, random_state=0
+)
+print(ev.estimate[["value", "mean_cost"]])  # margin and spend per customer, on held-out customers
+print(ev.difference("learned", "savings for all"))  # +6.7 per customer (5.1 to 8.3)
 ```
 
-Policies give each customer one offer (or none) to maximise the mean
-outcome within an average budget and per-offer limits, either from any CATE
-learner with exact constrained assignment or as a short, readable policy
-tree. Their values are estimated on held-out rows only, with intervals. In
-the next-best-offer world the regret against the true optimum and the
-coverage of the value intervals are measured; see
-[docs/policy.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/policy.md).
+Compare policies that cost about the same. The table also shows what the random
+offers of the test did (`observed`): they earned 6.0 per customer and cost 11.3,
+against 7.3 and 5.5 for the learned policy.
 
-## Direct and spillover effects on networks
-
-```python
-import causal_finder as cf
-import numpy as np
-import pandas as pd
-
-adj, community = cf.agents.stochastic_block([40] * 30, p_in=0.2, p_out=0.002, random_state=0)
-design = cf.agents.TwoStageSaturation(clusters=community, saturations=(0.0, 0.5))
-t = np.asarray(design.draw(random_state=1).treatment)
-share = adj @ t / np.maximum(np.asarray(adj.sum(axis=1)).ravel(), 1)  # share of treated neighbours
-y = 1.0 * t + 2.0 * share + np.random.default_rng(0).normal(size=len(t))  # own effect 1, spillover 2
-data = cf.CausalData(pd.DataFrame({"t": t, "y": y}), treatment="t", outcome="y", network=adj)
-res = cf.agents.HajekExposure(design).fit(data).estimate(cf.NetworkEffects("t", "y", saturation=0.5))
-print(res.table(0.9))  # direct, spillover, total and overall effects, each with an interval
-```
-
-When customers influence each other, one randomised experiment can separate
-the effect of being treated from the effect of treated neighbours. Designs
-(Bernoulli, cluster, two-stage saturation) are frozen once drawn; a
-design-based Hájek estimator and an exposure regression give each effect
-with standard errors that allow for dependence between neighbours, checked
-for coverage against simulated networks. Agent dynamics over time keep the
-treatment frozen and give exact effects by rerunning each agent with its own
-treatment flipped. See [docs/agents.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/agents.md).
-
-## Running at scale
-
-```python
-import causal_finder as cf
-from causal_finder.estimation import AIPW
-
-def make_data(seed):  # a fresh simulated sample per replicate
-    return cf.simulate.worlds.churn(n=2_000, random_state=seed)
-
-
-with cf.parallel_backend("joblib", n_jobs=4):  # or "spark" for a cluster
-    study = cf.validate.coverage_study(
-        make_data, lambda: AIPW(random_state=0), cf.ATE("offer", "churned_6m", ("fee_waiver", "none")), n_reps=40
-    )
-print(study.summary())  # coverage of the 95% intervals, bias, RMSE, SE ratio
-```
-
-Cross-fitting folds, bootstrap resamples, refutation refits and coverage
-replicates run on the backend you choose: a plain loop, joblib on one
-machine, or Spark. The same seeds give the same numbers on every backend
-(checked in CI, Spark included). `cf.tracking.log_result(result)` logs any
-result to MLflow (estimate, interval, diagnostics, settings, and the full
-record, which loads back unchanged). See [docs/scale.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/scale.md).
+Qini, AUUC and uplift in the top 10% are valid only on randomised data. With
+offers targeted in the past, the learner, the calibration check and the policy
+values still work if the data hold every trait that drove both the targeting and
+the outcome.
 
 ## Benchmark suite
 
 [benchmarks/suite](https://github.com/calvinnguyen8k/causal-finder/tree/main/benchmarks/suite)
-holds nine named tasks with frozen seeds (ATE, the overlap-weighted effect,
-CATE, uplift, a contaminated campaign test, and discovery), run on the same data with causal-finder,
-EconML, CausalML, DoWhy, causal-learn and lingam and scored against the known
-truth. Comparisons are paired by seed with 95% intervals; see the
-[leaderboard](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/suite/v2/LEADERBOARD.md).
-The tasks are causal-finder's own simulators, so read the results as
-behaviour on these worlds, not on real data.
-A separate real-data track, r1, runs the same libraries on LaLonde's
-job-training data, IHDP, the Hillstrom e-mail test and Sachs's protein
-signalling data, where the answer is known from an experiment, a simulated
-outcome or a reference graph; the datasets are downloaded from their sources,
-never bundled. See its
-[leaderboard](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/suite/r1/LEADERBOARD.md)
-and the findings in the
-[suite's README](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/suite/README.md#real-data-track-r1).
+runs causal-finder, EconML, CausalML, DoWhy, causal-learn and lingam on the
+same data and scores them against the known answer:
+
+- **Simulated tasks:** nine named tasks with frozen seeds, compared in pairs
+  with 95% intervals ([leaderboard](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/suite/v2/LEADERBOARD.md)).
+  They are causal-finder's own simulators, so read the results as behaviour on
+  these worlds, not on real data.
+- **Real data:** LaLonde's job-training data, IHDP, the Hillstrom e-mail test
+  and Sachs's protein signalling data, where the answer is known from an
+  experiment, a simulated outcome or a reference graph
+  ([leaderboard](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/suite/r1/LEADERBOARD.md),
+  [findings](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/suite/README.md#real-data-track-r1)).
+
 The simulated datasets are archived on Zenodo under CC-BY-4.0, with a DOI for citing:
 [10.5281/zenodo.25481018](https://doi.org/10.5281/zenodo.25481018) (suite v2) and
 [10.5281/zenodo.25471833](https://doi.org/10.5281/zenodo.25471833) (suite v1).
