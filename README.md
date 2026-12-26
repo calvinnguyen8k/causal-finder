@@ -288,13 +288,14 @@ import causal_finder as cf
 from causal_finder.estimation import DRLearner, cate_calibration
 from causal_finder.evaluate import uplift_report
 
-ds = cf.simulate.worlds.nba_nbo(n=20_000, random_state=1)
+# a test that gave each customer one of three offers, or none, at random
+ds = cf.simulate.worlds.nba_nbo(n=20_000, randomized=True, random_state=1)
 train, test = ds.data.split(0.5, random_state=0)
 q = cf.Uplift("offer", "converted", arms=("credit_card", "personal_loan", "savings_plus"), control="none")
 uplift = DRLearner(final_model="boosting", random_state=0).fit(train).estimate(q)
 print(uplift.predict(test).head())  # predicted uplift of each offer against no offer, per customer
 print(uplift_report(uplift, test))  # Qini, AUUC, uplift in the top 10%, per offer; refuses training rows
-print(cate_calibration(uplift, test, arm="credit_card").summary())  # do higher scores mean larger effects?
+print(cate_calibration(uplift, test, arm="credit_card").summary())  # warns: real differences are 0.8 times those predicted
 
 # who gets what, with at most 6 per customer to spend and loans for at most 10% of customers
 train, test = train.with_roles(outcome="margin"), test.with_roles(outcome="margin")  # value minus the offer's cost
@@ -306,12 +307,17 @@ ev = cf.futures.evaluate_policies(
     test, {"learned": policy, "savings for all": "savings_plus"}, cost=q.cost, random_state=0
 )
 print(ev.estimate[["value", "mean_cost"]])  # margin and spend per customer, on held-out customers
-print(ev.difference("learned", "savings for all"))  # +6.1 per customer (4.5 to 7.7)
+print(ev.difference("learned", "savings for all"))  # +6.7 per customer (5.1 to 8.3)
 ```
 
-Compare policies that cost about the same. The table also shows what was
-actually done (`observed`): it earned more per customer here, 9.0 against 7.0,
-but spent 12.1 per customer, twice the budget.
+Compare policies that cost about the same. The table also shows what the random
+offers of the test did (`observed`): they earned 6.0 per customer and cost 11.3,
+against 7.3 and 5.5 for the learned policy.
+
+Qini, AUUC and uplift in the top 10% are valid only on randomised data. With
+offers targeted in the past, the learner, the calibration check and the policy
+values still work if the data hold every trait that drove both the targeting and
+the outcome.
 
 ## Benchmark suite
 

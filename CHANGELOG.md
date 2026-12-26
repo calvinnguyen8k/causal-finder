@@ -41,7 +41,8 @@ effects that the data cannot identify are NaN instead of a number.
   to 1.8 points too optimistic for ratio metrics with an effect of 4%.
 - README: an A/B test example, and one table of all methods with a link to each
   guide. It is shorter: examples for the other methods are in the guides.
-  The offer example now compares policies that cost about the same.
+  The offer example uses a randomised test and compares policies that cost about
+  the same.
 
 ### Fixed
 - Columns with very large values (a balance in a currency with large numbers, a
