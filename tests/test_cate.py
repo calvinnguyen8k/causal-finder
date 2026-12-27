@@ -197,9 +197,10 @@ def test_s_learner_with_a_linear_model_misses_heterogeneity(split):
     assert pehe(pred, _true_tau(test)) > 0.9  # sd of x1 is 1
 
 
-def test_nba_multi_arm_uplift_targets_better_than_any_single_offer():
+@pytest.mark.parametrize("randomized", [False, True], ids=["targeted", "randomised"])
+def test_nba_multi_arm_uplift_targets_better_than_any_single_offer(randomized):
     """Recommend the offer with the largest predicted uplift; compare true conversion rates on held-out customers."""
-    ds = cf.simulate.worlds.nba_nbo(16_000, random_state=5)
+    ds = cf.simulate.worlds.nba_nbo(16_000, randomized=randomized, random_state=5)
     train, test = ds.split(0.5, random_state=0)
     arms = ("credit_card", "personal_loan", "savings_plus")
     q = cf.Uplift("offer", "converted", arms=arms, control="none")

@@ -60,8 +60,8 @@ With your own data, replace the first line with
   then `est.sensitivity(...)` and `validate.refute(...)`.
 - **"Who should get which offer?"** `estimation.DRLearner` on an `Uplift`
   query, checked with `estimation.cate_calibration` and
-  `evaluate.uplift_report` on held-out rows; then `futures.DRPolicyLearner`
-  for a budget.
+  `evaluate.uplift_report` (randomised data only) on held-out rows; then
+  `futures.DRPolicyLearner` for a budget.
 - **"Did the campaign work, and did the model beat the rule?"**
   `experiments.CampaignEstimator`.
 - **"When will customers churn, and does the offer delay it?"**

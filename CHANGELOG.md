@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Uplift guide and the `estimation` and `evaluate` READMEs: the examples scored
+  uplift with Qini and AUUC on targeted customers, where these scores are not
+  valid. They now use a randomised test.
+
 ## 0.5.0 (2026-12-25)
 
 General A/B tests: several variants, metrics and guardrails, ratio metrics with

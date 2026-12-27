@@ -19,7 +19,8 @@ import causal_finder as cf
 from causal_finder.estimation import DRLearner, cate_calibration
 from causal_finder.evaluate import uplift_report
 
-ds = cf.simulate.worlds.nba_nbo(n=16_000, random_state=5)
+# offers given at random, as in a test: Qini, AUUC and uplift in the top 10% need that
+ds = cf.simulate.worlds.nba_nbo(n=16_000, randomized=True, random_state=5)
 train, test = ds.split(0.5, random_state=0)
 q = cf.Uplift("offer", "converted", arms=("credit_card", "personal_loan", "savings_plus"), control="none")
 res = DRLearner(final_model="boosting", random_state=0).fit(train.data).estimate(q)
@@ -27,13 +28,17 @@ res = DRLearner(final_model="boosting", random_state=0).fit(train.data).estimate
 scores = res.predict(test.data)  # one column per offer: predicted uplift against no offer
 best = scores.idxmax(axis=1).where(scores.max(axis=1) > 0, "none")  # next best offer per customer
 print(uplift_report(res, test.data))  # Qini, AUUC, uplift in the top 10%, per offer (held-out rows only)
-print(cate_calibration(res, test.data, arm="credit_card").summary())  # do score differences match effect differences?
+print(cate_calibration(res, test.data, arm="credit_card").summary())  # warns: real differences are 1.5 times those predicted
 ```
 
 On this world's held-out customers, offering each customer the offer with the
-largest predicted uplift gives a true conversion rate of 19.1%, against 17.5%
+largest predicted uplift gives a true conversion rate of 19.7%, against 17.7%
 for the best single offer (credit card for everyone) and 7.3% for no offer
 (`tests/test_cate.py`).
+
+If your customers were chosen by a targeting rule, leave out `uplift_report` and
+use `cate_calibration`, which adjusts for the traits in the data. See
+[below](#evaluating-uplift-honestly).
 
 ## Learners
 
