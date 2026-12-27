@@ -240,12 +240,14 @@ set). Two queries:
 - `cf.CATE(treatment, outcome, (a, b), by=modifiers)` gives one contrast.
 
 `res.predict(new_data)` scores new customers. Evaluate on rows the learner was
-**not** fitted on (`cf.evaluate.uplift_report` refuses training rows).
+**not** fitted on (`cf.evaluate.uplift_report` refuses training rows). Qini
+and AUUC are valid only if treatment was randomised in those rows, as it is here; after
+targeting, use [`cate_calibration`](#cate_calibration).
 
 ```python
 import causal_finder as cf
 
-nba = cf.simulate.worlds.nba_nbo(n=8_000, random_state=5)
+nba = cf.simulate.worlds.nba_nbo(n=8_000, randomized=True, random_state=5)   # offers given at random
 train, test = nba.split(0.5, random_state=0)
 uq = cf.Uplift("offer", "converted", arms=("credit_card", "personal_loan", "savings_plus"), control="none")
 ```
