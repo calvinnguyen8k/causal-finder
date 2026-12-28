@@ -481,6 +481,34 @@ analysis at the planned end, and `ABTest.monitor` for more looks. Full results:
 [simulation](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/ab_tests/simulation.md), [planner](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/ab_tests/planner.md),
 [arithmetic](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/ab_tests/arithmetic.md), [Hillstrom](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/ab_tests/hillstrom.md).
 
+`ABTest.monitor` (`benchmarks/running_tests`), looking every day, against pass marks
+fixed before the runs, with 10,000 tests in each of 15 simulated worlds, and of 4 plans with and without their effect:
+
+| Question | Result | Mark |
+|---|---|---|
+| Any false primary finding, at any look | in at most 5.6% of tests; looking every day at p < 0.05 gives 18% to 41% | 5.7%: passed |
+| Does a guardrail ever hold for a variant exactly at the margin? | in at most 2.6% | 3.0%: passed |
+| Any wrong "go" | in at most 2.3% | 5%: passed |
+| Is a variant exactly as good as the `smallest_effect` ever "too small"? | in at most 2.4% | 3.0%: passed |
+| Do the intervals cover the truth when the test stops? | in at least 94.4% | 94.3%: passed |
+| Does `power(looks=)` agree with the simulation, 16 numbers? | up to 5.9 Monte Carlo errors off | 3: **missed** |
+| Do the limits equal published Lan-DeMets tables? | 9 of 10 to every printed digit; the other is 2.350036, published 2.350030 | all: **missed** |
+| False findings between random halves of Hillstrom's customers without an e-mail, 28 looks | 5.1% (visits), 3.9% (spend), 3.9% (spend per visit) | 5.7%: passed |
+
+The missed marks: `power(looks=)` promised up to 2.3 points too much power (78.1%
+against 75.8%, transactions per customer with an effect of 5%), for the same
+reason as above: an effect that multiplies amounts also raises their spread. The average
+lengths were at most 1.2 points off. For the published limit, a slow calculation that
+shares no code with the library also gives 2.350036. The 5.6% was with 100 branches per
+group; the worlds with single customers were at 5.4% or less. The entry dates in the
+Hillstrom test are made up, because the data have none. Two mistakes were tried
+without a mark: a split that changes from 5% to 50% gave a false finding in 79% of tests, and
+`monitor` said "do not use" in all of them; outcomes counted before they were final gave 7.0%,
+which no check can see. Full results: [simulation](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/running_tests/simulation.md),
+[planner](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/running_tests/planner.md),
+[arithmetic](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/running_tests/arithmetic.md),
+[Hillstrom](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/running_tests/hillstrom.md).
+
 Power (tests/test_power.py):
 
 | Check | Result |

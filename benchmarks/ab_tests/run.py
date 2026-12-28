@@ -61,9 +61,11 @@ def marks_table(marks: list[dict]) -> list[str]:
 
 
 # ---------------------------------------------------------------------- running in parts
-def code_version() -> str:
-    """A fingerprint of the library and of this benchmark, so that parts of different versions never mix."""
-    files = [*(ROOT / "causal_finder").rglob("*.py"), *(ROOT / "benchmarks" / "ab_tests").glob("*.py")]
+def code_version(*folders: str) -> str:
+    """A fingerprint of the library and of the benchmark, so that parts of different versions never mix."""
+    files = list((ROOT / "causal_finder").rglob("*.py"))
+    for folder in folders or ("ab_tests",):
+        files += (ROOT / "benchmarks" / folder).glob("*.py")
     digest = hashlib.sha256()
     for f in sorted(files):
         if f.name != "run.py":  # how results are shown does not change them
@@ -71,9 +73,22 @@ def code_version() -> str:
     return digest.hexdigest()[:16]
 
 
-def in_parts(run, items: list, reps: list[int], seed: int, jobs: int, partial: Path | None) -> list[Counter]:
-    """``run((index, item, first seed, tests)) -> (index, Counter)`` over all tests; the sum per item."""
-    done, code, step = {}, code_version(), run.__name__
+def in_parts(
+    run,
+    items: list,
+    reps: list[int],
+    seed: int,
+    jobs: int,
+    partial: Path | None,
+    code: str | None = None,
+    share: tuple[int, int] | None = None,
+) -> list[Counter]:
+    """``run((index, item, first seed, tests)) -> (index, Counter)`` over all tests; the sum per item.
+
+    ``share=(k, n)``: only the ``k``-th of ``n`` equal shares of the work, for one of several computers. It fills
+    ``partial`` and stops; the files of all shares, put together, then hold the whole run.
+    """
+    done, code, step = {}, code or code_version(), f"{run.__module__}.{run.__name__}"
     if partial is not None and partial.exists():
         for line in partial.read_text(encoding="utf-8").splitlines():
             r = json.loads(line)
@@ -85,6 +100,8 @@ def in_parts(run, items: list, reps: list[int], seed: int, jobs: int, partial: P
         for i, (item, n) in enumerate(zip(items, reps, strict=True))
         for s in range(0, n, PART)
     ]
+    if share is not None:
+        tasks = tasks[share[0] - 1 :: share[1]]
     rest = [t for t in tasks if (t[0], *t[2:]) not in done]
     with Pool(jobs) as pool:
         for k, (index, first, tests, tally) in enumerate(pool.imap_unordered(_Part(run), rest), 1):
@@ -102,6 +119,8 @@ def in_parts(run, items: list, reps: list[int], seed: int, jobs: int, partial: P
                     f.write(json.dumps(line) + "\n")
             if k % 200 == 0:
                 print(f"{k} of {len(rest)} parts", file=sys.stderr, flush=True)
+    if share is not None:
+        raise SystemExit(0)
     totals = [Counter() for _ in items]
     for t in tasks:
         totals[t[0]].update(done[t[0], *t[2:]])  # unlike a sum of Counters, this keeps zeros

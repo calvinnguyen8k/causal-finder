@@ -2548,8 +2548,8 @@ details.
 
 ### 10.14 Looking at a running test (Phase 12)
 
-*Status: accepted 2026-12-28 (PR 64, with Open question 13's defaults); being
-built in the order of 10.14.9. "As built" notes are at the end. The numbers up to
+*Status: accepted 2026-12-28 (PR 64, with Open question 13's defaults);
+built in Phase 12 in the order of 10.14.9. "As built" notes are at the end. The numbers up to
 there come from calculations and small throwaway simulations. They shaped the
 design and are not benchmark results.*
 
@@ -2831,6 +2831,30 @@ details.
   the pooled and the model effect have no such columns.
 - The readout of a running test leaves out the smallest detectable effect, whose
   formula is for a single look.
+
+**Part 4: the evidence run** (`benchmarks/running_tests`). As above, with these details.
+
+- A trial run on development seeds found a mistake before the reported run. For a
+  ratio, the spread of 10.14.3 has to count what the ratio is divided by, such as transactions, not customers.
+  With the number of customers, looks counted as more alike than they are when
+  the transactions per customer changed during the test, and a test with 100 branches per group
+  had a false finding on fees per transaction in 7.4% of tests (1,400 tests).
+- In worlds with three metrics each metric is judged as if it were the only primary one:
+  the test runs at 85%, which gives each of the three the budget of one metric at 95%.
+- The planner's plans use the true baseline, because chance in an earlier period would
+  count as an error of the planner.
+- The Python package `gsdesign` was not tried. The limits are compared with those printed in the
+  technical manual of the R package gsDesign, and with a slow calculation that
+  shares no code with the library.
+- 234,000 simulated tests in 17 worlds and 4 plans (each with and without its effect), and 10,000 splits of
+  Hillstrom's customers, seeds from 10,000. Results in `benchmarks/results/running_tests`.
+- Marks 1 to 5 and 8 passed; mark 1 narrowly (5.64% with 100 branches per group), and so did
+  mark 5 (94.36% in the same world).
+- Mark 6 was missed: 5 of 16 numbers are more than 3 Monte Carlo errors off, at most 5.9. `power()` is up to
+  2.3 points too optimistic for transactions with an effect of 5%, as in 10.13.10, and the average
+  lengths are at most 1.2 points off. The docs state the limit.
+- Mark 7 was missed by one digit: the fourth Pocock-type limit is 2.350030 in the gsDesign
+  manual, and 2.350036 in the library and in the slow calculation.
 
 ---
 
