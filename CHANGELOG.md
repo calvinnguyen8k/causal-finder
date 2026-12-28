@@ -6,7 +6,9 @@
 - `examples/campaign_targeting_paradox.ipynb`: the campaign test with contacted
   holdouts as a notebook that runs in Colab, linked from the README.
 - `ABTest.monitor`: look at a running test every day, without more false
-  findings. For now for primary metrics (docs/design.md, Section 10.14).
+  findings. It says per variant whether to stop and why: go, no go, too small to
+  be worth having (`Metric(smallest_effect=)`), do not use, or continue
+  (docs/design.md, Section 10.14).
 - `cf.simulate.worlds.ab_test(entry_days=, drift=)`: customers who enter over
   time, with outcomes that change over the days.
 

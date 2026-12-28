@@ -13,7 +13,7 @@ from scipy import stats
 from sklearn.ensemble import RandomForestRegressor
 
 import causal_finder as cf
-from causal_finder.experiments import ABTest, Metric, Ratio
+from causal_finder.experiments import ABTest, Metric, Ratio, report
 from causal_finder.experiments._spending import careful, even, levels
 from causal_finder.simulate.worlds import ab_test
 
@@ -103,7 +103,8 @@ def test_one_look_at_the_end_is_the_ordinary_test():
         test = ab([Metric("converted"), Ratio("fees", "transactions")], **kw)
         watch = test.monitor(ds.data, as_of=LAST, looks=[LAST], **PLAN)
         row, ref = watch.path().loc[pd.Timestamp(LAST)], test.fit(ds.data).estimate().table()
-        ref = ref[ref["role"] == "primary"]
+        assert list(row.index) == list(ref.index) and list(row["role"]) == list(ref["role"])
+        row, ref = (t[t["role"] == "primary"] for t in (row, ref))
         for ours, theirs in (("estimate",) * 2, ("se",) * 2, ("p_value",) * 2):
             assert row[ours].to_numpy() == pytest.approx(ref[theirs].to_numpy(), rel=1e-12)
         for side in ("low", "high"):  # two metrics: Bonferroni
@@ -245,13 +246,14 @@ def test_dates_as_text_with_hours_and_with_a_time_zone():
 def test_wrong_input_raises():
     ds = ab_test(n=1_000, entry_days=28, random_state=9)
     f = ds.data.frame
-    margin = Metric("complained", better="lower", margin=0.01)
 
     def look(data=ds.data, test=None, **kw):
         return (test or ab()).monitor(data, **{**PLAN, "as_of": LAST, **kw})
 
     for match, kw in (
         ("planned_shares", {"test": ab(planned_shares=None)}),
+        ("the control 'control'", {"test": ab(planned_shares={"a": 0.5, "offer": 0.5})}),
+        ("smallest_effect, or none", {"test": ab([Metric("converted", smallest_effect=0.01), Metric("fees")])}),
         ("random_state", {"test": ab(adjust="cupac")}),
         ("random_state", {"test": ab(adjust="cupac", adjust_learner=RandomForestRegressor(5), random_state=0)}),
         ("year-month-day", {"as_of": "12/01/2027"}),
@@ -268,12 +270,189 @@ def test_wrong_input_raises():
     ):
         with pytest.raises(ValueError, match=match):
             look(**kw)
-    with pytest.raises(NotImplementedError, match="guardrails"):
-        look(test=ab(guardrails=[margin]))
     with pytest.raises(KeyError):
         look(entered="nothing")
     with pytest.raises(TypeError):
         look(data=f)
+
+
+# --------------------------------------------------------------------------- guardrails, too small, decisions
+SAFE = Metric("complained", better="lower", margin=0.02)
+
+
+def test_guardrails_at_the_last_look_equal_the_ordinary_test():
+    shares = {"control": 0.4, "a": 0.3, "b": 0.3}
+    rails = [SAFE, Metric("fees", relative_margin=0.1), Ratio("fees", "transactions", relative_margin=0.05)]
+    test = ab(guardrails=rails, planned_shares=shares)
+    for seed in range(4):
+        ds = ab_test(n=3_000, shares=shares, entry_days=28, lifts={"a": {"complained": 1.0}}, random_state=seed)
+        ours = test.monitor(ds.data, as_of=LAST, looks=[LAST], **PLAN).guardrails.loc[pd.Timestamp(LAST)]
+        ref = test.fit(ds.data).estimate().guardrails
+        pd.testing.assert_frame_equal(ours[["margin", "distance", "finding"]], ref[["margin", "distance", "finding"]])
+        assert ours[["ci_low", "ci_high"]].to_numpy() == pytest.approx(ref[["ci_low", "ci_high"]].to_numpy(), rel=1e-6)
+        assert ours["level_holds"].to_numpy() == pytest.approx(0.05 / 2)
+
+
+def test_guardrail_findings_follow_the_margin_with_daily_looks():
+    ds = ab_test(n=40_000, entry_days=28, complaint_rate=0.05, lifts={"offer": {"complained": 1.0}}, random_state=0)
+    tight, wide = (ab(guardrails=[Metric("complained", better="lower", margin=x)]) for x in (0.01, 0.10))
+    for test, finding, level in ((tight, "breached", "level_breached"), (wide, "holds", "level_holds")):
+        rail = test.monitor(ds.data, as_of=LAST, **PLAN).guardrails
+        crossed = (rail["p_value"] <= rail[level]).to_numpy()
+        assert list(rail["finding"]) == ["unclear"] * crossed.argmax() + [finding] * (28 - crossed.argmax())
+        outside = (rail["ci_low"] > 0) if finding == "holds" else (rail["ci_high"] < 0)
+        assert (outside.to_numpy() == crossed).all()
+
+
+def decisions(lifts, primary=("converted",), n=40_000, seed=0, shares=None, **kw):
+    ds = ab_test(n=n, shares=shares, entry_days=28, lifts=lifts, random_state=seed)
+    return ab(primary, planned_shares=ds.planned_shares, **kw).monitor(ds.data, as_of=LAST, **PLAN)
+
+
+def test_decisions():
+    small = Metric("converted", smallest_effect=0.02)
+    go = decisions({"offer": {"converted": 0.2}}, guardrails=[SAFE])
+    for watch, verdict, words in (
+        (go, "go", "converted improved; every guardrail holds"),
+        (decisions({"offer": {"converted": -0.2}}), "no go", "converted got worse"),
+        (decisions({"offer": {"converted": 0.2, "complained": 3.0}}, guardrails=[SAFE]), "no go", "is breached"),
+        (decisions({}, [small]), "too small", "converted improves by less than its smallest_effect"),
+    ):
+        d = watch.decision().loc["offer"]
+        assert (d["decision"], d["verdict"]) == ("stop", verdict) and words in d["reason"]
+        assert d["look"] < pd.Timestamp(LAST)
+        each = watch.decisions.xs("offer", level="variant")
+        assert (each.loc[each.index < d["look"], "decision"] == "continue").all()
+        assert (each.loc[each.index < d["look"], "verdict"] == "").all()
+    # better, but not by enough
+    ds = ab_test(n=200_000, entry_days=28, lifts={"offer": {"converted": 0.1}}, random_state=0)
+    d = ab([small]).monitor(ds.data, as_of=LAST, looks=[LAST], **PLAN).decision().loc["offer"]
+    assert d["verdict"] == "go" and "below the smallest_effect worth having" in d["reason"]
+    # until then: continue; at the end: cannot say
+    day = go.decision().loc["offer", "look"] - pd.Timedelta(days=1)
+    ds = ab_test(n=40_000, entry_days=28, lifts={"offer": {"converted": 0.2}}, random_state=0)
+    before = ab(guardrails=[SAFE]).monitor(ds.data, as_of=day, **PLAN).decision().loc["offer"]
+    assert (before["decision"], before["verdict"], before["look"]) == ("continue", "", day)
+    end = decisions({}).decision().loc["offer"]
+    assert (end["decision"], end["verdict"], end["look"]) == ("stop", "cannot say", pd.Timestamp(LAST))
+    none = ab().monitor(ds.data, as_of="2027-01-05", **PLAN)
+    assert none.result is None and none.guardrails is None
+    assert none.decision().loc["offer", "decision"] == "continue"
+    assert "no outcome is final before 2027-01-11" in none.decision().loc["offer", "reason"]
+
+
+def test_each_variant_has_its_own_decision():
+    shares = {"control": 0.4, "a": 0.3, "b": 0.3}
+    d = decisions({"a": {"converted": 0.3}, "b": {"converted": -0.3}}, shares=shares).decision()
+    assert dict(d["verdict"]) == {"a": "go", "b": "no go"}
+
+
+def test_wrong_group_sizes_and_groups_that_differed_stop_the_test():
+    ds = ab_test(n=20_000, entry_days=28, actual_shares={"control": 0.55, "offer": 0.45}, random_state=0)
+    d = ab().monitor(ds.data, as_of=LAST, **PLAN).decision().loc["offer"]
+    assert d["verdict"] == "do not use" and "group sizes" in d["reason"]  # though the first look said "no go"
+    f = ab_test(n=20_000, entry_days=28, random_state=0).data.frame
+    f["pre_transactions"] += f["variant"] == "offer"
+    data = cf.CausalData(f, covariates=["pre_transactions"])
+    d = ab().monitor(data, as_of=LAST, **PLAN).decision().loc["offer"]
+    assert d["verdict"] == "do not use" and "differed before" in d["reason"]
+
+
+def test_a_split_that_changes_during_the_test_stops_it():
+    """5% in the offer at first, 95% later: half on the whole, so that only the shares over time show it."""
+    f = ab_test(n=20_000, entry_days=28, drift=1.0, random_state=0).data.frame
+    late = f["entered"] >= "2027-01-18"
+    offer = np.random.default_rng(0).random(len(f)) < np.where(late, 0.6, 0.4)
+    data = cf.CausalData(f.assign(variant=np.where(offer, "offer", "control")))
+    watch = ab().monitor(data, as_of=LAST, **PLAN)
+    d = watch.decision().loc["offer"]
+    assert d["verdict"] == "do not use"
+    assert "the shares of the groups changed" in watch.decisions["reason"].iloc[-1]
+    assert watch.result.verdict().loc["offer", "verdict"] == "do not use"
+    steady = ab().monitor(ab_test(n=20_000, entry_days=28, random_state=0).data, as_of=LAST, **PLAN)
+    assert steady.result.diagnostics["split_over_time"].status == "pass"
+
+
+def test_result_shows_the_latest_look():
+    ds = ab_test(n=20_000, entry_days=28, lifts={"offer": {"converted": 0.3}}, random_state=1)
+    test = ab(guardrails=[SAFE], secondary=[Ratio("fees", "transactions")], segments=["region"])
+    day = pd.Timestamp("2027-01-28")
+    watch = test.monitor(ds.data, as_of=day, **PLAN)
+    res, now, plain = (
+        watch.result,
+        watch.path().loc[day],
+        test.fit(ds.data.subset(ds.data["entered"] <= day - pd.Timedelta(days=7))).estimate(),
+    )
+    for c in ("estimate", "ci_low", "ci_high", "finding"):
+        assert list(res.estimate[c]) == list(now[c])
+    assert set(res.estimate.loc[res.estimate["role"].isin(["secondary", "component"]), "finding"]) == {""}
+    assert (res.estimate["ci_low"] < plain.estimate["ci_low"]).all()
+    # the lift's interval is wider by as much as the difference's
+    ratio = [
+        (r["lift"] - r["lift_ci_low"]) / (r["estimate"] - r["ci_low"])
+        for r in (res.estimate.iloc[0], plain.estimate.iloc[0])
+    ]
+    assert ratio[0] == pytest.approx(ratio[1])
+    assert list(res.guardrails["ci_low"]) == list(watch.guardrails.loc[day, "ci_low"])
+    assert set(res.segments["finding"]) == {""} and (res.segments["ci_low"] < plain.segments["ci_low"]).all()
+    assert not any(c.name.startswith("segment_difference") for c in res.diagnostics)
+    assert not any("one analysis" in a.name for a in res.assumptions)
+    assert res.verdict().loc["offer", "verdict"] == watch.decision().loc["offer", "verdict"] == "go"
+    res.to_json()
+    assert "converted improved" in report(res).to_markdown()
+
+
+def test_the_result_gives_the_decision():
+    watch = decisions({}, [Metric("converted", smallest_effect=0.02)])
+    assert watch.result.verdict().loc["offer", "verdict"] == "too small"
+    ds = ab_test(n=20_000, entry_days=28, random_state=1)
+    assert ab().monitor(ds.data, as_of="2027-01-20", **PLAN).result.verdict().loc["offer", "verdict"] == "continue"
+
+
+def test_three_of_twenty_customers_in_a_small_group_is_no_alarm():
+    """The chance is 0.7%, but a chi-square test says 0.003%."""
+    f = pd.DataFrame({"variant": ["offer"] * 3 + ["control"] * 17, "entered": "2027-01-04", "converted": [0, 1] * 10})
+    watch = ab(planned_shares={"control": 0.98, "offer": 0.02}).monitor(cf.CausalData(f), as_of="2027-01-11", **PLAN)
+    check = watch.result.diagnostics["group_sizes"]
+    assert check.status == "pass" and check.value["p_value"] == pytest.approx(2 * stats.binom(20, 0.02).sf(2))
+    assert watch.decision().loc["offer", "verdict"] == ""
+
+
+@pytest.mark.slow
+def test_group_checks_do_not_alarm_on_few_or_uneven_entries():
+    """Exact p-values: 28 looks at a 2% group, and one big entry day followed by three customers a day."""
+    rng, alarms = np.random.default_rng(0), {"small": 0, "uneven": 0}
+    for _ in range(150):
+        for case, n_day, share in (("small", [20] * 28, 0.02), ("uneven", [2_000] + [3] * 27, 0.05)):
+            day = np.repeat(np.arange(28), n_day)
+            f = pd.DataFrame({"variant": np.where(rng.random(len(day)) < share, "offer", "control")})
+            f["entered"] = pd.Timestamp("2027-01-04") + pd.to_timedelta(day, unit="D")
+            f["converted"] = rng.integers(0, 2, len(f))
+            test = ab(planned_shares={"control": 1 - share, "offer": share})
+            looks = None if case == "small" else ["2027-01-12", "2027-01-20", "2027-01-28"]
+            d = test.monitor(cf.CausalData(f), as_of=LAST, looks=looks, **PLAN).decision()
+            alarms[case] += d.loc["offer", "verdict"] == "do not use"
+    assert max(alarms.values()) <= 1, alarms
+
+
+def test_too_small_needs_enough_events():
+    """Rates of 0.1% and 0.4%, exactly the smallest effect worth having: one event per group must not show it."""
+    test, given_up = ab([Metric("converted", smallest_effect=0.003)]), 0
+    rng = np.random.default_rng(0)
+    for _ in range(400):
+        offer = np.arange(2_000) % 2 == 1
+        f = pd.DataFrame({"variant": np.where(offer, "offer", "control"), "entered": "2027-01-04"})
+        f["converted"] = (rng.random(2_000) < np.where(offer, 0.004, 0.001)).astype(int)
+        watch = test.monitor(cf.CausalData(f), as_of=LAST, looks=[LAST], **PLAN)
+        given_up += watch.decision().loc["offer", "verdict"] == "too small"
+    assert given_up / 400 < 0.025 + 3 * np.sqrt(0.025 * 0.975 / 400)
+
+
+def test_smallest_effect_is_for_primary_metrics():
+    with pytest.raises(ValueError, match="positive number"):
+        Metric("converted", smallest_effect=0.0)
+    with pytest.raises(ValueError, match="for primary metrics"):
+        ab(secondary=[Metric("fees", smallest_effect=1.0)]).fit(ab_test(n=500).data)
 
 
 # --------------------------------------------------------------------------- known truth
@@ -291,3 +470,24 @@ def test_false_findings_stay_at_five_percent():
         ordinary += (path["p_value"] < 0.05).any()
     assert found / reps < 0.05 + 3 * np.sqrt(0.05 * 0.95 / reps)
     assert ordinary / reps > 0.12
+
+
+@pytest.mark.slow
+def test_harm_at_the_margin_and_the_smallest_effect_worth_having():
+    """Ten looks at a variant whose harm is exactly the margin, and whose benefit exactly the smallest worth having."""
+    looks = pd.date_range("2027-01-04", periods=10, freq="3D")
+    plan = {"entered": "entered", "outcome_days": 0, "start": "2027-01-04", "end": "2027-01-31", "as_of": "2027-01-31"}
+    test = ab(
+        [Metric("converted", smallest_effect=0.02)], guardrails=[Metric("complained", better="lower", margin=0.02)]
+    )
+    held = too_small = go = 0
+    reps = 800
+    for seed in range(reps):
+        lifts = {"offer": {"converted": 0.2, "complained": 0.4}}
+        ds = ab_test(n=4_000, entry_days=28, complaint_rate=0.05, lifts=lifts, random_state=seed)
+        watch = test.monitor(ds.data, looks=looks, **plan)
+        held += "holds" in set(watch.guardrails["finding"])
+        too_small += watch.path()["too_small"].iloc[-1]
+        go += watch.decision().loc["offer", "verdict"] == "go"
+    most = 0.025 + 3 * np.sqrt(0.025 * 0.975 / reps)
+    assert held / reps < most and too_small / reps < most and go <= held
