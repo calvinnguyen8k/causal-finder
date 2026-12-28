@@ -2546,6 +2546,227 @@ details.
   The two worlds with branches were run again in full; for every other world the
   first, middle and last 50 tests were repeated and were identical.
 
+### 10.14 Looking at a running test (Phase 12)
+
+*Status: proposed 2026-12-28, waiting for Calvin's review. Nothing is built. The
+numbers come from calculations and small throwaway simulations. They shaped the
+design and are not benchmark results.*
+
+**The gap.** `ABTest` is valid for one analysis, at the planned end. People look
+every day. With no true effect and a look on each of 28 days, an ordinary 5%
+test shows a difference on at least one day in 27% of tests. This section adds
+`ABTest.monitor`: look as often as you like, stop early when the answer is
+clear, and keep the promised error rate. It is Phase 2 of the follow-on roadmap.
+
+#### 10.14.1 When looking early can help
+
+A look may only use customers whose outcome is **final**. If the metric is "took
+the product within 14 days", a customer counts from day 14 on, not before.
+Results that still change break even the methods made for repeated looks: in a
+probe with customers entering over time and amounts that were not final, limits
+meant for 5% gave 4% to 13% false findings (1,500 tests per case; Spotify calls
+this "the peeking problem 2.0"). An unfinished outcome also answers another
+question: an offer that only brings purchases forward looks like a winner on day
+5 and like nothing on day 30.
+
+So how customers enter the test decides what there is to gain:
+
+| Customers enter | Outcome is final after | What daily looks give |
+|---|---|---|
+| over 8 weeks | 3 days | a real early stop: fewer customers get a bad offer, or more get a good one |
+| over 8 weeks | 30 days | an earlier answer, but hardly fewer customers: half of the outcomes are final on day 58, after everyone has entered |
+| all on one day | any time | nothing: all outcomes become final on the same day |
+
+**A campaign sent on one day cannot be stopped early this way.** Sending it in
+random waves can: each wave has its own holdout, and each finished wave is a
+look.
+
+#### 10.14.2 Interface
+
+```python
+# template: proposed interface, not built yet
+watch = test.monitor(                  # the ABTest of 10.13, unchanged
+    cf.CausalData(df, covariates=pre_period_columns),
+    entered="assigned_on",             # the day each customer entered
+    outcome_days=14,                   # when an outcome is final; required, 0 is allowed
+    start="2027-01-04",                # first and last day of assignment,
+    end="2027-02-28",                  # fixed before the test
+    as_of="2027-02-01",                # today
+)
+watch.decision()   # per variant: stop or continue, with the reason
+watch.path()       # per look, metric and variant: estimate, interval, level used, finding
+watch.result       # the ABResult of the latest look, with intervals that allow for the looks
+```
+
+One row per customer, as before. Customers who are not final yet are left out
+and counted; their metrics may be missing. Every day from the first final
+outcome to `as_of` is treated as a look, whether or not anyone looked, so nobody
+has to record it. `looks=` takes a list of days instead, such as one per wave.
+
+#### 10.14.3 Method
+
+**Choice.** Three ways to allow for 28 daily looks, for an effect that a single
+look at the end finds 80% of the time:
+
+| | Needs | Finds it | Customers needed to get back to 80% |
+|---|---|---|---|
+| **Planned end** (group sequential, error spending) | a fixed end | 78% | 1.05 times |
+| No planned end (always-valid intervals) | nothing | 50% | 1.7 times |
+| Bonferroni over looks | a fixed number of looks | 48% | 1.8 times |
+
+The first is the default, because a test planned with `power()` has an end. When
+the effect is real, it stops after 75% of the test on average. The second is for
+tests without an end (`end=None`); the price is high and the docs will say so.
+Bonferroni is left out. So is a separate mSPRT, which the roadmap named: for
+means it is the same formula as the always-valid interval. In Spotify's
+comparison, with a larger effect, the planned end also led by a wide margin: 90%
+to 92% against 73%.
+
+**How it works.** The 5% is a budget, spent bit by bit until the end (Lan and
+DeMets, 1983). At each look:
+
+1. The share of the assignment period whose outcomes are final says how much of
+   the budget may be spent by now. All of it is spent at the end.
+2. The spread collected so far (customers squared times the squared standard
+   error) says how strongly this look is related to the earlier ones. From both
+   follows today's level: with 28 looks 0.003 halfway and 0.032 on the last day.
+3. `ABTest` runs on the final customers, and its own p-value is compared with
+   that level. So its rules for rare events, small groups, ratios and adjustment
+   all carry over.
+
+The levels never depend on which group is ahead. Counting customers in step 2,
+as is common, is not enough when outcomes drift: with a rate that tripled during
+the test it gave 5.7% false findings, and the spread gave 5.0% (40,000 tests).
+Spending by date also avoids a known trap: Spotify's planned-end test gave 7% to
+8% false findings when twice the planned customers arrived. Here the end is a
+date, and later customers are not used.
+
+**Good news late, bad news early.** The budget for "improved" and "guardrail
+holds" is spent carefully (O'Brien-Fleming type), so an early win needs very
+strong evidence. The budget for "got worse" and "breached" is spent evenly
+(Pocock type). Harm twice the size the test was planned for is then found after
+27% of the test on average instead of 42%. The price: harm of the planned size
+is found by the end in 69% of tests instead of 78%. Finding improvements costs
+nothing extra.
+
+**Several metrics and variants.** The primary budget is divided by the number of
+primary metrics times variants (Bonferroni, not Holm). Guardrails use the
+one-sided level of 10.13.4 as their budget. Secondary metrics and segments get
+no findings, only intervals. The group-size and balance checks divide their
+level by the number of planned looks; at 0.001 on each of 28 days, the size
+check would raise a false alarm in 0.9% of tests.
+
+#### 10.14.4 Decision
+
+Per variant, checked from the top. A finding stays once it is made, and the
+first "stop" is the decision; later looks are still shown.
+
+| Decision | Rule |
+|---|---|
+| stop: do not use | the group sizes or the groups themselves do not match (10.13.5), or the split changed during the test |
+| stop: no go | a guardrail is breached, or a primary metric got worse |
+| stop: go | a primary metric improved, none got worse, and every guardrail holds |
+| stop: too small | the effect on every primary metric is shown to be below the `smallest_effect` you declared for it |
+| continue | anything else before the end; at the end it becomes "cannot say" |
+
+`Metric("took_product", smallest_effect=0.002)` is optional. It works like a
+guardrail margin with its own 2.5% budget, so a worthwhile effect is given up in
+at most 2.5% of tests. A test planned for that effect, with a variant that does
+nothing, then stops after 75% of the test on average instead of running to the
+end. Ignoring a "too small" and going on does not raise the false winners.
+
+**After an early stop the estimate is too high**, because tests stop when luck
+helps. In a probe with an effect that a single look finds 80% of the time,
+winners showed 1.3 times the true effect on average, and those that stopped in
+the first half 1.9 times; winners with a single look at the end showed 1.13
+times. The interval still allows for it: it held the true effect in 98% of
+tests. The standard correction (median-unbiased estimate) only brought the 1.3
+down to 1.2, so it is left out. The report warns instead, and recommends the
+interval's lower end for a business case, or the estimate made once everyone who
+had already entered is final.
+
+#### 10.14.5 Campaigns
+
+- **Covered:** campaign against holdout within one arm, as assigned, with the
+  holdout as `control`, if customers enter over time or in waves.
+- **Not covered yet:** the model effect of the B1 to B4 design, and holdouts
+  that leaked. The model effect has about twice the standard error of a plain
+  comparison with the same customers, so early stops would be rare. And the
+  verdict of 10.12 covers a range of assumptions, so it needs its own evidence.
+  The daily levels do not depend on the estimator, so this can be added later
+  without redoing the daily levels. Until then, `CampaignEstimator` is for one
+  analysis at the end.
+
+#### 10.14.6 Assumes, and fails when
+
+**Assumes.** What 10.13.6 assumes, except the single analysis. Also: outcomes no
+longer change once final; start, end, metrics and margins fixed before the test.
+
+**Fails when (and says so where it can).**
+- **The outcome column counts more than `outcome_days` of activity**, or is
+  corrected later. Past looks then change. No check can see this.
+- **The end is moved** because the result is nearly there. Start a new test.
+- **The split changes during the test**, such as 5% at first and 50% later. If
+  outcomes also drift over time, the groups then differ for that reason alone.
+  In a probe where the rate fell from 6% to 4%, a useless variant showed an
+  effect in 98% of tests, also with a single look at the end. A new check
+  compares the shares over time, and a clear change gives "do not use".
+- **The effect changes over time**, such as novelty. An early stop measures the
+  customers so far, not the later ones. Run at least one full week or pay cycle.
+- **A cluster enters over several days.** Then looks are related in a way the
+  levels do not allow for. This is an error: each cluster needs one entry day.
+
+#### 10.14.7 Planning
+
+`power(plan, looks=28)` adds the power with that many looks, the customers
+needed for the target power, and the average share of the test used if the
+assumed effect is true and if there is none. These are calculated, not
+simulated.
+
+#### 10.14.8 Evidence and pass marks, fixed before the runs
+
+`worlds.ab_test` gets entry days and a drift in outcomes over time. As before:
+development on seeds 0 to 999, reported runs from 10,000, 10,000 tests per
+world, misses stay in the results.
+
+| # | Question | Pass mark |
+|---|---|---|
+| 1 | Are false winners controlled with daily looks? | a false primary finding at any look in at most 5.7% of tests, for means, rates and ratios, each `adjust`, 28 and 56 looks, with and without drift, with and without a planned end |
+| 2 | Do guardrails stop harm? | a variant exactly at the margin holds at any look in at most 3.0% of tests with one variant |
+| 3 | Is the decision safe? | a wrong "go" in at most 5% of tests |
+| 4 | Is "too small" safe? | an effect of exactly `smallest_effect` is given up in at most 3.0% of tests |
+| 5 | Do the intervals hold when the test stops? | they contain the true effect in at least 94.3% of tests |
+| 6 | Is the planner right? | power and average length within 3 Monte Carlo errors of the simulation |
+| 7 | Is the arithmetic right? | limits equal the published Lan-DeMets tables to their printed digits, for both types |
+| 8 | Does it hold on real customers? | Hillstrom's no-e-mail group split at random, with a random entry order and 28 looks, 10,000 times: a false finding in at most 5.7% |
+
+Published next to them without a mark: ordinary daily peeking, looks at
+unfinished outcomes, a split that changes, the power lost against a single look,
+and how much estimates overstate the effect after an early stop.
+
+A first look at marks 1 and 7: with 0/1 metrics and 2,000 to 100,000 customers,
+the planned-end limits gave 1.8% to 5.1% false findings without drift. For five
+looks, the last limits (2.03 careful, 2.39 even) match a published table
+([PMC4024106](https://pmc.ncbi.nlm.nih.gov/articles/PMC4024106/table/T2)); the
+earlier looks are not checked against one yet.
+
+A reference library is compared where one works. The Python package `gsdesign`
+(MIT) calls itself experimental, so it has to match the published tables first.
+
+#### 10.14.9 Build plan, after acceptance
+
+1. Error spending, `monitor` for primary metrics, entry days in the world.
+2. Guardrails, "too small", several variants, checks and the decision.
+3. No planned end, planning, `report()`, README section and docs.
+4. The evidence run against the pass marks.
+
+One pull request each, no new dependency. The release (0.6.0) is Calvin's to
+publish.
+
+**Not in this phase:** outcomes that still change between looks, the B1 to B4
+model effect, dropping a variant and moving its customers to another, bandits,
+and corrected estimates after an early stop.
+
 ---
 
 ## 11. Roadmap
@@ -2765,6 +2986,12 @@ metrics at once, guardrails with margins, and a verdict (Section 10.13). It
 finishes Phase 1 of the follow-on roadmap. Accepted 2026-12-24; built in the
 order of Section 10.13.9.
 
+### Phase 12: looking at a running test
+
+Daily looks at an A/B test, with early stops and the promised error rate
+(Section 10.14). It is Phase 2 of the follow-on roadmap. Proposed 2026-12-28;
+not built.
+
 ---
 
 ## 12. Open questions
@@ -2852,6 +3079,14 @@ order of Section 10.13.9.
     - **B1 to B4 tests.** Ratio metrics and guardrails come to `ABTest` only.
       `CampaignEstimator` keeps one outcome at a time; its p-values can go
       through `validate.adjust`. Default: extend it later, if needed.
+13. **Looking at a running test (proposed 2026-12-28, Section 10.14).**
+    - **How do customers enter your tests?** Over days or weeks, in waves, or all
+      on one day? Default: over time or in waves. For a campaign sent on
+      one day, `monitor` has nothing to stop.
+    - **B1 to B4 tests.** Default: campaign against holdout now, the model effect
+      later.
+    - **Tests without a planned end.** Default: included, as the last piece of
+      code, with its lower power stated.
 
 ---
 
@@ -2916,6 +3151,7 @@ order of Section 10.13.9.
 - Kitagawa, T. (2015). A test for instrument validity. *Econometrica*.
 - Künzel, S. et al. (2019). Metalearners for estimating heterogeneous treatment effects using machine learning. *PNAS*.
 - LaLonde, R. (1986). Evaluating the econometric evaluations of training programs with experimental data. *American Economic Review*.
+- Lan, K. K. G. and DeMets, D. L. (1983). Discrete sequential boundaries for clinical trials. *Biometrika*.
 - Lei, L. and Candès, E. (2021). Conformal inference of counterfactuals and individual treatment effects. *JRSS B*.
 - Li, J., Tang, Y. and Bauman, J. (2020). Improving experimental power through control using predictions as covariate (CUPAC). DoorDash Engineering blog.
 - Li, F., Morgan, K. L. and Zaslavsky, A. M. (2018). Balancing covariates via propensity score weighting. *JASA*.
@@ -2932,10 +3168,13 @@ order of Section 10.13.9.
 - Royston, P. and Parmar, M. (2013). Restricted mean survival time: an alternative to the hazard ratio for the design and analysis of randomized trials with a time-to-event outcome. *BMC Medical Research Methodology*.
 - Sachs, K., Perez, O., Pe'er, D., Lauffenburger, D. and Nolan, G. (2005). Causal protein-signaling networks derived from multiparameter single-cell data. *Science*.
 - Schultzberg, M., Ankargren, S. and Frånberg, M. (2024). Risk-aware product decisions in A/B tests with multiple metrics. arXiv:2402.11609.
+- Schultzberg, M. and Ankargren, S. (2023). Choosing a sequential testing framework: comparisons and discussions. Spotify Engineering blog.
+- Schultzberg, M. and Ankargren, S. (2023). Bringing sequential testing to experiments with longitudinal data, part 1: the peeking problem 2.0. Spotify Engineering blog.
 - Shalit, U., Johansson, F. and Sontag, D. (2017). Estimating individual treatment effect: generalization bounds and algorithms. *ICML*.
 - Shimizu, S. et al. (2011). DirectLiNGAM. *JMLR*.
 - Smith, J. and Todd, P. (2005). Does matching overcome LaLonde's critique of nonexperimental estimators? *Journal of Econometrics*.
 - Spirtes, P., Glymour, C. and Scheines, R. (2000). *Causation, Prediction, and Search*.
 - Tian, J. and Pearl, J. (2000). Probabilities of causation: bounds and identification. *Annals of Mathematics and Artificial Intelligence*.
 - VanderWeele, T. and Ding, P. (2017). Sensitivity analysis in observational research: the E-value. *Annals of Internal Medicine*.
+- Waudby-Smith, I., Arbour, D., Sinha, R., Kennedy, E. H. and Ramdas, A. (2024). Time-uniform central limit theory and asymptotic confidence sequences. *Annals of Statistics*.
 - Zheng, X. et al. (2018). DAGs with NO TEARS. *NeurIPS*.
