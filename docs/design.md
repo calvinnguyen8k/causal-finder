@@ -2548,8 +2548,9 @@ details.
 
 ### 10.14 Looking at a running test (Phase 12)
 
-*Status: proposed 2026-12-28, waiting for Calvin's review. Nothing is built. The
-numbers come from calculations and small throwaway simulations. They shaped the
+*Status: accepted 2026-12-28 (PR 64, with Open question 13's defaults); being
+built in the order of 10.14.9. "As built" notes are at the end. The numbers up to
+there come from calculations and small throwaway simulations. They shaped the
 design and are not benchmark results.*
 
 **The gap.** `ABTest` is valid for one analysis, at the planned end. People look
@@ -2766,6 +2767,27 @@ publish.
 **Not in this phase:** outcomes that still change between looks, the B1 to B4
 model effect, dropping a variant and moving its customers to another, bandits,
 and corrected estimates after an early stop.
+
+#### 10.14.10 As built
+
+**Part 1: levels, looks at the primary metrics, entry days in the world.** As
+above, with these details.
+
+- `ABTest` needs `planned_shares`, so that the groups are known from the first
+  look on. `adjust="cupac"` needs a whole number as `random_state`.
+- Every look is analysed again each time, from the customers who were final on
+  that day. Nothing is stored between days, and past looks come out the same as
+  long as the data for them do.
+- A finding "got worse" also replaces an earlier "improved", never the other way
+  round.
+- A look without an analysis uses up no budget: a group with fewer than two final
+  customers, or nobody who differs, such as no conversion yet.
+- The table shows the levels on the scale of the two-sided p-value.
+- The interval is the wider of the two tests a finding has to pass (10.13.10), so
+  it excludes zero exactly when there is a finding.
+- Text dates must be year-month-day: 04/01/2027 could be April or January.
+- The levels agree with SciPy's multivariate normal distribution to 0.002 points
+  for up to four looks, also when a look adds almost nobody.
 
 ---
 
@@ -2989,8 +3011,8 @@ order of Section 10.13.9.
 ### Phase 12: looking at a running test
 
 Daily looks at an A/B test, with early stops and the promised error rate
-(Section 10.14). It is Phase 2 of the follow-on roadmap. Proposed 2026-12-28;
-not built.
+(Section 10.14). It is Phase 2 of the follow-on roadmap. Accepted 2026-12-28;
+built in the order of Section 10.14.9.
 
 ---
 
@@ -3079,9 +3101,9 @@ not built.
     - **B1 to B4 tests.** Ratio metrics and guardrails come to `ABTest` only.
       `CampaignEstimator` keeps one outcome at a time; its p-values can go
       through `validate.adjust`. Default: extend it later, if needed.
-13. **Looking at a running test (proposed 2026-12-28, Section 10.14).**
-    - **How do customers enter your tests?** Over days or weeks, in waves, or all
-      on one day? Default: over time or in waves. For a campaign sent on
+13. **Looking at a running test (decided 2026-12-28, Section 10.14).** Calvin
+    accepted these defaults with PR 64:
+    - **How customers enter.** Over time or in waves. For a campaign sent on
       one day, `monitor` has nothing to stop.
     - **B1 to B4 tests.** Default: campaign against holdout now, the model effect
       later.

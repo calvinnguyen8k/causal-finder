@@ -43,6 +43,7 @@ from ..estimation.iv import between_clusters, cluster_factors, hc2
 from ..validate.balance import SMD_THRESHOLD, balance_check, standardized_mean_differences
 from ..validate.multiplicity import adjust
 from .cuped import fill_missing
+from .monitor import MonitorResult, monitor
 
 #: Relative standard error of a control mean or denominator above which ratios and lifts are not reliable.
 MAX_RELATIVE_ERROR = 0.1
@@ -50,6 +51,10 @@ MAX_RELATIVE_ERROR = 0.1
 MIN_CLUSTERS = 20
 #: A segment column with more values than this is refused.
 MAX_SEGMENTS = 20
+
+
+class TooFewError(ValueError):
+    """A group has too few customers or events so far; more data can solve this."""
 
 
 @dataclass(frozen=True)
@@ -463,7 +468,7 @@ class ABTest(Estimator):
                     raise ValueError(f"the denominator {m.denominator!r} has negative values")
                 for k, g in enumerate(self.groups_):
                     if not x[self.code_ == k].any():
-                        raise ValueError(f"the denominator {m.denominator!r} is zero for all of group {g!r}")
+                        raise TooFewError(f"the denominator {m.denominator!r} is zero for all of group {g!r}")
         return Y
 
     def _check_segment(self, frame: pd.DataFrame, column: Hashable) -> None:
@@ -491,7 +496,7 @@ class ABTest(Estimator):
                 raise ValueError(f"some values of {name!r} appear in several groups, so it was not randomised")
             size, unit = np.bincount(pairs[:, 1]), f"{name!r} clusters"
         if size.min() < 2:
-            raise ValueError(f"group {self.groups_[int(size.argmin())]!r} has fewer than 2 {unit}")
+            raise TooFewError(f"group {self.groups_[int(size.argmin())]!r} has fewer than 2 {unit}")
         self.size_ = size  # randomised units per group
         self.worth_ = size  # how many units of equal size would do as well
         if codes is not None:
@@ -536,7 +541,7 @@ class ABTest(Estimator):
                 kept = sorted(kept[k] for k in order[: len(size)][size > 1e-6])
         units = "customers" if self.cluster_ is None else "clusters"
         if self.size_.min() <= len(kept) + 1:
-            raise ValueError(
+            raise TooFewError(
                 f"group {self.groups_[int(self.size_.argmin())]!r} has {self.size_.min()} {units}, too few to adjust "
                 f"for {len(kept)} covariate columns"
             )
@@ -941,6 +946,44 @@ class ABTest(Estimator):
         n, m = self.worth_[0], self.worth_[v]
         spread = (n**2 * va + m**2 * vb) / (n + m)
         return spread / n, spread / m, self._free(v, n_coef).sum()
+
+    # ------------------------------------------------------------------ while the test runs
+    def monitor(
+        self,
+        data: CausalData,
+        entered: Hashable,
+        outcome_days: int,
+        start: Any,
+        end: Any,
+        as_of: Any,
+        looks: Iterable[Any] | None = None,
+    ) -> MonitorResult:
+        """Look at a running test, as often as you like, without more false findings (docs/design.md, 10.14).
+
+        Every look up to ``as_of`` is analysed again, from the customers who
+        were final on that day, so nothing has to be stored between days. For
+        now this covers the primary metrics.
+
+        Parameters
+        ----------
+        data
+            One row per customer who has entered, with everything measured up to
+            ``as_of``. Metrics may be missing for customers who are not final.
+        entered : column
+            The day each customer (or cluster) was assigned.
+        outcome_days : int
+            Days from entering until an outcome is final. A metric must count
+            these days and no more: "took the product within 14 days" is 14.
+        start, end : dates
+            First and last day on which customers enter, fixed before the
+            test. The last look is ``outcome_days`` after ``end``. Moving
+            ``end`` because the result is nearly there breaks the promise.
+        as_of : date
+            The last day that the data cover completely, such as yesterday.
+        looks : dates, optional
+            The planned days to look. Default: every day. The last day is always added.
+        """
+        return monitor(self, data, entered, outcome_days, start, end, as_of, looks)
 
     # ------------------------------------------------------------------ checks
     def _group_size_check(self) -> Check:

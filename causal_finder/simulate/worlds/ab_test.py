@@ -69,6 +69,9 @@ def ab_test(
     branch_share: float = 0.1,
     actual_shares: Mapping[Any, float] | None = None,
     only_in: str | None = None,
+    entry_days: int | None = None,
+    start: str = "2027-01-04",
+    drift: float = 0.0,
     random_state: int | None = None,
 ) -> ABDataset:
     """Simulate an A/B test of one or more variants.
@@ -103,6 +106,14 @@ def ab_test(
         mismatch).
     only_in : "north" or "south", optional
         The lifts apply only to customers in this region.
+    entry_days, start
+        Customers (or branches) enter at random over this many days from
+        ``start``, given in a column ``entered``. Default: no such column.
+    drift
+        How much the two rates and the transactions change from the first to
+        the last entry day, in every group alike and relative to their mean over
+        all days, which stays the same. 1 means from half to one and a half times
+        the mean. Needs ``entry_days``.
     """
     shares = {"control": 0.5, "offer": 0.5} if shares is None else dict(shares)
     groups = list(shares)
@@ -122,6 +133,10 @@ def ab_test(
 
     if only_in not in (None, *REGIONS):
         raise ValueError("only_in is 'north' or 'south'")
+    if drift and (entry_days is None or entry_days < 2):
+        raise ValueError("drift needs entry_days, at least 2")
+    if abs(drift) >= 2 or 2 * max(base_rate, complaint_rate) * (1 + lift[:, :2].max()) * (1 + abs(drift) / 2) > 1:
+        raise ValueError("drift is too large: a rate would fall to 0 or rise too high")
 
     rng = check_random_state(random_state)
     p = np.array([used[g] for g in groups], dtype=float)
@@ -139,6 +154,12 @@ def ab_test(
     region = rng.integers(0, 2, n)
     reached = np.array([only_in in (None, r) for r in REGIONS])  # regions where the lifts apply
     up = 1 + lift[g] * reached[region][:, None]
+
+    if entry_days is not None:
+        day = rng.integers(0, entry_days, n if n_branches is None else n_branches)
+        day = day if n_branches is None else day[branch]
+        if drift:
+            up[:, :3] *= 1 + drift * (day / (entry_days - 1) - 0.5)[:, None]
 
     # each customer's rate is base * 2 Phi(activity), whose mean is the base rate
     propensity = 2 * ndtr(activity)
@@ -164,6 +185,8 @@ def ab_test(
     )
     if n_branches is not None:
         frame["branch"] = branch
+    if entry_days is not None:
+        frame["entered"] = pd.Timestamp(start) + pd.to_timedelta(day, unit="D")
 
     # population means per region; fees: E[rate * mean_fee] = exp(s f correlation)
     totals = {

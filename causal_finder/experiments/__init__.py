@@ -6,12 +6,14 @@ from ..core.campaign import FactorialCampaign
 from .ab import ABResult, ABTest, Metric, Ratio
 from .campaign import CampaignEstimator, CampaignResult
 from .cuped import CupedResult, cuped
+from .monitor import MonitorResult
 from .power import CampaignPlan, PowerResult, power, power_curve, simulate_plan
 from .report import CampaignReport, ReportSection, report
 
 __all__ = [
     "ABTest",
     "ABResult",
+    "MonitorResult",
     "Metric",
     "Ratio",
     "FactorialCampaign",
