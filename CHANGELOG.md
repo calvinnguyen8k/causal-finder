@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+- `examples/campaign_targeting_paradox.ipynb`: the campaign test with contacted
+  holdouts as a notebook that runs in Colab, linked from the README.
+
 ### Fixed
 - Uplift guide and the `estimation` and `evaluate` READMEs: the examples scored
   uplift with Qini and AUUC on targeted customers, where these scores are not
