@@ -3,6 +3,7 @@
 import json
 import sys
 import warnings
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +12,7 @@ import pytest
 BENCHMARKS = Path(__file__).resolve().parents[1] / "benchmarks"
 sys.path.insert(0, str(BENCHMARKS))
 
+from ab_tests.run import in_parts  # noqa: E402
 from ab_tests.simulation import harmful  # noqa: E402
 from running_tests import arithmetic, planner, run, simulation  # noqa: E402
 
@@ -44,6 +46,29 @@ def test_worlds_sit_exactly_at_the_limits():
                 assert effect == pytest.approx(m.smallest_effect), w.name
                 at_smallest += 1
     assert at_margin == 4 and at_smallest == 3
+
+
+def _count(task):
+    index, _, first, tests = task
+    return index, Counter({("tests",): tests, ("first seeds",): first})
+
+
+def test_shares_for_several_computers_hold_the_whole_run(tmp_path):
+    whole = in_parts(_count, ["a", "b"], [230, 120], 0, 1, None)
+    files = []
+    for k in (1, 2, 3):
+        files.append(tmp_path / f"{k}.jsonl")
+        with pytest.raises(SystemExit):
+            in_parts(_count, ["a", "b"], [230, 120], 0, 1, files[-1], share=run.one_share(f"{k}/3"))
+    lines = [line for f in files for line in f.read_text(encoding="utf-8").splitlines()]
+    assert len(lines) == len(set(lines)) == 8  # parts of 50 tests: 5 and 3
+    (together := tmp_path / "all.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    before = together.read_text(encoding="utf-8")
+    assert in_parts(_count, ["a", "b"], [230, 120], 0, 1, together) == whole
+    assert together.read_text(encoding="utf-8") == before  # nothing was left to run
+    for wrong in ("0/3", "4/3", "1/0", "3"):
+        with pytest.raises(ValueError):
+            run.one_share(wrong)
 
 
 def test_every_kind_of_world_is_scored():

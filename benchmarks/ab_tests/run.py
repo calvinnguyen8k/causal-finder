@@ -101,7 +101,7 @@ def in_parts(
         for s in range(0, n, PART)
     ]
     if share is not None:
-        tasks = tasks[share[0] :: share[1]]
+        tasks = tasks[share[0] - 1 :: share[1]]
     rest = [t for t in tasks if (t[0], *t[2:]) not in done]
     with Pool(jobs) as pool:
         for k, (index, first, tests, tally) in enumerate(pool.imap_unordered(_Part(run), rest), 1):

@@ -401,13 +401,21 @@ def parts(run, items: list, reps: list[int], a: argparse.Namespace) -> list:
     return in_parts(run, items, reps, DEV_SEED if a.dev else SEED, a.jobs, a.partial, code, a.share)
 
 
+def one_share(text: str) -> tuple[int, int]:
+    """K and N of a text "K/N", with K from 1 to N."""
+    k, n = map(int, text.split("/"))
+    if not 1 <= k <= n:
+        raise ValueError(text)
+    return k, n
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("step", choices=list(STEPS))
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--dev", action="store_true", help="few tests on development seeds; prints and writes nothing")
     ap.add_argument("--partial", type=Path, help="keep finished parts in this file, and continue from it")
-    ap.add_argument("--share", type=lambda x: tuple(map(int, x.split("/"))), help="K/N: only the K-th of N shares")
+    ap.add_argument("--share", type=one_share, help="K/N: only the K-th of N shares, K from 1 to N")
     a = ap.parse_args(argv)
     if a.share is not None and a.partial is None:
         ap.error("--share needs --partial")
