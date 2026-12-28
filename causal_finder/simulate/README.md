@@ -361,7 +361,8 @@ or more variants, and several metrics are compared.
   `"converted"`, `"complained"`, `"transactions"` and `"fee"` (per transaction).
 - **Complications:** `n_branches=` randomises whole branches,
   `actual_shares=` breaks the planned split, `only_in="north"` limits the
-  effects to one `region`.
+  effects to one `region`. `entry_days=28` lets customers enter over four weeks
+  (column `entered`), and `drift=` changes the outcomes over those days.
 
 Returns an `ABDataset` with `data`, `planned_shares` and `truth` (an `ABTruth`).
 

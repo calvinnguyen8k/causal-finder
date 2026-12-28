@@ -8,7 +8,9 @@
 - `ABTest.monitor`: look at a running test every day, without more false
   findings. It says per variant whether to stop and why: go, no go, too small to
   be worth having (`Metric(smallest_effect=)`), do not use, or continue
-  (docs/design.md, Section 10.14).
+  (docs/design.md, Section 10.14). `end=None` is for a test without a planned end.
+- `power(plan, looks=)`: power, customers needed and average length with that many looks.
+- `report()` also takes the result of `ABTest.monitor`.
 - `cf.simulate.worlds.ab_test(entry_days=, drift=)`: customers who enter over
   time, with outcomes that change over the days.
 

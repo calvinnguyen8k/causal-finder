@@ -172,7 +172,7 @@ print(cf.__version__)
 | Area | Methods | Guide |
 |---|---|---|
 | Campaign tests | Rule-versus-model campaign tests with contacted holdouts (`CampaignEstimator`): ITT, CACE and rollout effects, and a plain verdict; power and sample size before the test | [experiments](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/experiments.md) |
-| A/B tests | One control and any number of variants (`ABTest`): rates, means and ratios such as fees per transaction, guardrails with a stated margin, corrections for several metrics and variants, segments, and one verdict per variant; CUPED and CUPAC adjustment; a `report` of the whole test | [A/B tests](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/experiments/README.md#abtest-one-control-any-variants-several-metrics) |
+| A/B tests | One control and any number of variants (`ABTest`): rates, means and ratios such as fees per transaction, guardrails with a stated margin, corrections for several metrics and variants, segments, and one verdict per variant; CUPED and CUPAC adjustment; daily looks at a running test that keep the promised error rate (`monitor`); a `report` of the whole test | [A/B tests](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/experiments/README.md#abtest-one-control-any-variants-several-metrics) |
 | Average effects | Difference in means, regression adjustment, IPW, AIPW, double machine learning, IV (2SLS, Wald) | [estimation](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/estimation.md) |
 | Time to churn | Kaplan-Meier contrasts, inverse probability of censoring weighting, and a doubly robust estimator | [survival](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/survival.md) |
 | Uplift modelling | S, T, X, R and DR meta-learners for any number of offers; Qini, AUUC and uplift at top k%; calibration checks; next best offer per customer | [uplift](https://github.com/calvinnguyen8k/causal-finder/blob/main/docs/uplift.md) |
@@ -251,7 +251,9 @@ holds, and the group sizes and balance show no problem. With several primary
 metrics or variants, the findings are corrected for the number of comparisons.
 The verdict assumes random assignment, that one customer's offer does not affect
 another's outcome, and one analysis at the planned end: looking every day and
-stopping when it looks good breaks it. To plan such a test, see
+stopping when it looks good breaks it. To look every day and stop early, use
+[`test.monitor`](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/experiments/README.md#abtestmonitor-look-every-day-and-stop-early).
+To plan such a test, see
 [planning an A/B test](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/experiments/README.md#planning-an-ab-test-several-variants-guardrails-and-ratios);
 for ratio metrics the planner can promise up to 1.8 points too much power.
 

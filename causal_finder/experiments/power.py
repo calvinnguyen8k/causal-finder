@@ -30,6 +30,7 @@ one side of zero, so its power is that of the least favourable end of the range.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import math
 from collections.abc import Hashable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -47,6 +48,7 @@ from ..core.random import RandomState, check_random_state, spawn
 from ..core.result import Assumption, Check, Diagnostics, Status
 from ._power_math import check_alternative, z_for_power, z_power
 from ._rollout import check_response, rollout_value
+from ._spending import careful, even, levels, stopping
 
 _PER_ARM = ("holdout_share", "baseline", "sd", "effect", "lift", "contamination", "non_delivery", "r2")
 
@@ -381,6 +383,14 @@ class PowerResult:
     confirm at the planned leak rates, because the response of the contacted
     holdouts stays unknown. There is no pooled row.
 
+    With ``looks`` there are five more columns, for each arm by itself:
+    ``power_looks`` and ``n_required_looks`` (the chance to find the assumed
+    effect at any look, and the customers it needs), ``length_if_effect`` and
+    ``length_if_none`` (the average share of the planned customers whose
+    outcomes are used until the test stops, if the assumed effect is true and
+    if there is none) and ``length_if_none_declared`` (the latter, if the
+    size of the assumed effect is declared as the metric's ``smallest_effect``).
+
     With a ``margin`` (a guardrail), ``power`` is the chance that the guardrail
     holds, ``margin_needed`` replaces the MDE columns: the smallest margin this
     test would show to hold with ``target_power``. There is one row per arm.
@@ -398,6 +408,7 @@ class PowerResult:
     leaked_response: dict | None = None
     margin: float | None = None
     better: str = "higher"
+    looks: int | None = None
 
     def table(self) -> pd.DataFrame:
         return self.estimate
@@ -415,6 +426,11 @@ class PowerResult:
             needs = f"needs {r['n_required']:,.0f} customers" if np.isfinite(r["n_required"]) else "no size is enough"
             finds = f"MDE {r['mde']:.4g}" if self.margin is None else f"margin needed {r['margin_needed']:.4g}"
             lines.append(f"  {name}: effect {r['effect']:.4g}, power {r['power']:.1%}, {finds}, {needs}")
+            if self.looks is not None and np.isfinite(r["power_looks"]):
+                lines.append(
+                    f"    with {self.looks} looks: power {r['power_looks']:.1%}, needs {r['n_required_looks']:,.0f} "
+                    f"customers, uses {r['length_if_effect']:.0%} of the test on average if the effect is real"
+                )
         for c in self.diagnostics:
             lines.append(f"  [{c.status.value}] {c.name}: {c.message}")
         return "\n".join(lines)
@@ -431,6 +447,7 @@ class PowerResult:
             "leaked_response": _jsonable(self.leaked_response),
             "margin": self.margin,
             "better": self.better,
+            "looks": self.looks,
             "table": _jsonable(self.estimate.reset_index().to_dict(orient="records")),
             "diagnostics": [c.to_dict() for c in self.diagnostics],
             "assumptions": [vars(a) for a in self.assumptions],
@@ -585,6 +602,58 @@ def _margin_table(plan: CampaignPlan, margin: float, better: str, alpha: float, 
     return pd.DataFrame(rows).set_index("quantity")
 
 
+# ---------------------------------------------------------------------- looking at a running test
+@functools.lru_cache(maxsize=64)
+def _look_limits(looks: int, alpha: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Shares of the test at equally spaced looks, and the z-values of ``ABTest.monitor`` for good and bad news."""
+    shares = np.arange(1, looks + 1) / looks
+    good, bad = (stats.norm.isf(levels(shares, shares, spend, alpha / 2)) for spend in (careful, even))
+    return shares, good, -bad
+
+
+def _looks_power(x: float, looks: int, alpha: float) -> float:
+    return min(1.0, float(stopping(*_look_limits(looks, alpha), x)[0].sum()))  # 1 + 1e-7 is a rounding error
+
+
+@functools.lru_cache(maxsize=64)
+def _x_needed(target: float, looks: int, alpha: float) -> float:
+    """The effect in standard errors, at the end of the test, that is found with probability ``target``."""
+    start = float(stats.norm.isf(alpha / 2) + stats.norm.ppf(target))  # with a single look
+    return float(optimize.brentq(lambda x: _looks_power(x, looks, alpha) - target, start - 0.01, start + 5))
+
+
+def _looks_table(plan: CampaignPlan, alpha: float, target: float, looks: int) -> pd.DataFrame:
+    """What ``ABTest.monitor`` does to each arm's test, with one primary metric and equally spaced looks."""
+    shares, good, bad = _look_limits(looks, alpha)
+
+    def length(x: float, bad: np.ndarray) -> float:
+        stops = np.sum(stopping(shares, good, bad, x), axis=0)
+        return float(stops @ shares + 1 - stops.sum())
+
+    rows = {}
+    for q in _quantities(plan):
+        if q.kind != "arm":
+            continue
+        tau = plan.itt(q.arm)
+        row = dict.fromkeys(_LOOKS_COLUMNS, np.nan) | {"length_if_none": length(0.0, bad)}
+        x = abs(tau) / math.sqrt(plan.arm_variance(q.arm))
+        if x > 0:  # not without an assumed effect, or with one that makes the rate impossible
+            k = (_x_needed(target, looks, alpha) / x) ** 2
+            row["power_looks"] = _looks_power(x, looks, alpha)
+            row["n_required_looks"] = float(sum(math.ceil(n * k) for n in plan.arms.values()))
+            row["length_if_effect"] = length(x, bad)
+            # "too small" is tested like a guardrail against an improvement by the assumed effect
+            useless = dataclasses.replace(plan, effect=0.0, lift=None)
+            se, tested = _guardrail_errors(useless, q.arm, abs(tau), "lower" if tau > 0 else "higher")
+            too_small = (abs(tau) * np.sqrt(shares) - good * tested) / se
+            row["length_if_none_declared"] = length(0.0, np.maximum(bad, too_small))
+        rows[q.name] = row
+    return pd.DataFrame.from_dict(rows, orient="index", columns=_LOOKS_COLUMNS)
+
+
+_LOOKS_COLUMNS = ["power_looks", "n_required_looks", "length_if_effect", "length_if_none", "length_if_none_declared"]
+
+
 # ---------------------------------------------------------------------- the rollout effect
 class _RolloutPlan:
     """What the estimator's rollout interval should look like on data from the plan.
@@ -730,6 +799,7 @@ def power(
     leaked_response: Any = (0.0, 2.0),
     margin: float | None = None,
     better: str = "higher",
+    looks: int | None = None,
 ) -> PowerResult:
     """Power, MDE and required sample size for every quantity of a planned campaign test.
 
@@ -769,6 +839,14 @@ def power(
         amount of zero, and says "unclear" if nobody has the event.
     better : "higher" or "lower"
         With ``margin``: which direction is good for the guardrail metric.
+    looks : int, optional
+        Also plans for :meth:`ABTest.monitor <causal_finder.experiments.ABTest.monitor>`
+        with this many equally spaced looks, the last at the planned end, such
+        as 28 for four weeks of daily looks. The assumed effect counts as an
+        improvement, whatever its sign. Calculated, not simulated, for one
+        variant and one primary metric. If there are more, divide ``alpha`` by
+        their number for the power and the customers needed; the average
+        lengths are then too short, because every metric has to be too small.
     """
     check_alternative(alternative)
     if not 0 < alpha < 1:
@@ -786,6 +864,12 @@ def power(
             raise ValueError("margin is a positive number, the largest harm you would accept")
         if estimand != "itt" or alternative != "two-sided":
             raise ValueError("a margin has its own one-sided test on the ITT; leave out estimand and alternative")
+    if looks is not None:
+        if isinstance(looks, bool) or not isinstance(looks, int | np.integer) or looks < 1:
+            raise ValueError("looks is a whole number, 1 or more")
+        looks = int(looks)
+        if estimand != "itt" or alternative != "two-sided" or margin is not None or method != "analytic":
+            raise ValueError("looks= goes with the default estimand, alternative, margin and method only")
     response = check_response(leaked_response, list(plan.arms)) if estimand == "rollout" else None
     if margin is not None:
         table = _margin_table(plan, margin, better, alpha, target_power)
@@ -793,6 +877,8 @@ def power(
         table = _table(plan, alpha, target_power, alternative)
     else:
         table = _RolloutPlan(plan, response, alpha, target_power, alternative).table()
+    if looks is not None:
+        table = table.join(_looks_table(plan, alpha, target_power, looks))
     if method == "simulate":
         sim = _simulate_power(plan, alpha, alternative, n_sims, random_state, response, margin, better)
         table.insert(table.columns.get_loc("power") + 1, "power_se", sim["power_se"])
@@ -819,12 +905,24 @@ def power(
                 f"({r['size_factor']:.1f} times the plan), or can only detect {r['mde']:.4g}"
             )
         diag.add(Check(f"power[{name}]", "warn" if low else "pass", float(r["power"]), target_power, msg), warn=False)
+        if looks is not None and np.isfinite(r["power_looks"]):
+            low = r["power_looks"] < target_power
+            msg = f"power {r['power_looks']:.0%} with {looks} looks"
+            if low:
+                msg += f"; below {target_power:.0%}: the test needs about {r['n_required_looks']:,.0f} customers"
+            check = Check(f"power_looks[{name}]", "warn" if low else "pass", float(r["power_looks"]), target_power, msg)
+            diag.add(check, warn=False)
     diag.add(_small_cells(plan))
     assumptions = (
         Assumption("holdout assigned at random within each arm (A1)", testable=True, status="checked after the test"),
         Assumption("customers independent, or design_effect set", testable=False),
         Assumption("arms are independent samples (A2)", testable=False),
-        Assumption("one analysis at the end of the test (no peeking)", testable=False),
+        Assumption(
+            "one analysis at the end of the test (no peeking)"
+            if looks is None
+            else f"{looks} equally spaced looks until a planned end, analysed with ABTest.monitor",
+            testable=False,
+        ),
         Assumption(
             "the assumed effects, base rates and r2 hold", testable=False, note="use from_history and power_curve"
         ),
@@ -845,7 +943,19 @@ def power(
             ),
         )
     return PowerResult(
-        plan, table, alpha, target_power, alternative, method, diag, assumptions, estimand, response, margin, better
+        plan,
+        table,
+        alpha,
+        target_power,
+        alternative,
+        method,
+        diag,
+        assumptions,
+        estimand,
+        response,
+        margin,
+        better,
+        looks,
     )
 
 

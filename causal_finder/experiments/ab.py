@@ -1025,10 +1025,13 @@ class ABTest(Estimator):
             First and last day on which customers enter, fixed before the
             test. The last look is ``outcome_days`` after ``end``. Moving
             ``end`` because the result is nearly there breaks the promise.
+            ``end=None`` is for a test without an end: the promise then holds
+            for any number of looks, but it needs about 1.7 times the
+            customers, and it never stops in the first week.
         as_of : date
             The last day that the data cover completely, such as yesterday.
         looks : dates, optional
-            The planned days to look. Default: every day. The last day is always added.
+            The planned days to look. Default: every day. The last day of a test with an end is always added.
 
         Returns
         -------

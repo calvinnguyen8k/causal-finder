@@ -2,7 +2,8 @@
 # Copyright 2026 The causal-finder authors
 """One readout per test: a finished result as Markdown or HTML (docs/design.md, Section 10.11).
 
-The report formats what a :class:`CampaignResult` or an :class:`ABResult` already holds. It adds no
+The report formats what a :class:`CampaignResult`, an :class:`ABResult` or a
+:class:`MonitorResult` already holds. It adds no
 estimate and no test, repeats every warning, and never calls a descriptive row
 an effect. Its wording follows the interval only.
 """
@@ -21,10 +22,12 @@ from scipy import stats
 from ..core.result import Status
 from .ab import ABResult
 from .campaign import CampaignResult
+from .monitor import MonitorResult
 from .power import CampaignPlan
 from .power import power as _power
 
 SECTION_TITLES = {
+    "decision": "Decision",
     "design": "Design",
     "answer": "Answer",
     "sensitivity": "Sensitivity",
@@ -82,7 +85,8 @@ class ReportSection:
 @dataclass(frozen=True)
 class CampaignReport:
     """A test's readout. ``sections`` by key: design, answer, sensitivity, checks, assumptions,
-    descriptive, ranking; for an A/B test: answer, design, sensitivity, segments, checks, assumptions.
+    descriptive, ranking; for an A/B test: answer, design, sensitivity, segments, checks, assumptions;
+    for a running test: decision, then those of an A/B test without sensitivity.
     ``to_markdown()`` and ``to_html()`` render all of them."""
 
     title: str
@@ -183,7 +187,7 @@ def _reading(est: float, lo: float, hi: float, outcome: str, better: str, fmt: _
 
 
 def report(
-    result: CampaignResult | ABResult,
+    result: CampaignResult | ABResult | MonitorResult,
     plan: CampaignPlan | None = None,
     better: str = "higher",
     uplift: pd.DataFrame | None = None,
@@ -191,12 +195,13 @@ def report(
     target_power: float = 0.8,
     alpha: float = 0.05,
 ) -> CampaignReport:
-    """One readout of a finished campaign or A/B test.
+    """One readout of a campaign or an A/B test, finished or running.
 
-    ``result``: from ``CampaignEstimator(...).fit(data).estimate()`` or
-    ``ABTest(...).fit(data).estimate()``. An A/B test's readout starts with
+    ``result``: from ``CampaignEstimator(...).fit(data).estimate()``,
+    ``ABTest(...).fit(data).estimate()`` or ``ABTest(...).monitor(...)``. An A/B test's readout starts with
     :meth:`ABResult.verdict` and takes ``title`` and ``target_power`` only:
     its metrics already say which direction is good and which level is used.
+    A running test's readout starts with :meth:`MonitorResult.decision` and takes ``title`` only.
     ``plan``: the :class:`CampaignPlan` the test was designed with; the
     report then compares the planned standard errors with the achieved ones.
     ``better``: ``"higher"`` (conversion) or ``"lower"`` (churn), which sets
@@ -211,12 +216,16 @@ def report(
     :meth:`CampaignResult.verdict`. If holdouts were contacted and the rollout
     effect was estimated, the answer starts with it.
     """
+    if isinstance(result, MonitorResult):
+        if plan is not None or uplift is not None or better != "higher" or alpha != 0.05 or target_power != 0.8:
+            raise ValueError("a running test's report takes title only")
+        return _monitor_report(result, title or f"Running A/B test on {result.as_of.date()}")
     if isinstance(result, ABResult):
         if plan is not None or uplift is not None or better != "higher" or alpha != 0.05:
             raise ValueError("an A/B test's report takes title and target_power only; set better= on the metric")
         return _ab_report(result, title or "A/B test readout", target_power)
     if not isinstance(result, CampaignResult):
-        raise TypeError("report() takes a CampaignResult or an ABResult, from CampaignEstimator or ABTest")
+        raise TypeError("report() takes a CampaignResult, ABResult or MonitorResult, from CampaignEstimator or ABTest")
     if better not in ("higher", "lower"):
         raise ValueError('better is "higher" or "lower"')
     if uplift is not None and not isinstance(uplift, pd.DataFrame):
@@ -529,7 +538,8 @@ def _ab_report(result: ABResult, title: str, target_power: float) -> CampaignRep
     sections = [
         _ab_answer(result, fmt, level),
         _ab_design(result),
-        _ab_sensitivity(result, fmt, target_power),
+        # its formula is for a single look
+        _ab_sensitivity(result, fmt, target_power) if result.decided is None else None,
         _ab_segments(result, fmt, level),
         _checks(result),
         _assumptions(result),
@@ -537,8 +547,45 @@ def _ab_report(result: ABResult, title: str, target_power: float) -> CampaignRep
     return CampaignReport(title, {s.key: s for s in sections if s is not None})
 
 
+def _monitor_report(watch: MonitorResult, title: str) -> CampaignReport:
+    decision = watch.decision()
+    # the look to which a decision belongs, not when it is only "continue"
+    rows = [
+        [v, r["decision"], r["verdict"] or "none yet", r["reason"], r["look"].date() if r["decision"] == "stop" else ""]
+        for v, r in decision.iterrows()
+    ]
+    end = "no planned end" if watch.last_look is None else f"the last is {watch.last_look.date()}"
+    counts = [
+        f"The first possible look is {watch.first_look.date()}, {end}.",
+        f"{watch.not_final:,} customers have entered but their outcome is not final yet. They are not used so far.",
+    ]
+    if watch.not_used:
+        counts.append(f"{watch.not_used:,} customers entered after the planned end. They are not used.")
+    if len(watch.not_possible):
+        counts.append(f"{len(watch.not_possible):,} looks had too little data for an analysis.")
+    blocks: list = [("table", ["variant", "decision", "verdict", "why", "since"], rows), ("list", counts)]
+    early = [
+        str(v)
+        for v, r in decision.iterrows()
+        if r["verdict"] in ("go", "no go") and (watch.last_look is None or r["look"] < watch.last_look)
+    ]
+    if early:
+        blocks.append(("p", f"Stopped early: {', '.join(early)}. {_OVERSTATED}"))
+    first = ReportSection("decision", SECTION_TITLES["decision"], tuple(blocks))
+    rest = {} if watch.result is None else _ab_report(watch.result, title, 0.8).sections
+    return CampaignReport(title, {"decision": first, **rest})
+
+
+_OVERSTATED = (
+    "A test stops early when chance helps, so its estimate is on average too large. The interval allows for that. For "
+    "a business case, use the end of the interval that is closer to zero (or zero, if the interval includes it by "
+    "now), or the estimate once the outcomes of everyone who has entered are final."
+)
+
+
 def _ab_answer(result: ABResult, fmt, level: str) -> ReportSection:
     verdicts = result.verdict()
+    looked = result.decided is not None
     blocks: list = [("table", ["variant", "verdict", "why"], [[v, *r] for v, r in verdicts.iterrows()])]
     t = result.table()
     sentences = []
@@ -550,7 +597,7 @@ def _ab_answer(result: ABResult, fmt, level: str) -> ReportSection:
         s += f" ({f.level(r['control_value'])} in the control group)"
         sentences.append(s + (f"; {r['note']}." if r["note"] else "."))
     blocks += [
-        ("p", f"Primary metrics, with intervals that hold together at {level}:"),
+        ("p", f"Primary metrics, with intervals that hold together at {level}{', at every look' if looked else ''}:"),
         ("list", sentences),
     ]
     if result.guardrails is not None:
@@ -595,7 +642,13 @@ def _ab_answer(result: ABResult, fmt, level: str) -> ReportSection:
         "finding",
     ]
     blocks += [
-        ("p", "All metrics. The intervals are per row; the findings allow for the number of effects tested."),
+        (
+            "p",
+            "All metrics. The intervals and findings allow for the looks and for the number of primary effects tested. "
+            "A finding stays once it is made, so a later interval can include zero."
+            if looked
+            else "All metrics. The intervals are per row; the findings allow for the number of effects tested.",
+        ),
         ("table", cols, rows),
     ]
     return ReportSection("answer", SECTION_TITLES["answer"], tuple(blocks))
@@ -641,9 +694,11 @@ def _ab_segments(result: ABResult, fmt, level: str) -> ReportSection | None:
         [c, x, m, v, fmt(m).effect(r["estimate"]), fmt(m).span(r["ci_low"], r["ci_high"]), r["finding"]]
         for (c, x, m, v), r in result.segments.iterrows()
     ]
-    words = (
-        "For exploration: ideas for the next test, not a reason to pick a variant for one segment now. The checks say "
-        "whether the effect differs between segments."
-    )
+    words = "For exploration: ideas for the next test, not a reason to pick a variant for one segment now. "
     cols = ["segment", "value", "metric", "variant", "difference", f"{level} interval", "finding"]
+    if result.decided is None:
+        words += "The checks say whether the effect differs between segments."
+    else:  # a running test
+        words += "Whether the effect differs between segments is not tested while the test is looked at repeatedly."
+        rows, cols = [r[:-1] for r in rows], cols[:-1]
     return ReportSection("segments", SECTION_TITLES["segments"], (("p", words), ("table", cols, rows)))
