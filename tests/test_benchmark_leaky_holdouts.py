@@ -32,7 +32,7 @@ def known_arm(response: float, leak: float = 0.1, delivered: float = 0.8) -> eng
 def test_counts_give_the_same_answer_as_the_full_estimator(stated):
     arms = {"rule": known_arm(1.0), "model": known_arm(2.0, leak=0.15)}
     rng = np.random.default_rng(0)
-    for n in (3_000, 20_000):
+    for n in (6_000, 20_000):  # enough events: the counts do not know the few_events rule
         tests = {a: engine.draw(arms[a], n, 0.2, 1, rng)[0] for a in engine.ARMS}
         engine.check_against_estimator(tests, contact_errors=stated)
 

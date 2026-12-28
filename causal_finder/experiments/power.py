@@ -867,16 +867,18 @@ def _small_cells(plan: CampaignPlan) -> Check:
         mu1 = min(max(mu0 + plan.itt(a), 0.0), 1.0)
         cells = [n * h * mu0, n * h * (1 - mu0), n * (1 - h) * mu1, n * (1 - h) * (1 - mu1)]
         smallest = min(smallest, *cells)
-    if smallest >= 10 and fewest < 50:
+    from .campaign import MIN_EVENTS  # here, to keep the module import order simple
+
+    if smallest >= MIN_EVENTS and fewest < 50:
         return few
-    bad = smallest < 10
+    bad = smallest < MIN_EVENTS
     return Check(
         "small_cells",
         "warn" if bad else "pass",
         smallest,
-        10,
+        MIN_EVENTS,
         f"the smallest expected count of events or non-events in a group is {smallest:.1f}"
-        + ("; the normal approximation is poor, use method='simulate'" if bad else ""),
+        + ("; the estimator needs more customers than this formula says, use method='simulate'" if bad else ""),
     )
 
 

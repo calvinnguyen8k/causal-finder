@@ -96,7 +96,7 @@ import causal_finder as cf
 from causal_finder import evaluate
 from causal_finder.estimation import DRLearner
 
-nba = cf.simulate.worlds.nba_nbo(n=8_000, random_state=5)
+nba = cf.simulate.worlds.nba_nbo(n=8_000, randomized=True, random_state=5)   # offers given at random
 train, test = nba.split(0.5, random_state=0)
 uq = cf.Uplift("offer", "converted", arms=("credit_card", "personal_loan", "savings_plus"), control="none")
 up = DRLearner(random_state=0).fit(train.data).estimate(uq)

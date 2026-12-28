@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Fixed
+- Uplift guide and the `estimation` and `evaluate` READMEs: the examples scored
+  uplift with Qini and AUUC on targeted customers, where these scores are not
+  valid. They now use a randomised test.
+
+## 0.5.0 (2026-12-25)
+
+General A/B tests: several variants, metrics and guardrails, ratio metrics with
+the right errors, and one verdict by fixed rules. And a check of the methods on
+unusual data: extreme units, very few customers or clusters, odd columns. It
+found many wrong results, listed under "Fixed".
+
+**Some existing results change.** Intervals of `CampaignEstimator`, and those of
+`TwoStageLS` with `cluster=`, are wider with few customers, few clusters or few
+conversions in a group. Without clusters, with 200 or more customers and 30 or more
+conversions (and non-conversions) in every group, `CampaignEstimator`'s change by
+less than 1%. Standard errors of the network estimators are larger, and
+effects that the data cannot identify are NaN instead of a number.
+`ScenarioSimulator` draws different random numbers for the same seed.
+
 ### Added
 - `cf.experiments.ABTest`: a general A/B test of one or more variants against a
   control, on several metrics. `Metric` is a mean or a rate, `Ratio` a ratio of
@@ -26,6 +46,10 @@
   world, 95% intervals covered the truth in 94.2% to 95.7%, and a wrong "go" came
   in at most 2.5%. Six of seven pass marks passed. `power()` missed its mark: up
   to 1.8 points too optimistic for ratio metrics with an effect of 4%.
+- README: an A/B test example, and one table of all methods with a link to each
+  guide. It is shorter: examples for the other methods are in the guides.
+  The offer example uses a randomised test and compares policies that cost about
+  the same.
 
 ### Fixed
 - Columns with very large values (a balance in a currency with large numbers, a
@@ -119,6 +143,15 @@
   `arm np.int64(1)`.
 - `refute()` called it a failed refutation when the estimator gave no estimate. That
   is an error now, and refits without an estimate are left out and counted.
+- Rare conversions and a small holdout: if too few holdouts converted by luck, or
+  none, `CampaignEstimator` took their rate as almost exactly known. With 200
+  holdouts, 2,000 campaign customers and a rate of 1%, a campaign without effect
+  was called "adds" in 13% of simulated tests. With fewer than 30 conversions in a
+  group, errors now use at least the spread of both groups together (now under
+  0.1%), and a `few_events` check says so. Real effects are found less often there:
+  `small_cells` of `power()` now warns below 30 expected conversions, too. A
+  relative lift of -100%, and a difference between two groups without conversions,
+  had an error of 0; their errors are now NaN.
 - `CampaignResult.mde()` and the report use the t distribution too (new:
   `CampaignResult.dof`): with 3 clusters per group, the effect they gave for 80%
   power was found in 28% of simulated tests.

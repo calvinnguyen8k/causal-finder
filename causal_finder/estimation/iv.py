@@ -437,6 +437,7 @@ def anderson_rubin(
     cov_type: str = "HC1",
     groups: np.ndarray | None = None,
     dof: float = np.inf,
+    extra: float = 0.0,
 ) -> ARSet:
     """Robust Anderson-Rubin confidence set for the coefficient on one endogenous ``d``.
 
@@ -451,7 +452,8 @@ def anderson_rubin(
     For other instruments the covariance comes from the clusters' residuals
     under the tested ``b0``, because the residuals of the regression itself
     are too small when a few clusters decide the fit. Covariates that vary
-    only between clusters take a degree of freedom each.
+    only between clusters take a degree of freedom each. ``extra`` is
+    more variance of the instruments' coefficients on ``y`` than the rows show.
     The test statistic is a ratio of quadratics in ``b0``: the set is solved
     exactly for one instrument and by root finding for several.
     """
@@ -517,6 +519,7 @@ def anderson_rubin(
     else:
         Vyy, Vdd = meat_cov(uy, uy), meat_cov(ud, ud)
         Vyd = meat_cov(uy, ud)
+    Vyy = Vyy + extra * np.eye(m)
     Vyd = (Vyd + Vyd.T) / 2
 
     wald = _Wald(B, Zf, groups is not None)
