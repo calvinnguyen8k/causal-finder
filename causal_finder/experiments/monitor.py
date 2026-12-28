@@ -279,34 +279,38 @@ def _summary(fit: ABTest, day: int, checks: list[Check]) -> _Look:
     ratios = [m for m in deciding if isinstance(m, Ratio)]
     few = None if fit.cluster_ is None else fit._cluster_check()
     for v, variant in enumerate(fit.groups_[1:], start=1):
-        n = int(np.isin(fit.code_, (0, v)).sum())
+        rows = np.isin(fit.code_, (0, v))
+        n = int(rows.sum())
         broken[variant] = problems([*checks, fit._balance_check(v)])
         caution[variant] = cautions(errors, [(m.name, fit._denominator_check(m, v)) for m in ratios], few)
         for m, role in fit.metrics_:
             a, va, b, vb = fit._compare(fit._positions(m), v)
             tests = fit._tests(va, vb, v)
-            effects[m.name, variant] = _tested(b - a, tests, n) | {"customers": n}
+            # what the estimate is a sum over: customers, or for a ratio its denominator, such as transactions
+            size = fit.Y_[rows, fit.columns_.index(m.denominator)].sum() if isinstance(m, Ratio) else n
+            effects[m.name, variant] = _tested(b - a, tests, size) | {"customers": n}
             if role == "guardrail":
                 g = fit._guardrail(m, v)
-                distances[m.name, variant] = _tested(g["distance"], g["tests"], n) | g
+                distances[m.name, variant] = _tested(g["distance"], g["tests"], size) | g
             elif m.smallest_effect is not None:  # how far below it: as a guardrail against an improvement of that size
                 other = "lower" if m.better == "higher" else "higher"
                 g = fit._guardrail(
                     dataclasses.replace(m, better=other, margin=m.smallest_effect, smallest_effect=None), v
                 )
-                distances[m.name, variant] = _tested(g["distance"], g["tests"], n) | g
+                distances[m.name, variant] = _tested(g["distance"], g["tests"], size) | g
     return _Look(day, effects, distances, broken, caution)
 
 
-def _tested(estimate: float, tests: list[tuple[float, float]], n: int) -> dict[str, Any]:
+def _tested(estimate: float, tests: list[tuple[float, float]], size: float) -> dict[str, Any]:
     """An estimate with its p-value, the largest over ``tests`` (pairs of a standard error and degrees of freedom).
 
-    ``spread`` is the variance of ``n * estimate``, which grows by independent
-    steps from look to look. The error is not known (NaN) if nobody differs, such as without any conversion.
+    ``spread`` is the variance of ``size * estimate``, which grows by independent
+    steps from look to look: ``size`` turns a mean or a ratio back into a sum.
+    The error is not known (NaN) if nobody differs, such as without any conversion.
     """
     se = tests[0][0] if tests[0][0] > 0 else np.nan
     p = float(np.max([2 * stats.t.sf(abs(estimate) / x, dof) for x, dof in tests])) if se > 0 else np.nan
-    return {"estimate": estimate, "se": se, "p_value": p, "tests": tests, "spread": (n * se) ** 2}
+    return {"estimate": estimate, "se": se, "p_value": p, "tests": tests, "spread": (size * se) ** 2}
 
 
 def _group_checks(fit: ABTest, entry: pd.Series) -> list[Check]:

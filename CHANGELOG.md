@@ -13,6 +13,12 @@
 - `report()` also takes the result of `ABTest.monitor`.
 - `cf.simulate.worlds.ab_test(entry_days=, drift=)`: customers who enter over
   time, with outcomes that change over the days.
+- `benchmarks/running_tests`: evidence for `ABTest.monitor`. With daily looks and
+  10,000 tests per simulated world, a metric without an effect showed a finding in at
+  most 5.6% of tests, against 18% to 41% when looking every day at p < 0.05. Six of eight
+  pass marks passed. `power(looks=)` missed its mark (up to 2.3 points too optimistic for
+  effects that multiply counts or amounts), and one of ten limits differs from its published
+  value in the sixth decimal.
 
 ### Fixed
 - Uplift guide and the `estimation` and `evaluate` READMEs: the examples scored

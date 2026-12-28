@@ -361,7 +361,9 @@ print(res.table()[["length_if_effect", "length_if_none", "length_if_none_declare
 
 - **`power_looks`** is the chance to find the assumed effect at any of the looks:
   about 2 points less than with a single look at the end. `n_required_looks` is
-  the size that makes up for it: about 5% more customers.
+  the size that makes up for it: about 5% more customers. If the effect multiplies
+  amounts or counts, their spread grows too: with 5% more transactions per customer, the
+  promised power was 2.3 points too high. Add a few percent to the size.
 - **`length_if_effect`** is the average share of the planned customers whose
   outcomes are used until the test stops, if the assumed effect is true, and
   `length_if_none` if the variant does nothing. `length_if_none_declared` is the
@@ -636,8 +638,9 @@ print(report(watch))         # the decision and the latest analysis as one reado
 
 **Only final outcomes count.** A customer who entered on 1 February with
 `outcome_days=14` counts from 15 February on, not before. The metric has to count
-those 14 days and no more. Outcomes that still change break the promise: in a
-trial run with limits meant for 5%, 4% to 13% of tests had a false finding.
+those 14 days and no more. Outcomes that still change break the promise: with
+limits meant for 5%, 7% of 2,000 simulated tests had a false finding, and up to 13%
+in an earlier trial run.
 
 **When it helps.** Customers have to enter over time, and their outcomes have to become
 final while others are still entering. **A campaign sent to everyone on one day cannot be stopped
@@ -675,8 +678,8 @@ each with its own control group, makes every finished wave a look (`looks=` take
     outcomes also drift, a useless variant looks good or bad. The check
     `split_over_time` then says `"do not use"`.
   - you take the estimate of a test that stopped early at face value. Tests stop when
-    chance helps: in a trial run, winners showed 1.3 times their true effect on
-    average, and 1.9 times if they stopped in the first half. For a business case,
+    chance helps: in four simulated plans, winners showed 1.3 times their true effect on
+    average, and about twice if they stopped in the first half. For a business case,
     use the end of the interval closer to zero (or zero, if it includes zero by
     now), or the estimate once everyone who has entered is final.
   - the effect changes over time, such as novelty. An early stop measures

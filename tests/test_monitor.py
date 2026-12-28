@@ -153,6 +153,27 @@ def test_findings_follow_the_levels_and_stay():
     assert ((lower["ci_low"] > 0) == (lower["p_value"] <= lower["level_worse"])).all()
 
 
+@pytest.mark.parametrize("metric", [Metric("converted"), Metric("fees"), Ratio("fees", "transactions")])
+def test_the_spread_grows_with_each_customers_share_of_the_variance(metric, monkeypatch):
+    """Looks are related through sums over customers, also if a ratio's denominator triples during the test."""
+    from causal_finder.experiments import monitor as module
+
+    seen, levels_of = [], module._levels
+    monkeypatch.setattr(
+        module, "_levels", lambda days, spreads, *a: seen.append(spreads) or levels_of(days, spreads, *a)
+    )
+    ds = ab_test(n=60_000, entry_days=28, drift=1.0, random_state=0)
+    looks = ["2027-01-17", "2027-01-24", "2027-01-31", LAST]
+    ab([metric]).monitor(ds.data, as_of=LAST, looks=looks, **PLAN)
+    f = ds.data.frame
+    if isinstance(metric, Ratio):
+        own = f["fees"] - f["fees"].sum() / f["transactions"].sum() * f["transactions"]
+    else:
+        own = f[metric.column] - f.groupby("entered")[metric.column].transform("mean")
+    by_look = [(own[f["entered"] <= pd.Timestamp(d) - pd.Timedelta(days=7)] ** 2).sum() for d in looks]
+    assert np.array(seen[0]) / seen[0][-1] == pytest.approx(np.array(by_look) / by_look[-1], rel=0.06)
+
+
 def test_customers_after_the_end_are_not_used():
     ds = ab_test(n=4_000, entry_days=40, random_state=4)
     watch = ab().monitor(ds.data, as_of="2027-06-01", **PLAN)

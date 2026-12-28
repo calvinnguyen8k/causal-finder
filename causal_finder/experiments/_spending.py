@@ -14,12 +14,13 @@ Without an end: :func:`open_levels`, from the one-sided normal mixture
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 
 import numpy as np
-from scipy.interpolate import CubicSpline
+from scipy.interpolate import CubicSpline, PPoly
 from scipy.optimize import brentq
-from scipy.special import lambertw
+from scipy.special import lambertw, ndtr
 from scipy.stats import norm
 
 _NODES, _WEIGHTS = np.polynomial.legendre.leggauss(64)
@@ -50,17 +51,20 @@ class _Unstopped:
     def __init__(self) -> None:
         self.spread = 0.0
         self.density: CubicSpline | None = None
+        self.mass: PPoly | None = None  # the density's integral from its lower end
 
     def above(self, spread: float, limit: float) -> float:
         """Chance of not having been stopped before, and of a sum above ``limit`` at a look with this ``spread``."""
         if self.density is None:
-            return float(norm.sf(limit / np.sqrt(spread)))
-        low, high = self.density.x[[0, -1]]
-        step = np.sqrt(spread - self.spread)
-        a, b = np.clip([limit - _REACH * step, limit + _REACH * step], low, high)
-        x = (a + b) / 2 + (b - a) / 2 * _NODES
-        reach = norm.sf((limit - x) / step) if step > 0 else 0.0
-        return float(self.density.integrate(b, high) + (b - a) / 2 * (_WEIGHTS * reach) @ self.density(x))
+            return float(ndtr(-limit / math.sqrt(spread)))
+        low, high = self.density.x[0], self.density.x[-1]
+        step = math.sqrt(spread - self.spread)
+        a, b = (min(max(limit + side * _REACH * step, low), high) for side in (-1, 1))
+        chance = float(self.mass(high) - self.mass(b))
+        if step > 0:
+            x = (a + b) / 2 + (b - a) / 2 * _NODES
+            chance += float((b - a) / 2 * (_WEIGHTS * ndtr((x - limit) / step)) @ self.density(x))
+        return chance
 
     def stop(self, spread: float, high: float, low: float = -np.inf) -> None:
         """Take a look: tests with a sum above ``high`` or below ``low`` stop."""
@@ -74,10 +78,12 @@ class _Unstopped:
             a, b = (np.clip(y + side * _REACH * step, *before.x[[0, -1]]) for side in (-1, 1))
             if step > 0:
                 x = ((a + b) / 2)[:, None] + ((b - a) / 2)[:, None] * _NODES
-                f = (b - a) / 2 * ((before(x) * norm.pdf(x, y[:, None], step)) @ _WEIGHTS)
+                steps = np.exp(-(((x - y[:, None]) / step) ** 2) / 2) / (step * math.sqrt(2 * math.pi))
+                f = (b - a) / 2 * ((before(x) * steps) @ _WEIGHTS)
             else:
                 f = np.where(y == np.clip(y, *before.x[[0, -1]]), before(y), 0.0)
         self.spread, self.density = spread, CubicSpline(y, f)
+        self.mass = self.density.antiderivative()
 
 
 def levels(
