@@ -111,7 +111,7 @@ one offers out of the box:
 | Causal forests | – | through EconML | yes | yes | – |
 | Required dependencies | **4** | 13 | 11 | 18 | 10 |
 
-Checked on 23 December 2026 in the source code of DoWhy 0.14, EconML 0.17.1,
+Checked on 23 December 2026 (still the newest versions on 28 December) in the source code of DoWhy 0.14, EconML 0.17.1,
 CausalML 0.18.0 and DoubleML 0.11.5. "–" means we found no built-in
 support. "Build from parts" means the library has the instrumental-variable or
 regression pieces, and you combine the four groups yourself. If something here
