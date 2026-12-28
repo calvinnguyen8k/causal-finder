@@ -504,7 +504,8 @@ group; the worlds with single customers were at 5.4% or less. The entry dates in
 Hillstrom test are made up, because the data have none. Two mistakes were tried
 without a mark: a split that changes from 5% to 50% gave a false finding in 79% of tests, and
 `monitor` said "do not use" in all of them; outcomes counted before they were final gave 7.0%,
-which no check can see. Full results: [simulation](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/running_tests/simulation.md),
+which no check can see. The runs used the code of 0.6.0 before its version number was
+raised, so the result files say 0.5.0. Full results: [simulation](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/running_tests/simulation.md),
 [planner](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/running_tests/planner.md),
 [arithmetic](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/running_tests/arithmetic.md),
 [Hillstrom](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/running_tests/hillstrom.md).

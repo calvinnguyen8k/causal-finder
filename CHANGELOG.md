@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-28)
+
+Look at a running A/B test every day and stop early, without more false findings.
 
 ### Added
 - `examples/campaign_targeting_paradox.ipynb`: the campaign test with contacted
