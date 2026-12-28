@@ -2789,6 +2789,29 @@ above, with these details.
 - The levels agree with SciPy's multivariate normal distribution to 0.002 points
   for up to four looks, also when a look adds almost nobody.
 
+**Part 2: guardrails, "too small", checks and the decision.** As above, with these
+details.
+
+- A problem with the groups found later ("do not use") also spoils an earlier
+  "stop". Otherwise the first stop is the decision.
+- The guardrail and "too small" budgets are divided by the number of variants. If one
+  primary metric has a `smallest_effect`, all need one.
+- A "go" for an effect that is also shown to be below its `smallest_effect` says
+  so in its reason.
+- The check of the shares over time splits the customers into up to ten periods with
+  about the same number each and compares every group's share per period with its
+  share overall. This check and the group sizes use exact p-values: with the
+  chi-square test of 10.13.5, early looks with few customers stopped 2% of
+  healthy tests with a 2% group.
+- "Too small" is tested as a guardrail is (10.13.10), with the spread that a 0/1
+  metric would have at the `smallest_effect`. With the ordinary error, rare
+  events gave up a worthwhile variant in 7% of tests.
+- The verdict of `result` is the monitor's decision, so the two cannot disagree.
+- Secondary metrics, the parts of a ratio and the plain effects on guardrail metrics get
+  intervals with a careful budget of their own, each metric for itself. So do
+  the segments, with the level of the whole test on that day; the test whether
+  the effect differs between segments is not shown.
+
 ---
 
 ## 11. Roadmap

@@ -71,12 +71,17 @@ class Metric:
         For a guardrail, exactly one of them: the largest harm you would
         accept, as a difference (0.002 is 0.2 points of a rate) or relative to
         the control value (0.05 is 5%).
+    smallest_effect : float, optional
+        For a primary metric, only used by :meth:`ABTest.monitor`: the
+        smallest improvement worth having, as a difference. A running test
+        can stop once the effect is shown to be smaller.
     """
 
     column: Hashable
     better: str = "higher"
     margin: float | None = None
     relative_margin: float | None = None
+    smallest_effect: float | None = None
 
     def __post_init__(self) -> None:
         _check_metric(self)
@@ -104,6 +109,7 @@ class Ratio:
     better: str = "higher"
     margin: float | None = None
     relative_margin: float | None = None
+    smallest_effect: float | None = None
 
     def __post_init__(self) -> None:
         _check_metric(self)
@@ -125,10 +131,59 @@ def _check_metric(m: Metric | Ratio) -> None:
     size = m.relative_margin if m.margin is None else m.margin
     if size is not None and not (np.isfinite(size) and size > 0):
         raise ValueError(f"{m.name}: a margin is a positive number, the largest harm you would accept")
+    if m.smallest_effect is not None and not (np.isfinite(m.smallest_effect) and m.smallest_effect > 0):
+        raise ValueError(f"{m.name}: smallest_effect is a positive number, the smallest improvement worth having")
     if m.better == "higher" and (m.relative_margin or 0) >= 1:
         raise ValueError(
             f"{m.name}: relative_margin is a share of the control value, 0.05 for 5%; 1 accepts losing it all"
         )
+
+
+def decide(primary: Mapping[str, str], guardrails: Mapping[str, str], broken: list[str]) -> tuple[str, list[str]]:
+    """The verdict on one variant and its reasons, from the finding per metric (docs/design.md, 10.13.5)."""
+    improved = ", ".join(m for m, f in primary.items() if f == "improved")
+    bad = [f"{m} got worse" for m, f in primary.items() if f == "got worse"]
+    bad += [f"guardrail {m} is breached" for m, f in guardrails.items() if f == "breached"]
+    unclear = [f"guardrail {m} is unclear" for m, f in guardrails.items() if f == "unclear"]
+    if broken:
+        return "do not use", broken
+    if bad:
+        return "no go", bad
+    if improved and not unclear:
+        return "go", [f"{improved} improved", "every guardrail holds" if guardrails else "no guardrails were declared"]
+    return "cannot say", [f"{improved} improved" if improved else "no clear effect on " + ", ".join(primary), *unclear]
+
+
+def problems(checks: Iterable[Check]) -> list[str]:
+    """Reasons not to use a variant at all. Imbalance must be both large and no accident."""
+    out = []
+    for c in checks:
+        if c.status is not Status.WARN:
+            continue
+        if c.name == "group_sizes":
+            out.append("the group sizes do not match the plan")
+        elif c.name == "split_over_time":
+            out.append("the shares of the groups changed during the test")
+        elif c.value["clear_smd"] > SMD_THRESHOLD:
+            out.append("the groups differed before the test")
+    return out
+
+
+def cautions(errors: list[tuple[str, Check]], denominators: list[tuple[str, Check]], few: Check | None) -> list[str]:
+    """What to keep in mind with a clear verdict: checks per deciding metric that warn, and few clusters."""
+    out = [
+        f"{m} rests on few events or customers, see the relative_error check"
+        for m, c in errors
+        if c.status is Status.WARN
+    ]
+    out += [
+        f"{m} may have moved through its denominator, see the denominator check"
+        for m, c in denominators
+        if c.status is Status.WARN
+    ]
+    if few is not None and few.status is Status.WARN:
+        out.append("there are few clusters, see the clusters check")
+    return out
 
 
 @dataclass(frozen=True)
@@ -158,6 +213,7 @@ class ABResult(Result):
     segments: pd.DataFrame | None = None
     level: float = 0.95
     rates: tuple[str, ...] = ()  # metrics that are 0/1 columns
+    decided: pd.DataFrame | None = None  # verdicts of ABTest.monitor, which come from all looks
     tests: pd.DataFrame | None = None  # standard errors and degrees of freedom of the two tests a finding has to pass
 
     def table(self) -> pd.DataFrame:
@@ -176,51 +232,33 @@ class ABResult(Result):
           every guardrail holds;
         - ``"cannot say"``: anything else.
 
-        Secondary metrics and segments never decide.
+        Secondary metrics and segments never decide. The result of
+        :meth:`ABTest.monitor` gives that decision instead, which may also be
+        ``"too small"`` or ``"continue"``.
         """
+        if self.decided is not None:
+            return self.decided
         t = self.estimate
         rows = []
         for v in t.index.unique("variant"):
             own = t.xs(v, level="variant")
-            primary, guard = (own.loc[own["role"] == role, "finding"] for role in ("primary", "guardrail"))
-            found = {f: list(s.index[s == f]) for s in (primary, guard) for f in s.unique() if f != "unclear"}
-            unclear = {role: list(s.index[s == "unclear"]) for role, s in (("primary", primary), ("guardrail", guard))}
-            broken = self._problems(v)
-            deciding = [*primary.index, *guard.index]
-            rare = [m for m in deciding if self.diagnostics[f"relative_error[{m}]"].status is Status.WARN]
-            bad = [f"{m} got worse" for m in found.get("got worse", [])]
-            bad += [f"guardrail {m} is breached" for m in found.get("breached", [])]
-            improved = ", ".join(found.get("improved", []))
-            if broken:
-                verdict, why = "do not use", broken
-            elif bad:
-                verdict, why = "no go", bad
-            elif improved and not unclear["guardrail"]:
-                verdict = "go"
-                why = [f"{improved} improved", "every guardrail holds" if len(guard) else "no guardrails were declared"]
-            else:
-                verdict = "cannot say"
-                why = [f"{improved} improved"] if improved else ["no clear effect on " + ", ".join(unclear["primary"])]
-                why += [f"guardrail {m} is unclear" for m in unclear["guardrail"]]
-            denominators = [(m, self._per_variant(f"denominator[{m}, ", v)) for m in deciding]
-            moved = [m for m, check in denominators if check is not None and check.status is Status.WARN]
+            primary, guard = (own.loc[own["role"] == role, "finding"].to_dict() for role in ("primary", "guardrail"))
+            verdict, why = decide(primary, guard, self._problems(v))
             if verdict in ("go", "no go"):
-                why = [*why, *(f"{m} rests on few events or customers, see the relative_error check" for m in rare)]
-                why += [f"{m} may have moved through its denominator, see the denominator check" for m in moved]
-                if any(c.name == "clusters" and c.status is Status.WARN for c in self.diagnostics):
-                    why.append("there are few clusters, see the clusters check")
+                deciding = [*primary, *guard]
+                denominators = [self._per_variant(f"denominator[{m}, ", v) for m in deciding]
+                why += cautions(
+                    [(m, self.diagnostics[f"relative_error[{m}]"]) for m in deciding],
+                    [(m, c) for m, c in zip(deciding, denominators, strict=True) if c is not None],
+                    self.diagnostics["clusters"] if "clusters" in self.diagnostics else None,
+                )
             rows.append((v, verdict, "; ".join(why)))
         return pd.DataFrame(rows, columns=["variant", "verdict", "reason"]).set_index("variant")
 
     def _problems(self, variant: Any) -> list[str]:
-        """Reasons not to use a variant at all. Imbalance must be both large and no accident."""
-        out = []
-        if self.diagnostics["group_sizes"].status is Status.WARN:
-            out.append("the group sizes do not match the plan")
-        balance = self._per_variant("balance[", variant)
-        if balance.status is Status.WARN and balance.value["clear_smd"] > SMD_THRESHOLD:
-            out.append("the groups differed before the test")
-        return out
+        """Reasons not to use a variant at all."""
+        checks = [self.diagnostics["group_sizes"], self._per_variant("balance[", variant)]
+        return problems(checks)
 
     def _per_variant(self, start: str, variant: Any) -> Check | None:
         """The check of ``variant`` among those whose name begins with ``start``, if there are any.
@@ -418,6 +456,8 @@ class ABTest(Estimator):
                 )
             if role != "guardrail" and has_margin:
                 raise ValueError(f"{m.name!r} has a margin, so list it under guardrails")
+            if role != "primary" and m.smallest_effect is not None:
+                raise ValueError(f"{m.name!r} has a smallest_effect, which is for primary metrics")
         names = [m.name for m, _ in declared]
         if len(set(names)) < len(names):
             raise ValueError("a metric is listed twice")
@@ -705,39 +745,17 @@ class ABTest(Estimator):
         for m, role in self.metrics_:
             if role != "guardrail":
                 continue
-            idx = self._positions(m)
-            sign = 1.0 if m.better == "higher" else -1.0
             for v in range(1, len(self.groups_)):
-                a, va, b, vb = self._compare(idx, v)
-                if m.margin is not None:
-                    margin, weight = m.margin, 1.0
-                else:  # margin = relative_margin * |a| moves with the control value
-                    margin, weight = m.relative_margin * abs(a), 1 - sign * (-1 if a < 0 else 1) * m.relative_margin
-                distance = sign * (b - a) + margin
-                known = min(self.means_[g].value(idx)[1] for g in (0, v)) > 0
-                spreads = [(va, vb, None), self._equal_spread(va, vb, v)]
-                if m.columns[0] in self.yes_no_ and isinstance(m, Metric):
-                    known = True
-                    control_rate = b + sign * margin if m.margin is not None else b / max(weight, 1e-12)
-                    at_margin = (
-                        self._spread_at(control_rate, idx[0], 0, v),
-                        self._spread_at(a - sign * margin, idx[0], v, 0),
-                    )
-                    spreads = [(*np.maximum((va, vb), at_margin), None)]
-                half = 0.0
-                for x, y, dof in spreads:
-                    x = weight**2 * x
-                    q = stats.t.ppf(0.5 + level / 2, dof or self._dof(x, y, v))
-                    half = np.maximum(half, q * np.sqrt(x + y))
-                lo, hi = distance - half, distance + half
-                # Without spread in a group, its error is not known: too little to call anything safe.
-                finding = "holds" if lo > 0 and known else "breached" if hi < 0 and va + vb > 0 else "unclear"
+                g = self._guardrail(m, v)
+                half = np.max([stats.t.ppf(0.5 + level / 2, dof) * se for se, dof in g["tests"]])
+                lo, hi = g["distance"] - half, g["distance"] + half
+                finding = "holds" if lo > 0 and g["known"] else "breached" if hi < 0 and g["varies"] else "unclear"
                 rows.append(
                     {
                         "metric": m.name,
                         "variant": self.groups_[v],
-                        "margin": margin,
-                        "distance": distance,
+                        "margin": g["margin"],
+                        "distance": g["distance"],
                         "ci_low": lo,
                         "ci_high": hi,
                         "level": level,
@@ -745,6 +763,33 @@ class ABTest(Estimator):
                     }
                 )
         return pd.DataFrame(rows).set_index(["metric", "variant"]) if rows else None
+
+    def _guardrail(self, m: Metric | Ratio, v: int) -> dict[str, Any]:
+        """The distance of variant ``v`` to the margin, and the tests it has to pass: standard errors with their dof."""
+        idx = self._positions(m)
+        sign = 1.0 if m.better == "higher" else -1.0
+        a, va, b, vb = self._compare(idx, v)
+        if m.margin is not None:
+            margin, weight = m.margin, 1.0
+        else:  # margin = relative_margin * |a| moves with the control value
+            margin, weight = m.relative_margin * abs(a), 1 - sign * (-1 if a < 0 else 1) * m.relative_margin
+        # Without spread in a group, its error is not known: too little to call anything safe.
+        known = min(self.means_[g].value(idx)[1] for g in (0, v)) > 0
+        spreads = [(va, vb, None), self._equal_spread(va, vb, v)]
+        if m.columns[0] in self.yes_no_ and isinstance(m, Metric):
+            known = True
+            control_rate = b + sign * margin if m.margin is not None else b / max(weight, 1e-12)
+            at_margin = (
+                self._spread_at(control_rate, idx[0], 0, v),
+                self._spread_at(a - sign * margin, idx[0], v, 0),
+            )
+            spreads = [(*np.maximum((va, vb), at_margin), None)]
+        tests = []
+        for x, y, dof in spreads:
+            x = weight**2 * x
+            tests.append((float(np.sqrt(x + y)), dof or self._dof(x, y, v)))
+        distance = sign * (b - a) + margin
+        return {"margin": margin, "distance": distance, "tests": tests, "known": known, "varies": va + vb > 0}
 
     def _spread_at(self, rate: float, column: int, g: int, other: int) -> float:
         """The variance group ``g``'s value of a 0/1 column would have if its rate were ``rate``.
@@ -961,8 +1006,10 @@ class ABTest(Estimator):
         """Look at a running test, as often as you like, without more false findings (docs/design.md, 10.14).
 
         Every look up to ``as_of`` is analysed again, from the customers who
-        were final on that day, so nothing has to be stored between days. For
-        now this covers the primary metrics.
+        were final on that day, so nothing has to be stored between days.
+        Needs ``planned_shares``. A primary metric may have a
+        ``smallest_effect``: the test can then also stop because the effect is
+        too small to be worth having.
 
         Parameters
         ----------
@@ -982,6 +1029,12 @@ class ABTest(Estimator):
             The last day that the data cover completely, such as yesterday.
         looks : dates, optional
             The planned days to look. Default: every day. The last day is always added.
+
+        Returns
+        -------
+        MonitorResult
+            ``decision()`` says per variant whether to stop and why, and
+            ``path()`` shows every look.
         """
         return monitor(self, data, entered, outcome_days, start, end, as_of, looks)
 
