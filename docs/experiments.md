@@ -386,6 +386,31 @@ Options, assumptions and failure modes, and how to plan such a test, are in the
 The reasoning is in [the design](design.md), Section 10.13. Ratio metrics,
 guardrails and several metrics are not available in `CampaignEstimator`.
 
+### Looking at the results every day
+
+Looking every day and stopping at the first good result breaks an ordinary
+test: with 28 looks and no effect, 27% of tests show a difference on some day.
+`ABTest.monitor` allows for the looks and says per variant when to stop:
+
+```python
+import causal_finder as cf
+from causal_finder.experiments import ABTest, Metric
+
+ds = cf.simulate.worlds.ab_test(n=40_000, entry_days=56, lifts={"offer": {"converted": 0.15}}, random_state=0)
+test = ABTest(group="variant", control="control", primary=[Metric("converted")], planned_shares=ds.planned_shares)
+watch = test.monitor(ds.data, entered="entered", outcome_days=14,       # an outcome is final after 14 days
+                     start="2027-01-04", end="2027-02-28", as_of="2027-02-20")
+print(watch.decision())     # stop or continue, why, and since when
+```
+
+It needs customers who enter over time, or a campaign sent in random waves: if
+everyone enters on one day, all outcomes become final together and there is nothing
+to stop. It uses only customers whose outcome is final. The price of 28 daily
+looks is about 5% more customers, or 1.7 times as many without a planned end. After
+an early stop the estimate is on average too large. Options, assumptions and failure
+modes are in the [README of `experiments`](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/experiments/README.md#abtestmonitor-look-every-day-and-stop-early),
+the reasoning in [the design](design.md), Section 10.14.
+
 ## Validation
 
 Known truth (tests/test_campaign.py, tests/test_iv.py):
@@ -452,7 +477,7 @@ few percent to the sample size if you expect that. Mark 1 leaves out metrics who
 at a rate of 0.1%, intervals for the lift covered in only 89%. Treating
 transactions as independent gave false alarms in 31.5% to 33.1% of tests, and
 stopping at the first "go" of ten looks a wrong "go" in 11%: `ABTest` is for one
-analysis at the planned end. Full results:
+analysis at the planned end, and `ABTest.monitor` for more looks. Full results:
 [simulation](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/ab_tests/simulation.md), [planner](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/ab_tests/planner.md),
 [arithmetic](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/ab_tests/arithmetic.md), [Hillstrom](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/ab_tests/hillstrom.md).
 
@@ -506,6 +531,6 @@ equals DoWhy's instrumental-variable estimate.
   design names one campaign value; several selection arms already work.
   [`ABTest`](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/experiments/README.md#abtest-one-control-any-variants-several-metrics)
   compares several offers when customers were not split by selection method.
-- Sequential (always-valid) tests for looking at results before the end.
+- Daily looks (`ABTest.monitor`) for `CampaignEstimator`.
 - Ratio metrics (per-transaction values) in `CampaignEstimator`; `ABTest` has
   them.

@@ -4,9 +4,10 @@
 
 A look uses only customers whose outcome is final. At each look
 :class:`~causal_finder.experiments.ABTest` analyses them, and its p-value is
-compared with that day's level. The levels come from spending the promised
-error rate bit by bit until the planned end (:mod:`._spending`). They depend on
-the dates and on how much spread was collected, never on which group is ahead.
+compared with that day's level (:mod:`._spending`). The levels come from spending the promised
+error rate bit by bit until the planned end or, in a test without one, from limits that hold for
+any number of looks. They depend on the dates and on how much spread was collected, never on which
+group is ahead.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from scipy import stats
 
 from ..core.data import CausalData
 from ..core.result import Assumption, Check, Diagnostics
-from ._spending import careful, even, levels
+from ._spending import careful, even, levels, open_levels
 
 if TYPE_CHECKING:
     from .ab import ABResult, ABTest
@@ -54,7 +55,7 @@ class MonitorResult:
     intervals and findings that allow for the looks, and the decision as its verdict; None before the first.
 
     ``not_possible``: looks without an analysis, with the reason.
-    ``first_look``, ``last_look``: the first and last planned look.
+    ``first_look``, ``last_look``: the first and last planned look. A test without an end has no last look (None).
     ``not_final``: customers who entered by ``as_of``, but whose outcome is not final yet.
     ``not_used``: customers who entered after the planned end.
     """
@@ -66,7 +67,7 @@ class MonitorResult:
     not_possible: pd.Series
     as_of: pd.Timestamp
     first_look: pd.Timestamp
-    last_look: pd.Timestamp
+    last_look: pd.Timestamp | None
     not_final: int
     not_used: int
 
@@ -80,7 +81,8 @@ class MonitorResult:
         last customers become final, is shown in ``decisions`` but changes
         nothing, with one exception: a problem with the groups found later
         (``"do not use"``) also spoils what was found before. The verdicts are those of :meth:`ABResult.verdict`, and
-        ``"too small"``. Without a clear answer at the last look it is ``"cannot say"``.
+        ``"too small"``. Without a clear answer at the last look it is ``"cannot say"``;
+        a test without an end continues.
         """
         return _decision(self.decisions)
 
@@ -89,7 +91,7 @@ class MonitorResult:
 class _Look:
     """What one look needs to know, before the levels are known."""
 
-    share: float
+    day: int
     effects: dict[tuple[str, Any], dict]
     distances: dict[tuple[str, Any], dict]
     broken: dict[Any, list[str]]
@@ -112,37 +114,41 @@ def monitor(
     _check_test(test)
     if isinstance(outcome_days, bool) or not isinstance(outcome_days, int | np.integer) or outcome_days < 0:
         raise ValueError("outcome_days is a whole number of days, 0 or more")
-    start, end, as_of = (_day(d, name) for d, name in ((start, "start"), (end, "end"), (as_of, "as_of")))
-    if end < start:
+    start, as_of = _day(start, "start"), _day(as_of, "as_of")
+    end = None if end is None else _day(end, "end")
+    if end is not None and end < start:
         raise ValueError("end is before start")
     wait = pd.Timedelta(days=int(outcome_days))
-    first, last = start + wait, end + wait
-    planned = _look_days(looks, first, last)
+    first, last = start + wait, None if end is None else end + wait
+    planned = _look_days(looks, first, last, as_of)
+    length = None if last is None else (last - first).days + 1
     entry = _entry_days(data, entered, start)
-    cluster = _cluster(test, data, entry[entry <= end])
+    usable, final = entry <= (entry.max() if end is None else end), entry + wait
+    cluster = _cluster(test, data, entry[usable])
 
     days = planned[planned <= as_of]
-    usable, final = entry <= end, entry + wait
     seen: dict[pd.Timestamp, _Look] = {}
     reasons, latest = {}, None
-    for day in days:
+    for k, day in enumerate(days, start=1):
         rows = usable & (final <= day)
         part = data.subset(rows)
-        fit, why = _fit(test, part, cluster, len(planned), latest=day == days[-1])
+        # the group checks share their level over the looks; without an end, 1/2 + 1/6 + 1/12 + ... = 1
+        n_looks = k * (k + 1) if last is None else len(planned)
+        fit, why = _fit(test, part, cluster, n_looks, latest=day == days[-1])
         if fit is None:
             reasons[day] = why
             continue
         checks = _group_checks(fit, entry[rows])
-        seen[day] = _summary(fit, ((day - first).days + 1) / ((last - first).days + 1), checks)
-        latest = part, checks
+        seen[day] = _summary(fit, (day - first).days + 1, checks)
+        latest = part, checks, n_looks
 
-    table, guardrails = _tables(test, seen)
+    table, guardrails = _tables(test, seen, length)
     decisions = _decisions(test, days, seen, reasons, table, first, last, as_of)
     return MonitorResult(
         table=table,
         guardrails=guardrails,
         decisions=decisions,
-        result=None if latest is None else _result(test, *latest, len(planned), seen, table, guardrails, decisions),
+        result=None if latest is None else _result(test, *latest, length, seen, table, guardrails, decisions),
         not_possible=pd.Series(reasons, dtype=object, name="reason").rename_axis("look"),
         as_of=as_of,
         first_look=first,
@@ -192,15 +198,16 @@ def _dates(values: Any, name: str) -> Any:
         raise ValueError(f"{name}: write dates as 2027-01-31 (year-month-day), or use a date column") from error
 
 
-def _look_days(looks: Iterable[Any] | None, first: pd.Timestamp, last: pd.Timestamp) -> pd.DatetimeIndex:
-    """The planned looks; the last day is always one of them."""
+def _look_days(
+    looks: Iterable[Any] | None, first: pd.Timestamp, last: pd.Timestamp | None, as_of: pd.Timestamp
+) -> pd.DatetimeIndex:
+    """The planned looks; the last day is always one of them. Without an end, every day until ``as_of``."""
     if looks is None:
-        return pd.date_range(first, last)
-    days = pd.DatetimeIndex(sorted({_day(d, "a look") for d in looks} | {last}))
-    if days[0] < first or days[-1] > last:
-        raise ValueError(
-            f"looks are days from {first.date()}, when the first outcomes are final, to {last.date()}, the planned end"
-        )
+        return pd.date_range(first, as_of if last is None else last)
+    days = pd.DatetimeIndex(sorted({_day(d, "a look") for d in looks} | ({last} - {None})))
+    if len(days) and days[0] < first or last is not None and days[-1] > last:
+        until = "" if last is None else f", to {last.date()}, the planned end"
+        raise ValueError(f"looks are days from {first.date()}, when the first outcomes are final{until}")
     return days
 
 
@@ -263,7 +270,7 @@ def _fit(
     return fit, ""
 
 
-def _summary(fit: ABTest, share: float, checks: list[Check]) -> _Look:
+def _summary(fit: ABTest, day: int, checks: list[Check]) -> _Look:
     from .ab import Ratio, cautions, problems  # ab.py imports this module
 
     effects, distances, broken, caution = {}, {}, {}, {}
@@ -288,7 +295,7 @@ def _summary(fit: ABTest, share: float, checks: list[Check]) -> _Look:
                     dataclasses.replace(m, better=other, margin=m.smallest_effect, smallest_effect=None), v
                 )
                 distances[m.name, variant] = _tested(g["distance"], g["tests"], n) | g
-    return _Look(share, effects, distances, broken, caution)
+    return _Look(day, effects, distances, broken, caution)
 
 
 def _tested(estimate: float, tests: list[tuple[float, float]], n: int) -> dict[str, Any]:
@@ -360,13 +367,20 @@ def _exact_check(name: str, alpha: float, p_values: np.ndarray, message: str, if
 
 
 # ---------------------------------------------------------------------- all looks
-def _levels(shares: Iterable[float], spreads: Iterable[float], spend: Any, alpha: float) -> np.ndarray:
-    """Two-sided levels, to compare with p-values. A look without a known error uses up nothing."""
-    shares, spreads = np.array(list(shares)), np.array(list(spreads))
+def _levels(days: list[int], spreads: list[float], spend: Any, alpha: float, length: int | None) -> np.ndarray:
+    """Two-sided levels, to compare with p-values. A look without a known error uses up nothing.
+
+    ``length``: the days from the first to the last look, or None without an end; ``spend`` then has no meaning.
+    """
+    days, spreads = np.array(days), np.array(spreads)
     known = spreads > 0
     out = np.zeros(len(spreads))
     if known.any():
-        out[known] = 2 * levels(shares[known], np.maximum.accumulate(spreads[known]), spend, alpha)
+        days, spreads = days[known], np.maximum.accumulate(spreads[known])
+        one_sided = (
+            open_levels(days, spreads, alpha) if length is None else levels(days / length, spreads, spend, alpha)
+        )
+        out[known] = 2 * one_sided
     return out
 
 
@@ -380,12 +394,17 @@ def _shown(distances: list[dict], level: np.ndarray) -> list[bool]:
     return [bool(e["estimate"] > 0 and e["known"] and e["p_value"] <= a) for e, a in zip(distances, level, strict=True)]
 
 
-def _tables(test: ABTest, seen: dict[pd.Timestamp, _Look]) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+def _tables(
+    test: ABTest, seen: dict[pd.Timestamp, _Look], length: int | None
+) -> tuple[pd.DataFrame, pd.DataFrame | None]:
     """Effects and guardrails per look, with levels and findings."""
     roles = test._metric_roles()
     variants = [v for v in test.planned_shares if v != test.control]
-    shares = [look.share for look in seen.values()]
     alpha = (1 - test.level) / 2
+
+    def limits(own: list[dict], spend: Any, share: int = 1) -> np.ndarray:
+        return _levels([look.day for look in seen.values()], [e["spread"] for e in own], spend, alpha / share, length)
+
     n_primary = sum(role == "primary" for _, role in roles)
     rows, rails = [], []
     for (m, role), v in ((mr, v) for mr in roles for v in variants):
@@ -393,7 +412,7 @@ def _tables(test: ABTest, seen: dict[pd.Timestamp, _Look]) -> tuple[pd.DataFrame
         findings: list[str] = [""] * len(seen)
         if role == "guardrail":
             own = [look.distances[key] for look in seen.values()]
-            up, down = (_levels(shares, [e["spread"] for e in own], s, alpha / len(variants)) for s in (careful, even))
+            up, down = (limits(own, spend, len(variants)) for spend in (careful, even))
             holds = _shown(own, up)
             breached = [e["estimate"] < 0 and e["varies"] and e["p_value"] <= a for e, a in zip(own, down, strict=True)]
             findings = _so_far(holds, breached, "holds", "breached")
@@ -414,18 +433,17 @@ def _tables(test: ABTest, seen: dict[pd.Timestamp, _Look]) -> tuple[pd.DataFrame
                     }
                 )
         own = [look.effects[key] for look in seen.values()]
-        spreads = [e["spread"] for e in own]
         small = [False] * len(seen)
         if role == "primary":
-            up, down = (_levels(shares, spreads, s, alpha / n_primary / len(variants)) for s in (careful, even))
+            up, down = (limits(own, spend, n_primary * len(variants)) for spend in (careful, even))
             better = [good * e["estimate"] > 0 and e["p_value"] <= a for e, a in zip(own, up, strict=True)]
             worse = [good * e["estimate"] < 0 and e["p_value"] <= a for e, a in zip(own, down, strict=True)]
             findings = _so_far(better, worse, "improved", "got worse")
             if m.smallest_effect is not None:
                 under = [look.distances[key] for look in seen.values()]
-                small = _shown(under, _levels(shares, [e["spread"] for e in under], careful, alpha / len(variants)))
+                small = _shown(under, limits(under, careful, len(variants)))
         else:  # intervals only
-            up = down = _levels(shares, spreads, careful, alpha)
+            up = down = limits(own, careful)
         for look, e, a, b, finding, below in zip(
             seen, own, up, down, findings, np.logical_or.accumulate(small), strict=True
         ):
@@ -475,7 +493,7 @@ def _decisions(
     reasons: dict[pd.Timestamp, str],
     table: pd.DataFrame,
     first: pd.Timestamp,
-    last: pd.Timestamp,
+    last: pd.Timestamp | None,
     as_of: pd.Timestamp,
 ) -> pd.DataFrame:
     """Stop or continue, per look and variant (docs/design.md, 10.14.4)."""
@@ -526,6 +544,7 @@ def _result(
     part: CausalData,
     checks: list[Check],
     n_looks: int,
+    length: int | None,
     seen: dict[pd.Timestamp, _Look],
     table: pd.DataFrame,
     guardrails: pd.DataFrame | None,
@@ -551,9 +570,9 @@ def _result(
     segments = res.segments
     if segments is not None:
         segments = segments.assign(p_adjusted=np.nan, finding="")
-        shares, alpha = [look.share for look in seen.values()], (1 - test.level) / 2
+        days, alpha = [look.day for look in seen.values()], (1 - test.level) / 2
         level = {
-            key: _levels(shares, [look.effects[key]["spread"] for look in seen.values()], careful, alpha)[-1]
+            key: _levels(days, [look.effects[key]["spread"] for look in seen.values()], careful, alpha, length)[-1]
             for key in seen[day].effects
         }
         parts, halves = {(str(c), value): one for c, value, one in fit.parts_}, []
@@ -572,7 +591,9 @@ def _result(
         if c.name not in diagnostics and not c.name.startswith("segment_difference["):
             diagnostics.add(c)
     looked = Assumption(
-        "outcomes no longer change once they are final; the start, end and margins were fixed before the test",
+        "outcomes no longer change once they are final; the start, "
+        + ("" if length is None else "end, ")
+        + "metrics and margins were fixed before the test",
         testable=False,
     )
     decision = _decision(decisions).loc[list(fit.groups_[1:])]

@@ -32,6 +32,7 @@ It answers:
 | [`cuped`, `adjust="cupac"`](#variance-reduction-cuped-and-cupac) | narrower intervals from pre-period data |
 | [`report`](#report-one-readout-per-test) | the whole result as one readout, in Markdown or HTML |
 | [`ABTest`, `Metric`, `Ratio`](#abtest-one-control-any-variants-several-metrics) | a plain A/B test: a control, one or more variants, several metrics |
+| [`ABTest.monitor`](#abtestmonitor-look-every-day-and-stop-early) | look at a running A/B test every day, and stop early when the answer is clear |
 
 The longer guide is [docs/experiments.md](../../docs/experiments.md).
 
@@ -344,6 +345,34 @@ plan = CampaignPlan.from_history(history, arms={"offer": 40_000}, holdout_share=
 print(power(plan).table()[["effect", "power", "mde"]])
 ```
 
+### Planning daily looks
+
+`looks=` adds what [`ABTest.monitor`](#abtestmonitor-look-every-day-and-stop-early)
+does to the test, with that many equally spaced looks until the planned end:
+
+```python
+from causal_finder.experiments import CampaignPlan, power
+
+plan = CampaignPlan(arms={"offer": 60_000}, holdout_share=0.5, baseline=0.05, effect=0.005)
+res = power(plan, looks=28)
+print(res.table()[["power", "power_looks", "n_required", "n_required_looks"]])
+print(res.table()[["length_if_effect", "length_if_none", "length_if_none_declared"]])
+```
+
+- **`power_looks`** is the chance to find the assumed effect at any of the looks:
+  about 2 points less than with a single look at the end. `n_required_looks` is
+  the size that makes up for it: about 5% more customers.
+- **`length_if_effect`** is the average share of the planned customers whose
+  outcomes are used until the test stops, if the assumed effect is true, and
+  `length_if_none` if the variant does nothing. `length_if_none_declared` is the
+  latter if the metric has `smallest_effect=` set to the assumed effect.
+- Calculated for one variant and one primary metric, with an effect that counts as
+  an improvement. With more, divide `alpha` as above for the power and the
+  customers needed. The average lengths are then too short, because a test is
+  `"too small"` only if every primary metric is. `looks=` does not go with `margin`,
+  `estimand="rollout"` or `method="simulate"`. A test without a planned end needs
+  about 1.7 times the customers.
+
 ### After the test
 
 ```python
@@ -447,6 +476,10 @@ then the primary metrics, guardrails, all metrics, group sizes, what the test
 could have detected, segments and checks. It takes `title` and `target_power`
 only, because each metric already says which direction is good.
 
+So does the result of `ABTest.monitor`: `report(watch)` starts with the decision per
+variant and since when it stands, and warns that the estimates are too large if a test
+stopped early. It takes `title` only.
+
 - **Options:** `better="higher"` (conversion) or `"lower"` (churn) sets which
   direction is good; `plan=` the `CampaignPlan` the test was designed with;
   `uplift=` the output of `cf.evaluate.uplift_report` on held-out customers
@@ -549,11 +582,13 @@ With your own data, pass the covariates measured **before** the test:
   `level`.
 - **Assumes:** random assignment; one customer's variant does not affect
   another's outcome; everyone assigned is in the data; one analysis, at the
-  planned end.
+  planned end (for more looks, see [`monitor`](#abtestmonitor-look-every-day-and-stop-early)).
 - **Fails when:**
   - customers without activity were left out: those who transacted are a
     selected group. Give them zeros. Missing metric values raise an error.
-  - you look at the results every day and stop when they look good.
+  - you look at the results every day and stop when they look good. With 28 daily
+    looks and no effect at all, 27% of tests then show a difference. Use
+    [`monitor`](#abtestmonitor-look-every-day-and-stop-early).
   - a group has few clusters, or one far larger than the others: intervals are
     very wide or somewhat too narrow (`clusters` warns below 20 equal ones in a
     group).
@@ -566,3 +601,87 @@ With your own data, pass the covariates measured **before** the test:
 **Checks:** `group_sizes`, `balance[variant]`, `clusters`, `adjustment`
 (covariates that had to be left out), `relative_error[metric]`, `denominator[ratio, variant]` and
 `variance_reduction[metric]`.
+
+## ABTest.monitor: look every day and stop early
+
+The same `ABTest`, looked at while it runs, as often as you like. It keeps the
+promised error rate and says per variant whether to stop and why.
+
+```python
+import causal_finder as cf
+from causal_finder.experiments import ABTest, Metric, report
+
+# simulated: customers enter over 8 weeks; the offer raises conversion from 10% to 11.5%
+ds = cf.simulate.worlds.ab_test(n=40_000, entry_days=56, start="2027-01-04",
+                                lifts={"offer": {"converted": 0.15}}, random_state=0)
+test = ABTest(
+    group="variant", control="control",
+    primary=[Metric("converted", smallest_effect=0.01)],   # optional: less than 1 point is not worth having
+    guardrails=[Metric("complained", better="lower", margin=0.01)],
+    planned_shares=ds.planned_shares,                      # needed here
+)
+watch = test.monitor(
+    ds.data,
+    entered="entered",       # the day each customer was assigned
+    outcome_days=14,         # here: "converted within 14 days"
+    start="2027-01-04",      # first and last day on which customers enter, fixed before the test
+    end="2027-02-28",
+    as_of="2027-02-20",      # today, or the last day that the data cover completely
+)
+print(watch.decision())      # per variant: stop or continue, the verdict, why, and since when
+print(watch.path()[["customers", "estimate", "ci_low", "ci_high", "p_value", "level_improved", "finding"]].tail())
+print(watch.not_final)       # customers who entered, but whose outcome is not final yet
+print(report(watch))         # the decision and the latest analysis as one readout
+```
+
+**Only final outcomes count.** A customer who entered on 1 February with
+`outcome_days=14` counts from 15 February on, not before. The metric has to count
+those 14 days and no more. Outcomes that still change break the promise: in a
+trial run with limits meant for 5%, 4% to 13% of tests had a false finding.
+
+**When it helps.** Customers have to enter over time, and their outcomes have to become
+final while others are still entering. **A campaign sent to everyone on one day cannot be stopped
+early:** all outcomes become final on the same day. Sending it in random waves,
+each with its own control group, makes every finished wave a look (`looks=` takes the days).
+
+- **Decision:** the first `"stop"` is the decision; only `"do not use"` can replace
+  it later. The verdicts are those of `ABTest`, plus `"too small"`: the effect on every
+  primary metric is shown to be below its `smallest_effect`. A variant that is as
+  good as the `smallest_effect` is given up in at most 2.5% of tests. Without a
+  clear answer on the last day it is `"cannot say"`.
+- **How:** the 5% is a budget that is spent bit by bit until the planned end.
+  Each day has its own level (`level_improved`, `level_worse`), which the p-value of that day's
+  `ABTest` has to reach. Good news needs strong evidence early on, bad
+  news less, so harm is found sooner. The price of 28 looks is about 5% more
+  customers; see [planning](#planning-daily-looks).
+- **Several metrics and variants:** the budget is divided by the number of primary
+  metrics times variants. Secondary metrics get intervals but no findings.
+- **No planned end:** `end=None` allows any number of looks for ever, but
+  needs about 1.7 times the customers for the same power. It never stops in the
+  first week, whose pace sets how strict the later days are. If customers then
+  enter much faster or slower, effects are found later. If you can name an end, do.
+- **Every past day is analysed again** from the data you pass, so nothing has to be
+  stored and nobody has to look every day. With `adjust="cupac"`, set
+  `random_state` and keep the rows in the same order, so that past days come out
+  the same. Dates are date columns, or text such as `2027-01-31`.
+- **Assumes:** what `ABTest` assumes, except the single analysis. Outcomes no
+  longer change once they are final. The start, end, metrics and margins were fixed
+  before the test. The groups' shares stay the same during the test (checked).
+- **Fails when:**
+  - the outcome column counts more than `outcome_days` of activity, or is
+    corrected later. No check can see this.
+  - you move the end because the result is nearly there. Start a new test.
+  - the split changes during the test, such as 5% at first and 50% later. If
+    outcomes also drift, a useless variant looks good or bad. The check
+    `split_over_time` then says `"do not use"`.
+  - you take the estimate of a test that stopped early at face value. Tests stop when
+    chance helps: in a trial run, winners showed 1.3 times their true effect on
+    average, and 1.9 times if they stopped in the first half. For a business case,
+    use the end of the interval closer to zero (or zero, if it includes zero by
+    now), or the estimate once everyone who has entered is final.
+  - the effect changes over time, such as novelty. An early stop measures
+    the customers so far. Run at least one full week or pay cycle.
+  - a cluster (branch, household) enters over several days: this is an error.
+
+`CampaignEstimator` (rule and model arms, contacted holdouts) has no daily looks: it is for one
+analysis at the end.

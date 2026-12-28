@@ -4,6 +4,8 @@ Known truth from ``simulate.worlds.ab_test``. References for the levels: publish
 multivariate normal distribution, and simulated paths.
 """
 
+import dataclasses
+import json
 import warnings
 
 import numpy as np
@@ -13,8 +15,8 @@ from scipy import stats
 from sklearn.ensemble import RandomForestRegressor
 
 import causal_finder as cf
-from causal_finder.experiments import ABTest, Metric, Ratio, report
-from causal_finder.experiments._spending import careful, even, levels
+from causal_finder.experiments import ABTest, CampaignPlan, Metric, Ratio, power, power_curve, report
+from causal_finder.experiments._spending import careful, even, levels, open_levels, stopping
 from causal_finder.simulate.worlds import ab_test
 
 HALVES = {"control": 0.5, "offer": 0.5}
@@ -455,12 +457,191 @@ def test_smallest_effect_is_for_primary_metrics():
         ab(secondary=[Metric("fees", smallest_effect=1.0)]).fit(ab_test(n=500).data)
 
 
+# --------------------------------------------------------------------------- without an end
+OPEN = {**PLAN, "end": None}
+
+
+@pytest.mark.parametrize("alpha", [0.025, 0.004, 0.3, 0.499])
+def test_open_levels_follow_their_formula(alpha):
+    """The mixture over half-normal effects, by numerical integration, is 1 / alpha at the limit of every look."""
+    days = np.array([7, 12, 20, 28, 60, 400])
+    z = stats.norm.isf(open_levels(days, 3.0 * days, alpha))
+    from scipy.integrate import quad
+    from scipy.special import lambertw
+
+    r = 3.0 * 28 / (-lambertw(-((2 * alpha) ** 2) / np.e, -1).real - 1)
+    for v, limit in zip(3.0 * days, z, strict=True):
+        s, sd = limit * np.sqrt(v), 1 / np.sqrt(v + r)
+
+        def bet(effect, s=s, v=v):
+            return np.exp(effect * s - effect**2 * v / 2) * 2 * stats.norm.pdf(effect, scale=1 / np.sqrt(r))
+
+        won = quad(bet, 0, max(s / (v + r), 0) + 12 * sd, epsabs=0, epsrel=1e-10, limit=200)[0]
+        assert won == pytest.approx(1 / alpha, rel=1e-6)
+    # tightest after about four weeks: no other look at the same pace has a clearly lower limit
+    all_days = np.arange(7, 400)
+    everyday = stats.norm.isf(open_levels(all_days, 3.0 * all_days, 0.025))
+    assert 14 < all_days[everyday.argmin()] < 56
+
+
+def test_open_levels_hold_for_any_number_of_looks():
+    looks = np.arange(1, 1_001)
+    z = stats.norm.isf(open_levels(looks, looks, 0.025))
+    paths = np.cumsum(np.random.default_rng(0).standard_normal((20_000, 1_000)), axis=1)
+    assert (paths > z * np.sqrt(looks)).any(axis=1).mean() < 0.025
+    assert open_levels([1, 3], [1.0, 3.0], 0.025).tolist() == [0, 0]  # not in the first week
+
+
+def test_open_levels_after_a_small_start_and_with_waves():
+    """The pace of the first week counts, not that of the first day: the limits stay close to those of an even pace."""
+    days = np.arange(1, 57)
+    even_pace = open_levels(days, days, 0.025)
+    small_start = open_levels(days, days - 0.99, 0.025)
+    waves = open_levels(days, 7.0 * ((days - 1) // 7 + 1), 0.025)
+    for uneven in (small_start, waves):
+        assert stats.norm.isf(uneven[27:]) == pytest.approx(stats.norm.isf(even_pace[27:]), abs=0.05)
+
+
+def test_a_test_without_an_end():
+    kw = {"n": 40_000, "entry_days": 60, "random_state": 0}
+    ds = ab_test(lifts={"offer": {"converted": 0.2}}, **kw)
+    test = ab(guardrails=[SAFE])
+    late, early = (test.monitor(ds.data, as_of=day, **OPEN) for day in ("2027-03-01", "2027-02-01"))
+    assert late.last_look is None and late.not_used == 0
+    assert list(late.decisions.index.get_level_values("look")) == list(pd.date_range("2027-01-11", "2027-03-01"))
+    d = late.decision().loc["offer"]
+    assert (d["decision"], d["verdict"]) == ("stop", "go") and d["look"] < pd.Timestamp("2027-03-01")
+    # past looks stay the same, and the interval excludes zero exactly when a level is reached
+    path = late.path()
+    pd.testing.assert_frame_equal(early.path(), path.loc[: pd.Timestamp("2027-02-01")])
+    primary = path[path["role"] == "primary"]
+    assert ((primary["ci_low"] > 0) == (primary["p_value"] <= primary["level_improved"])).all()
+    assert (primary["level_improved"] == primary["level_worse"]).all()
+    # a planned end finds more: its last level is higher
+    planned = test.monitor(ds.data, as_of="2027-03-11", **{**PLAN, "end": "2027-03-04"})
+    assert (planned.path()["level_improved"].iloc[-1] > 3 * primary["level_improved"].max()).all()
+    # without an effect it goes on, and says so
+    none = ab().monitor(ab_test(**kw).data, as_of="2027-04-30", **OPEN)
+    assert (none.decision()["decision"] == "continue").all()
+    assert none.result.verdict().loc["offer", "verdict"] == "continue"
+    assert "the start, metrics and margins" in none.result.assumptions[-1].name
+
+
+def test_looks_and_group_checks_without_an_end():
+    ds = ab_test(n=4_000, entry_days=28, random_state=0)
+    watch = ab().monitor(ds.data, as_of="2027-01-31", looks=["2027-01-18", "2027-01-25", "2027-02-01"], **OPEN)
+    assert list(watch.decisions.index.get_level_values("look").strftime("%d")) == ["18", "25"]
+    assert watch.result.diagnostics["group_sizes"].threshold == pytest.approx(0.001 / 6)  # 1/2 + 1/6 + 1/12 + ... = 1
+    before = ab().monitor(ds.data, as_of="2027-01-05", **OPEN)
+    assert before.result is None and "no outcome is final" in before.decision().loc["offer", "reason"]
+    later = ab().monitor(ds.data, as_of="2027-01-20", looks=["2027-01-25"], **OPEN)
+    assert later.decision().loc["offer", "reason"] == "no planned look yet"
+    with pytest.raises(ValueError, match="when the first outcomes are final$"):
+        ab().monitor(ds.data, as_of=LAST, looks=["2027-01-05"], **OPEN)
+
+
+# --------------------------------------------------------------------------- planning
+@pytest.mark.parametrize("effect", [0.0, 2.8, 6.0, -2.8])
+def test_stopping_matches_simulated_tests(effect):
+    """28 looks, with and without "too small", whose limit can lie above the one for good news."""
+    t = np.arange(1, 29) / 28
+    good, bad = limits(t, t, careful), -limits(t, t, even)
+    rng, n = np.random.default_rng(0), 200_000
+    z = (np.cumsum(rng.standard_normal((n, 28)), axis=1) / np.sqrt(28) + effect * t) / np.sqrt(t)
+    for low in (bad, np.maximum(bad, 6.0 * np.sqrt(t) - good)):
+        above, below = stopping(t, good, low, effect)
+        over, under = z > good, (z < low) & (z <= good)
+        first = np.where((over | under).any(axis=1), (over | under).argmax(axis=1), -1)
+        for ours, side in ((above, over), (below, under)):
+            simulated = np.array([(side[:, k] & (first == k)).mean() for k in range(28)])
+            assert np.abs(ours - simulated).max() < 4.5 * np.sqrt(0.25 / n)
+            assert ours.sum() == pytest.approx(simulated.sum(), abs=4 * np.sqrt(0.25 / n) + 1e-12)
+
+
+def test_power_with_looks_for_very_large_effects():
+    """Every test stops early: nothing but rounding errors is left for the later looks."""
+    for z in np.arange(8, 60, 0.7):
+        for looks in (3, 7, 14, 28):
+            n = (z / 0.6) ** 2 * 4 * 8.0**2
+            row = power(CampaignPlan({"offer": n}, 0.5, "continuous", 10.0, sd=8.0, effect=0.6), looks=looks).table()
+            assert row["power_looks"].iloc[0] == pytest.approx(1, abs=1e-4)
+            assert 0 < row["length_if_none_declared"].iloc[0] <= 1
+
+
+def test_power_with_looks():
+    plan = CampaignPlan(arms={"offer": 50_000}, holdout_share=0.5, baseline=0.05, effect=0.0055)
+    res = power(plan, looks=28)
+    row = res.table().iloc[0]
+    plain = power(plan)
+    pd.testing.assert_frame_equal(res.table()[plain.table().columns], plain.table())
+    assert row["power"] - 0.03 < row["power_looks"] < row["power"]
+    assert row["n_required_looks"] / row["n_required"] == pytest.approx(1.05, abs=0.005)
+    assert row["length_if_effect"] < 0.8 < row["length_if_none"] < 1 and row["length_if_none_declared"] < 0.8
+    enough = dataclasses.replace(plan, arms={"offer": row["n_required_looks"]})
+    assert power(enough, looks=28).table()["power_looks"].iloc[0] == pytest.approx(0.8, abs=1e-4)
+    assert "28 looks" in res.summary() and "28 equally spaced looks" in str(res.assumptions)
+    assert json.dumps(power(plan, looks=np.int64(5)).to_dict())
+    assert res.to_dict()["looks"] == 28 and "power_looks[campaign effect (offer), ITT]" in res.diagnostics
+    # one look is the plain one-sided test, and the sign of the effect plays no role for an amount
+    one = power(plan, looks=1).table().iloc[0]
+    assert one["power_looks"] == pytest.approx(one["power"], abs=1e-5) and one["length_if_effect"] == 1
+    up, down = (
+        power(CampaignPlan({"offer": 5_000}, 0.5, "continuous", 10.0, sd=8.0, effect=e), looks=7) for e in (0.6, -0.6)
+    )
+    assert up.table().iloc[0, -5:].tolist() == pytest.approx(down.table().iloc[0, -5:].tolist())
+
+
+def test_power_with_looks_for_several_arms_and_without_an_effect():
+    plan = CampaignPlan({"rule": 50_000, "model": 20_000}, 0.2, baseline=0.05, effect={"rule": 0.01, "model": 0.0})
+    table = power(plan, looks=5).table()
+    looks = table.iloc[:, -5:].notna()
+    assert looks.loc["campaign effect (rule), ITT"].all()
+    assert looks.columns[looks.loc["campaign effect (model), ITT"]].tolist() == ["length_if_none"]
+    assert not looks.iloc[2:].any(axis=None)  # the pooled and the model effect cannot be monitored
+    curve = power_curve(plan, "baseline", [0.02, 0.05], looks=5)
+    assert curve["power_looks"].notna().sum() == 2
+    for kw in ({"looks": 0}, {"looks": 2.5}, {"looks": True}):
+        with pytest.raises(ValueError, match="whole number"):
+            power(plan, **kw)
+    for kw in ({"estimand": "rollout"}, {"margin": 0.01}, {"alternative": "larger"}, {"method": "simulate"}):
+        with pytest.raises(ValueError, match="default"):
+            power(plan, looks=5, **kw)
+
+
+# --------------------------------------------------------------------------- report
+def test_report_of_a_running_test():
+    go = decisions({"offer": {"converted": 0.2}}, guardrails=[SAFE])
+    rep = report(go)
+    assert list(rep.sections) == ["decision", "answer", "design", "checks", "assumptions"]
+    assert rep.title == "Running A/B test on 2027-02-07"
+    row = rep.sections["decision"].blocks[0][2][0]
+    assert row[:3] == ["offer", "stop", "go"] and row[4] == go.decision().loc["offer", "look"].date()
+    text = rep.to_markdown()
+    assert "Stopped early: offer." in text and "at every look" in text and "on average too large" in text
+    # no early stop: no warning; without an end there is no last look
+    data = ab_test(n=10_000, entry_days=28, random_state=1).data
+    text = report(ab().monitor(data, as_of="2027-01-20", **OPEN)).to_markdown()
+    assert "Stopped early" not in text and "| offer | continue | none yet |" in text and "no planned end" in text
+    # segments: nothing is said about differences between them
+    rep = report(ab(segments=["region"]).monitor(data, as_of="2027-01-20", **PLAN))
+    segments = rep.sections["segments"].to_markdown()
+    assert "is not tested while" in segments and "finding" not in segments
+    assert "is not tested while" not in report(ab(segments=["region"]).fit(data).estimate()).to_markdown()
+    # nothing to analyse yet
+    rep = report(ab().monitor(data, as_of="2027-01-05", **PLAN), title="Spring offer")
+    assert list(rep.sections) == ["decision"] and rep.title == "Spring offer"
+    for kw in ({"better": "lower"}, {"target_power": 0.9}, {"alpha": 0.1}):
+        with pytest.raises(ValueError, match="title only"):
+            report(go, **kw)
+
+
 # --------------------------------------------------------------------------- known truth
 @pytest.mark.slow
-def test_false_findings_stay_at_five_percent():
+@pytest.mark.parametrize("end", ["2027-01-31", None])
+def test_false_findings_stay_at_five_percent(end):
     """Ten looks, no effect, rates that triple during the test. An ordinary 5% test at every look finds more."""
     looks = pd.date_range("2027-01-04", periods=10, freq="3D")
-    plan = {"entered": "entered", "outcome_days": 0, "start": "2027-01-04", "end": "2027-01-31", "as_of": "2027-01-31"}
+    plan = {"entered": "entered", "outcome_days": 0, "start": "2027-01-04", "end": end, "as_of": "2027-01-31"}
     found = ordinary = 0
     reps = 800
     for seed in range(reps):
@@ -491,3 +672,21 @@ def test_harm_at_the_margin_and_the_smallest_effect_worth_having():
         go += watch.decision().loc["offer", "verdict"] == "go"
     most = 0.025 + 3 * np.sqrt(0.025 * 0.975 / reps)
     assert held / reps < most and too_small / reps < most and go <= held
+
+
+@pytest.mark.slow
+def test_the_planner_agrees_with_simulated_tests():
+    """Power and average length, for a variant with the planned effect and for one that does nothing."""
+    looks = pd.date_range("2027-01-06", periods=10, freq="3D")  # after 3, 6, ... 30 days: equally spaced
+    plan = {"entered": "entered", "outcome_days": 0, "start": "2027-01-04", "end": "2027-02-02", "as_of": "2027-02-02"}
+    promised = power(CampaignPlan({"offer": 6_000}, 0.5, baseline=0.1, effect=0.022), looks=10).table().iloc[0]
+    reps, found = 400, 0
+    for case, lift, small in (("effect", 0.22, None), ("none_declared", 0.0, 0.022)):
+        test, length = ab([Metric("converted", smallest_effect=small)]), []
+        for seed in range(reps):
+            ds = ab_test(n=6_000, entry_days=30, lifts={"offer": {"converted": lift}}, random_state=seed)
+            d = test.monitor(ds.data, looks=looks, **plan).decision().loc["offer"]
+            length.append((looks.get_loc(d["look"]) + 1) / 10)
+            found += case == "effect" and d["verdict"] == "go"
+        assert np.mean(length) == pytest.approx(promised[f"length_if_{case}"], abs=3 * np.std(length) / np.sqrt(reps))
+    assert found / reps == pytest.approx(promised["power_looks"], abs=3 * np.sqrt(0.2 / reps))

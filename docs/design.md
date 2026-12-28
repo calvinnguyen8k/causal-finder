@@ -2812,6 +2812,26 @@ details.
   the segments, with the level of the whole test on that day; the test whether
   the effect differs between segments is not shown.
 
+**Part 3: no planned end, planning, `report()` and the docs.** As above, with these
+details.
+
+- Without an end, the levels come from the one-sided normal mixture (Robbins, 1970;
+  Howard et al., 2021), the same for good and bad news. It has one tuning number,
+  set by the first week so that the levels are most generous after about 28 days
+  if customers keep entering at that pace. A bad guess costs power, not
+  validity. So such a test cannot stop in its first week. Setting the number on the
+  first day instead lost much of the power after a small start or a large first wave.
+- Without an end the number of looks is not known, so the group checks at look
+  `k` use their level divided by `k (k + 1)`, which adds up to the level.
+- Without an end, `looks=` may name any days, and "cannot say" never appears.
+- `power(looks=)` is for the plain comparison of one variant with the control on one
+  primary metric. It adds `length_if_none_declared` next to the two average lengths:
+  the length without an effect if the assumed effect is declared as `smallest_effect`,
+  which is what the 75% of 10.14.4 refers to. Guardrail margins, the rollout effect,
+  the pooled and the model effect have no such columns.
+- The readout of a running test leaves out the smallest detectable effect, whose
+  formula is for a single look.
+
 ---
 
 ## 11. Roadmap
@@ -3189,6 +3209,7 @@ built in the order of Section 10.14.9.
 - Hill, J. (2011). Bayesian nonparametric modeling for causal inference. *Journal of Computational and Graphical Statistics*.
 - Hillstrom, K. (2008). The MineThatData e-mail analytics and data mining challenge. MineThatData blog.
 - Holm, S. (1979). A simple sequentially rejective multiple test procedure. *Scandinavian Journal of Statistics*.
+- Howard, S. R., Ramdas, A., McAuliffe, J. and Sekhon, J. (2021). Time-uniform, nonparametric, nonasymptotic confidence sequences. *Annals of Statistics*.
 - Hudgens, M. and Halloran, M. E. (2008). Toward causal inference with interference. *JASA*.
 - Hyvärinen, A. et al. (2010). Estimation of a structural vector autoregression model using non-Gaussianity. *JMLR*.
 - Imbens, G. and Xu, Y. (2025). Comparing experimental and nonexperimental methods: what lessons have we learned four decades after LaLonde (1986)? *Journal of Economic Perspectives*.
@@ -3209,6 +3230,7 @@ built in the order of Section 10.14.9.
 - Pearl, J. (2009). *Causality*, 2nd edition.
 - Radcliffe, N. (2007). Using control groups to target on predicted lift (Qini).
 - Rahier, T., Héliou, A., Martin, M., Renaudin, C. and Diemert, E. (2020). Individual treatment prescription effect estimation in a low compliance setting. arXiv:2008.03235.
+- Robbins, H. (1970). Statistical methods related to the law of the iterated logarithm. *Annals of Mathematical Statistics*.
 - Robins, J. and Finkelstein, D. (2000). Correcting for noncompliance and dependent censoring in an AIDS clinical trial with inverse probability of censoring weighted (IPCW) log-rank tests. *Biometrics*.
 - Royston, P. and Parmar, M. (2013). Restricted mean survival time: an alternative to the hazard ratio for the design and analysis of randomized trials with a time-to-event outcome. *BMC Medical Research Methodology*.
 - Sachs, K., Perez, O., Pe'er, D., Lauffenburger, D. and Nolan, G. (2005). Causal protein-signaling networks derived from multiparameter single-cell data. *Science*.

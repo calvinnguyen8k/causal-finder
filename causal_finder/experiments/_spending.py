@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 The causal-finder authors
-"""Levels for a test that is looked at repeatedly: error spending (Lan and DeMets, 1983).
+"""Levels for a test that is looked at repeatedly (docs/design.md, Section 10.14.3).
 
-The error a test may make is a budget. A spending function says how much of it
-may be used by the time a given share of the test is done, and
-:func:`levels` turns that into the level for each look, allowing for how
-strongly the looks are related. See docs/design.md, Section 10.14.3.
+With a planned end: error spending (Lan and DeMets, 1983). The error a test may
+make is a budget. A spending function says how much of it may be used by the time a given share
+of the test is done, and :func:`levels` turns that into the level for each look,
+allowing for how strongly the looks are related. :func:`stopping` says how
+such a test ends, for planning.
+
+Without an end: :func:`open_levels`, from the one-sided normal mixture
+(Robbins, 1970; Howard et al., 2021), which holds for any number of looks.
 """
 
 from __future__ import annotations
@@ -15,12 +19,15 @@ from collections.abc import Callable, Sequence
 import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.optimize import brentq
+from scipy.special import lambertw
 from scipy.stats import norm
 
 _NODES, _WEIGHTS = np.polynomial.legendre.leggauss(64)
 _GRID = -np.cos(np.linspace(0, np.pi, 257))  # points in [-1, 1], close together at the ends, where the density is cut
 _REACH = 9.0  # standard deviations beyond which a normal density counts as zero
 _LEAST = 1e-13  # a smaller chance cannot be told from rounding
+_TIGHTEST = 28  # a test without an end finds effects most easily after about this many days
+_FIRST_WEEK = 7  # days that show how fast customers enter, before a test without an end can stop
 
 
 def careful(share: float, alpha: float) -> float:
@@ -34,7 +41,7 @@ def even(share: float, alpha: float) -> float:
 
 
 class _Unstopped:
-    """The sum of the outcomes' differences, among tests that no look has stopped yet, if there is no effect.
+    """The sum of the outcomes' differences, minus its mean, among tests that no look has stopped yet.
 
     It starts at 0 and gains independent normal steps; its variance after a look is
     that look's ``spread``.
@@ -55,10 +62,10 @@ class _Unstopped:
         reach = norm.sf((limit - x) / step) if step > 0 else 0.0
         return float(self.density.integrate(b, high) + (b - a) / 2 * (_WEIGHTS * reach) @ self.density(x))
 
-    def stop_above(self, spread: float, limit: float) -> None:
-        """Take a look: tests with a sum above ``limit`` stop."""
-        low = -_REACH * np.sqrt(spread)
-        y = (low + limit) / 2 + (limit - low) / 2 * _GRID
+    def stop(self, spread: float, high: float, low: float = -np.inf) -> None:
+        """Take a look: tests with a sum above ``high`` or below ``low`` stop."""
+        low, high = np.clip([low, high], *(_REACH * np.sqrt(spread) * np.array([-1, 1])))
+        y = (low + high) / 2 + (high - low) / 2 * _GRID
         if self.density is None:
             f = norm.pdf(y, scale=np.sqrt(spread))
         else:
@@ -69,7 +76,7 @@ class _Unstopped:
                 x = ((a + b) / 2)[:, None] + ((b - a) / 2)[:, None] * _NODES
                 f = (b - a) / 2 * ((before(x) * norm.pdf(x, y[:, None], step)) @ _WEIGHTS)
             else:
-                f = np.where(y >= before.x[0], before(np.maximum(y, before.x[0])), 0.0)
+                f = np.where(y == np.clip(y, *before.x[[0, -1]]), before(y), 0.0)
         self.spread, self.density = spread, CubicSpline(y, f)
 
 
@@ -103,6 +110,49 @@ def levels(
         if budget > _LEAST:
             z = brentq(lambda z: path.above(spread, z * root) - budget, -_REACH, _REACH, xtol=1e-10)  # noqa: B023
             spent += budget
-        path.stop_above(spread, z * root)
+        path.stop(spread, z * root)
         out.append(norm.sf(z) if z < _REACH else 0.0)
     return np.array(out)
+
+
+def stopping(shares: np.ndarray, high: np.ndarray, low: np.ndarray, effect: float) -> tuple[np.ndarray, np.ndarray]:
+    """Chance that a test stops at each look because its z-statistic is above ``high``, and because it is below ``low``.
+
+    The spread grows with ``shares``; the z-statistic has mean ``effect`` at
+    the end of the test. Where ``low`` is not below ``high``, every test stops.
+    """
+    path, left = _Unstopped(), 1.0
+    above, below = np.zeros(len(shares)), np.zeros(len(shares))
+    for k, share in enumerate(shares):
+        up, down = (z[k] * np.sqrt(share) - effect * share for z in (high, low))
+        above[k] = path.above(share, up)
+        below[k] = left - (path.above(share, down) if down < up else above[k])
+        left -= above[k] + below[k]
+        if left < 1e-6:  # nothing but rounding errors may be left
+            break
+        path.stop(share, up, down)
+    return above, below
+
+
+def open_levels(days: Sequence[float], spreads: Sequence[float], alpha: float) -> np.ndarray:
+    """One-sided level for each look, so that any number of looks rejects a true null in at most ``alpha`` of tests.
+
+    ``days`` since the first possible look, and ``spreads`` as in :func:`levels`.
+    The one tuning number is set by the pace of the first week, so that the levels are most
+    generous after about four weeks if customers keep entering at that pace.
+    It changes how fast an effect is found, not the error rate. Before, the level
+    is 0: one day alone says little about the pace, if customers come in waves or
+    the test starts small.
+    """
+    week = np.flatnonzero(np.asarray(days) >= _FIRST_WEEK)
+    out = np.zeros(len(days))
+    if not len(week):
+        return out
+    after = spreads[week[0]] / days[week[0]] * _TIGHTEST
+    tuning = after / (-lambertw(-((2 * alpha) ** 2) / np.e, -1).real - 1)
+    for k in week:
+        spread = spreads[k]
+        goal = np.log((spread + tuning) / tuning) / 2 - np.log(2 * alpha)
+        x = brentq(lambda x: x**2 / 2 + norm.logcdf(x) - goal, 0, np.sqrt(2 * (goal + np.log(2))))  # noqa: B023
+        out[k] = norm.sf(x * np.sqrt((spread + tuning) / spread))
+    return out
