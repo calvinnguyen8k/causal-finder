@@ -45,6 +45,7 @@ reference = ["pgmpy", "causal-learn", "lingam", "econml", "dowhy", "doubleml", "
 dev = ["pytest>=8", "pytest-xdist>=3.5", "hypothesis>=6.100", "ruff>=0.6", "networkx>=3.2"]
 
 [project.urls]
+Documentation = "https://calvinnguyen8k.github.io/causal-finder/"
 Repository = "https://github.com/calvinnguyen8k/causal-finder"
 Changelog = "https://github.com/calvinnguyen8k/causal-finder/blob/main/CHANGELOG.md"
 Issues = "https://github.com/calvinnguyen8k/causal-finder/issues"

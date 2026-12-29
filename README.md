@@ -11,6 +11,7 @@ and causal-finder estimated **−0.26 points** on average (ITT, explained below)
 
 [Run the example in Colab](https://colab.research.google.com/github/calvinnguyen8k/causal-finder/blob/main/examples/campaign_targeting_paradox.ipynb)
 · [See the benchmark and assumptions](https://github.com/calvinnguyen8k/causal-finder/blob/main/benchmarks/results/campaign_shortcuts.md)
+· [Documentation](https://calvinnguyen8k.github.io/causal-finder/)
 · [Install](#install)
 
 A Python library for the whole causal workflow: simulate data whose causal
@@ -371,10 +372,10 @@ Windows.
 
 ## Documentation
 
-The documentation site has an introduction, a tutorial for each question, the
+The [documentation website](https://calvinnguyen8k.github.io/causal-finder/) has an introduction, a tutorial for each question, the
 guides, a page for each part of the package, a glossary and the API reference. Its
 pages are in [docs/](https://github.com/calvinnguyen8k/causal-finder/tree/main/docs) and every example in them runs in CI. To
-browse it, from a clone of the repository:
+build it yourself, from a clone of the repository:
 
 ```bash
 pip install -e ".[docs]"
