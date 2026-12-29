@@ -3031,10 +3031,13 @@ diagnostics) and tags; `load_result` returns the same record. Coverage
 studies and benchmark result files have their own log and load functions.
 Round trips are tested on a local SQLite store in the CI `extras` job.
 
-As built in Phase 7 (part 3): a documentation site with mkdocs-material and
-mkdocstrings (`docs` extra): the guides in docs/, an API reference per
-subpackage generated from the numpy-style docstrings, and this document. CI
-builds it with `--strict`. Where it is hosted is not decided yet.
+As built in Phase 7 (part 3), and extended after 0.6.0: a documentation site
+with mkdocs-material and mkdocstrings (`docs` extra): an introduction,
+tutorials, the guides in docs/, a page per subpackage made from its README, an
+API reference generated from the numpy-style docstrings, and this document.
+`tools/docs` runs every example during the build and shows its output. CI
+builds the site with `--strict`, and `.readthedocs.yaml` is ready for hosting
+on Read the Docs.
 
 ### Phase 8: test planning, variance reduction, public benchmarks
 

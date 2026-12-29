@@ -9,7 +9,7 @@ The examples use the synthetic `churn` world: churn is a customer leaving the
 bank, the treatment `offer` is a retention offer (`none`, `fee_waiver` or
 `rate_bump`) targeted on customer traits, and `churned_6m` is 1 if the
 customer left within 6 months. See
-[the banking examples](index.md#the-banking-examples-churn-next-best-offer-campaign-tests).
+[the banking examples](introduction/example-worlds.md#the-banking-examples-churn-next-best-offer-campaign-tests).
 
 ```python
 import causal_finder as cf

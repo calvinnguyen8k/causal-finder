@@ -2,81 +2,72 @@
 
 **Find causes, measure effects, simulate what's next.**
 
-causal-finder is a Python library for causal inference with built-in validation. Every
-method is checked against simulated worlds where the true graph and the true effects are
-known, and, where one exists, against a reference library.
+causal-finder is a Python library for questions of the form *"what happens
+because we do this?"*. Did the campaign create sales, or did it reach people who
+would have bought anyway? Which offer keeps a customer from leaving? What would
+happen next year if we contacted more people?
+
+It covers the whole path from data to answer, and it lets you practise on
+simulated data where the right answer is known.
+
+[Start with your first analysis](getting-started/first-analysis.md){ .md-button .md-button--primary }
+[See how it works](introduction/how-it-works.md){ .md-button }
 
 ```bash
-pip install causal-finder            # numpy, scipy, pandas, scikit-learn
-pip install "causal-finder[spark]"   # Spark execution backend
-pip install "causal-finder[mlflow]"  # MLflow logging
+pip install causal-finder
 ```
 
 ```python
 import causal_finder as cf
 from causal_finder.estimation import AIPW
 
-ds = cf.simulate.worlds.churn(n=20_000, random_state=0)  # a world with known effects
-res = AIPW(random_state=0).fit(ds.data).estimate(cf.ATE("offer", "churned_6m", ("fee_waiver", "none")))
-print(res.summary())                           # estimate, interval, diagnostics, assumptions
-print(ds.truth.answer(res.query))              # the true effect in this world
+# simulated bank customers, so the true effect is known
+ds = cf.simulate.worlds.churn(n=20_000, random_state=0)
+
+# does a fee waiver reduce churn?
+question = cf.ATE("offer", "churned_6m", contrast=("fee_waiver", "none"))
+
+res = AIPW(random_state=0).fit(ds.data, graph=ds.graph).estimate(question)
+print(res.summary())  # the answer, its interval, checks and assumptions
+print(ds.truth.answer(question))  # the true effect in this simulated world
 ```
 
-## The banking examples: churn, next best offer, campaign tests
+The estimate is 3.6 percentage points less churn, with a 95% interval from 2.4
+to 4.8. The true answer in this world is 4.2 points, inside the interval.
 
-The examples use three synthetic banking worlds, because these are the
-problems the library was built for. They are invented: no real customer data,
-schemas or business details.
+## What do you want to know?
 
-- **Churn** is a customer leaving: closing their accounts or moving their
-  money elsewhere. Banks try to prevent it with retention offers, such as a
-  waived fee. Churn can be measured as yes/no ("left within 6 months") or as
-  the time until the customer leaves.
-- **Next best action (NBA)** and **next best offer (NBO)** mean choosing, for
-  each customer, the one action (NBA) or product offer (NBO) that does the
-  most good compared with doing nothing, or choosing nothing. Causally, it is
-  an uplift question (how much does each offer change this customer's
-  outcome?) followed by a policy (who gets which offer, within a budget). The
-  `nba_nbo` world simulates the offer case.
-- A **campaign test** checks whether a marketing campaign works: from the
-  customers picked for it, a random holdout group is not contacted, and the
-  two groups are compared.
+| Your question | Learn it step by step | Look up the details |
+|---|---|---|
+| Does this offer work? | [A first tutorial](tutorials/first-tutorial.md) | [Estimation](estimation.md) |
+| Did the campaign work, and did the model pick better customers than the rule? | [Campaign test](tutorials/campaign-test.md) | [Experiments](experiments.md) |
+| Which variant should go live, and can I stop the test today? | [A/B test](tutorials/ab-test.md) | [Experiments](experiments.md#ab-tests-with-several-variants-and-metrics) |
+| Who should get which offer, within a budget? | [Next best offer](tutorials/next-best-offer.md) | [Uplift](uplift.md), [Policy](policy.md) |
+| What causes what? | [Find the causal graph](tutorials/find-the-graph.md) | [Discovery](discovery.md) |
+| Would this customer have stayed if we had acted? | [One customer: what if?](tutorials/what-if.md) | [Counterfactuals](counterfactuals.md) |
+| What happens over the next year if we do this? | [Simulate the future](tutorials/futures.md) | [Futures](futures.md) |
+| Do customers influence each other? | [Spillover between customers](tutorials/spillover.md) | [Agents and networks](agents.md) |
+| When do customers leave? | | [Survival](survival.md) |
+| How wrong could this answer be? | [A first tutorial](tutorials/first-tutorial.md#6-try-to-break-the-answer) | [Sensitivity](sensitivity.md) |
 
-| World | What it represents | Treatment | Outcome | The true effect |
-|---|---|---|---|---|
-| `churn` | customers who may leave; some get a retention offer, targeted on engagement and balance | `offer`: `none`, `fee_waiver`, `rate_bump` | `churned_6m` (1 if the customer left within 6 months); also time to churn (`churn`: `months_observed`, `churned`) | how the churn rate would change if every customer got the offer instead of none: a fee waiver lowers 6-month churn from about 14% to 10% |
-| `nba_nbo` | customers given one of three product offers, or none, by a legacy targeting rule | `offer`: `none`, `credit_card`, `personal_loan`, `savings_plus` | `converted` (1 if the customer took up a new product); `margin` (its value minus the offer's cost) | each offer's uplift against no offer, for each customer and on average (a credit card offer raises conversion from about 7% to 17%), and the value of any rule that picks offers |
-| `campaign_2x2` | a campaign where a business rule and a model each pick customers, each with a holdout; some holdouts are contacted anyway | assignment to the campaign (`group`) and actual contact (`contacted`) | `converted` | the campaign effect within each arm, and the model effect: how much more the campaign gains on the model's picks than on the rule's |
+## How this site is organised
 
-Offers in `churn` and `nba_nbo` are targeted, so a naive comparison is
-confounded; `randomized=True` gives a randomised test and
-`hidden_confounding=` adds an unobserved driver. The true effects come from
-each simulated customer's own outcome under every offer, so they are exact
-for the sample drawn. The variables of each world are in the
-[simulate README](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/simulate/README.md#ready-made-worlds)
-and the [API reference](api/simulate.md).
+- **[Introduction](introduction/what-is-causal-finder.md)**: what the library
+  does, the ideas behind it in plain words, and how its parts fit together.
+- **[Getting started](getting-started/installation.md)**: install it, run a first
+  analysis, and use your own data.
+- **[Tutorials](tutorials/index.md)**: one complete example per question, with
+  the output shown.
+- **[User guide](estimation.md)**: each topic in depth: which method to choose,
+  what it assumes, when it fails, and how it was tested.
+- **[Components](components/index.md)**: each part of the package, with a short
+  example for every method in it.
+- **[API reference](api/core.md)**: every class, function and option.
+- **[Resources](resources/faq.md)**: questions and answers, a
+  [glossary](resources/glossary.md), and the
+  [evidence](resources/evidence.md) from benchmarks.
 
-## Guides
+!!! note "Status: alpha"
 
-| Guide | What it covers |
-|---|---|
-| [Discovery](discovery.md) | PC, GES, LiNGAM, NOTEARS, Granger, bootstrap ensembles |
-| [Estimation](estimation.md) | ATE, ATT, IPW, AIPW, DML, IV |
-| [Uplift](uplift.md) | CATE learners, Qini and AUUC, calibration |
-| [Experiments](experiments.md) | campaign tests with holdouts and contamination, A/B tests with several metrics |
-| [Survival](survival.md) | time to churn under censoring |
-| [Sensitivity](sensitivity.md) | hidden confounding bounds and refutation tests |
-| [Counterfactuals](counterfactuals.md) | unit-level counterfactuals, probabilities of causation |
-| [Futures](futures.md) | scenario simulation and backtesting |
-| [Policy](policy.md) | treatment rules under budgets, off-policy evaluation |
-| [Agents](agents.md) | direct and spillover effects on networks, agent dynamics |
-| [Scale](scale.md) | joblib and Spark backends, MLflow tracking |
-
-Each folder of the package also has a short README with an example for every
-method in it, the options that matter, and when the method fails: start at
-[causal_finder/README.md](https://github.com/calvinnguyen8k/causal-finder/blob/main/causal_finder/README.md).
-
-The [API reference](api/core.md) is generated from the docstrings. The
-[design document](design.md) explains the architecture and the roadmap.
-
-Every example in these guides runs in CI.
+    Every method is tested against known answers, but the API may still change
+    between minor versions. See the [changelog](resources/changelog.md).

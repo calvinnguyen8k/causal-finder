@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- A documentation website: an introduction in plain words, a page on how the parts fit
+  together, eight tutorials, a glossary, questions and answers, and a page for every part of
+  the package. Every example shows the output of the current code.
+
 ## 0.6.0 (2026-12-28)
 
 Look at a running A/B test every day and stop early, without more false findings.

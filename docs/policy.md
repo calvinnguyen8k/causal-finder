@@ -8,7 +8,7 @@ held-out rows with an interval (design.md, Section 4.6 and Phase 5). In
 banking this is **next best offer** (NBO) or **next best action** (NBA). The
 examples use the synthetic `nba_nbo` world, where `margin` is the value of
 any product taken up minus the offer's cost; see
-[the banking examples](index.md#the-banking-examples-churn-next-best-offer-campaign-tests).
+[the banking examples](introduction/example-worlds.md#the-banking-examples-churn-next-best-offer-campaign-tests).
 
 ```python
 import causal_finder as cf

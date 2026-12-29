@@ -1,4 +1,4 @@
-"""Every Python example in README.md, docs/*.md and the package's folder READMEs runs (marked "docs"; the CI
+"""Every Python example in README.md, docs/ and the package's folder READMEs runs (marked "docs"; the CI
 extras job runs them).
 
 The blocks of one file run in order in one namespace, as a reader would run them. Each block also has
@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = [
     ROOT / "README.md",
     *sorted(p for p in (ROOT / "docs").glob("*.md") if p.name != "design.md"),
+    *sorted(p for p in (ROOT / "docs").glob("*/*.md") if "```python\n" in p.read_text(encoding="utf-8")),
     *sorted((ROOT / "causal_finder").rglob("README.md")),
 ]
 NEEDS_MLFLOW = {"scale.md", "causal_finder/tracking/README.md"}
@@ -27,9 +28,9 @@ BLOCK = re.compile(r"^```python\n(.*?)^```", re.S | re.M)
 
 
 def name(path: Path) -> str:
-    """docs by file name (estimation.md); package READMEs by path (causal_finder/estimation/README.md)."""
+    """docs by path below docs/ (tutorials/futures.md); package READMEs by path (causal_finder/estimation/README.md)."""
     rel = path.relative_to(ROOT)
-    return rel.as_posix() if rel.parts[0] == "causal_finder" else path.name
+    return rel.relative_to("docs").as_posix() if rel.parts[0] == "docs" else rel.as_posix()
 
 
 def blocks(path: Path) -> list[str]:

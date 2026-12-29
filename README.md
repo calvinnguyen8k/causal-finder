@@ -371,14 +371,18 @@ Windows.
 
 ## Documentation
 
-The guides are in [docs/](https://github.com/calvinnguyen8k/causal-finder/tree/main/docs) and every example in them runs in CI. To
-browse them with the API reference generated from the docstrings, from a
-clone of the repository:
+The documentation site has an introduction, a tutorial for each question, the
+guides, a page for each part of the package, a glossary and the API reference. Its
+pages are in [docs/](https://github.com/calvinnguyen8k/causal-finder/tree/main/docs) and every example in them runs in CI. To
+browse it, from a clone of the repository:
 
 ```bash
 pip install -e ".[docs]"
 mkdocs serve   # http://127.0.0.1:8000
 ```
+
+The first build takes a few minutes, because it runs every example to show its
+output. `DOCS_OUTPUT=off mkdocs serve` skips that.
 
 All worlds are synthetic. No real customer data, schemas or business details
 are used anywhere in this project.
