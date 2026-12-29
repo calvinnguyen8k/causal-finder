@@ -39,7 +39,7 @@ graph LR
 
 Engagement is a **confounder**: it affects both the action and the outcome. In
 the [first tutorial](../tutorials/first-tutorial.md) this makes a waiver that
-cuts churn by 4 points look as if it cuts it by only 1.
+cuts churn by 4<!-- = -100 * cf.simulate.worlds.churn(n=20_000, random_state=0).truth.answer(cf.ATE("offer", "churned_6m", ("fee_waiver", "none"))) --> points look as if it cuts it by only 1<!-- = -100 * cf.simulate.worlds.churn(n=20_000, random_state=0).data.frame.groupby("offer")["churned_6m"].mean()[["none", "fee_waiver"]].diff().iloc[1] -->.
 
 ## Two ways to get it right
 

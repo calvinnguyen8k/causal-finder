@@ -32,8 +32,8 @@ print(
 )
 ```
 
-Customers with a fee waiver left a little less often: 11.9% against 13.2%, a
-difference of 1.4 points before rounding. But look at `engagement`: the customers with a waiver were
+Customers with a fee waiver left a little less often: 11.9<!-- = 100 * customers.groupby("offer")["churned_6m"].mean()["fee_waiver"] -->% against 13.2<!-- = 100 * customers.groupby("offer")["churned_6m"].mean()["none"] -->%, a
+difference of 1.4<!-- = -100 * customers.groupby("offer")["churned_6m"].mean()[["none", "fee_waiver"]].diff().iloc[1] --> points before rounding. But look at `engagement`: the customers with a waiver were
 much less active to begin with. The bank gave waivers to people it was worried
 about. Less active customers leave more often, so the waiver group started at a
 disadvantage, and the comparison hides part of the effect.
@@ -84,7 +84,7 @@ res = method.estimate(question)
 print(res.summary())
 ```
 
-The waiver lowers churn by **3.6 points**, between 2.4 and 4.8, not by 1.4.
+The waiver lowers churn by **3.6<!-- = -100 * res.estimate --> points**, between 2.4<!-- = -100 * res.ci()[1] --> and 4.8<!-- = -100 * res.ci()[0] -->, not by 1.4<!-- = -100 * customers.groupby("offer")["churned_6m"].mean()[["none", "fee_waiver"]].diff().iloc[1] -->.
 
 `AIPW` learns two things from the data: how churn depends on the customer, and
 how the bank chose whom to give a waiver. It uses both to compare like with
@@ -92,6 +92,8 @@ like. [How it works](../introduction/how-it-works.md#what-happens-inside-an-esti
 has the steps.
 
 ## 5. Read the checks
+
+<!-- check: not res.diagnostics.warnings() -->
 
 Each `[pass]` line above is a way in which the analysis could have failed:
 
@@ -114,7 +116,7 @@ detect that, but we can ask how strong such a hidden cause would have to be:
 print(method.sensitivity(question).summary())
 ```
 
-A hidden cause that explains 4% of what is left unexplained in both the offer
+A hidden cause that explains 4<!-- = 100 * method.sensitivity(question).robustness_value -->% of what is left unexplained in both the offer
 and churn would be enough to explain the whole effect away. Is that plausible? That is a
 question for people who know the bank. A useful yardstick is how much your
 strongest known variable explains; see the
@@ -128,13 +130,16 @@ change:
 from causal_finder.estimation import AIPW
 from causal_finder.validate import refute
 
-for test in refute(
+tests = refute(
     AIPW(random_state=0), ds.data, question, graph=graph, n_sims=5, random_state=0
-):
+)
+for test in tests:
     print(test.summary())
 ```
 
 All four tests pass.
+
+<!-- check: [test.check.status for test in tests] == ["pass"] * 4 -->
 
 ## 7. Compare with the truth
 
@@ -149,6 +154,8 @@ print(truth)
 
 The plain comparison found a third of the true effect. The adjusted estimate is close
 to it, and its interval contains it.
+
+<!-- check: 0.28 < -100 * customers.groupby("offer")["churned_6m"].mean()[["none", "fee_waiver"]].diff().iloc[1] / (-100 * truth) < 0.39 and res.ci()[0] < truth < res.ci()[1] -->
 
 ## What to remember
 

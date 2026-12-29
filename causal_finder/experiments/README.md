@@ -219,7 +219,7 @@ plan = CampaignPlan(
     effect={"rule": 0.010, "model": 0.015},   # assumed campaign effect (ITT), absolute: 0.01 = 1 point
     reference_arm="rule",
 )
-pw = power(plan)                    # alpha=0.05 two-sided, target_power=0.8
+pw = power(plan)                    # a PowerResult; alpha=0.05 two-sided, target_power=0.8
 print(pw.table()[["effect", "se", "power", "mde", "n_required"]])
 print(pw.diagnostics.warnings())    # quantities below the target power
 ```
@@ -265,6 +265,8 @@ plan = CampaignPlan.from_history(history, arms={"rule": 20_000, "model": 20_000}
 - **Table columns:** `effect` (assumed ITT), `se`, `power`, `mde`,
   `mde_contact` (MDE / complier share), `n_required` (customers over all
   arms for the target power, arms scaled together), `size_factor`.
+- **`simulate_plan(plan, random_state=0)`** draws one test from the plan, as `(data, design)`, to
+  rehearse the analysis before the real data arrive.
 - **`from_history`** takes baseline, SD and `r2` from earlier data; `r2` is
   cross-fitted (in-sample R-squared overstates the gain).
 - **Assumes:** randomised holdout in each arm, independent customers (or a
@@ -431,7 +433,8 @@ rule = rule.assign(spend_cuped=c.adjusted)
 - **Options:** `adjust_learner` (any scikit-learn regressor; default
   `HistGradientBoostingRegressor`), `n_folds` (5), `random_state`,
   `missing="indicator"` (fill a missing pre-period with the mean and add a
-  missing flag). `cuped(groups=...)` takes the slope within groups.
+  missing flag). `cuped(groups=...)` takes the slope within groups. It returns a
+  `CupedResult`.
 - **Assumes:** the covariates were measured **before assignment**. For
   `cupac`, the learner never sees assignment or contact, and each
   customer's prediction comes from a model fitted without them.
@@ -448,7 +451,8 @@ rule = rule.assign(spend_cuped=c.adjusted)
 
 ## report: one readout per test
 
-`report(result)` turns a finished test into one readout: design (arms,
+`report(result)` turns a finished test into one readout (a `CampaignReport`, whose
+`sections` are `ReportSection` objects): design (arms,
 holdout shares, contamination), a verdict per question and the answer in a
 sentence per effect (starting with the rollout effect if holdouts were contacted),
 sensitivity (minimum detectable effects, and planned against achieved
@@ -537,6 +541,8 @@ print(report(res))                                     # all of it as one readou
 With your own data, pass the covariates measured **before** the test:
 `cf.CausalData(df, covariates=[...])`.
 
+`estimate()` returns an `ABResult`.
+
 - **Table:** one row per metric and variant, with `control_value`,
   `variant_value`, the difference (`estimate`, `se`, `ci_low`, `ci_high`,
   `p_value`) and the relative change (`lift`, `lift_ci_low`, `lift_ci_high`).
@@ -607,7 +613,8 @@ With your own data, pass the covariates measured **before** the test:
 ## ABTest.monitor: look every day and stop early
 
 The same `ABTest`, looked at while it runs, as often as you like. It keeps the
-promised error rate and says per variant whether to stop and why.
+promised error rate and says per variant whether to stop and why. The result is a
+`MonitorResult`.
 
 ```python
 import causal_finder as cf

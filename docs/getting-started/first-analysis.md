@@ -40,9 +40,9 @@ print(res.summary())
 
 How to read this:
 
-- **estimate**: about -0.036. A waiver lowers the churn rate by 3.6 percentage
+- **estimate**: about -0.036<!-- = res.estimate -->. A waiver lowers the churn rate by 3.6<!-- = -100 * res.estimate --> percentage
   points.
-- **95% interval**: the drop is between 2.4 and 4.8 points, if the assumptions
+- **95% interval**: the drop is between 2.4<!-- = -100 * res.ci()[1] --> and 4.8<!-- = -100 * res.ci()[0] --> points, if the assumptions
   hold. Zero is not in it, so chance alone is an unlikely explanation.
 - **[pass]** lines: checks that found no problem.
 - **assumes** lines: what the answer rests on. The first one, no unmeasured
@@ -56,7 +56,9 @@ In a simulated world, and only there, we can look up the right answer:
 print(ds.truth.answer(question))
 ```
 
-The true effect, -0.042, is inside the interval.
+The true effect, -0.042<!-- = ds.truth.answer(question) -->, is inside the interval.
+
+<!-- check: res.ci()[0] < ds.truth.answer(question) < res.ci()[1] < 0 -->
 
 ## What next?
 

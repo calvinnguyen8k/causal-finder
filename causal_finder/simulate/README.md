@@ -221,7 +221,9 @@ print(nds.truth.answer(cf.NetworkEffects("t", "y", saturation=0.5, baseline=0.0)
 ```
 
 `sim.networks` has `erdos_renyi`, `watts_strogatz`, `barabasi_albert`, `grid`
-and `stochastic_block` (see [agents](../agents/README.md#networks)).
+and `stochastic_block` (see [agents](../agents/README.md#networks)), and for a network
+of your own `check_undirected(links)`, which raises an error if it cannot be used, and
+`degrees(links)`, the number of links of each customer.
 
 ## Ready-made worlds
 

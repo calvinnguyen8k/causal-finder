@@ -110,6 +110,8 @@ nav:
       - Design document: design.md
 
 validation:
+  nav:
+    omitted_files: warn
   links:
     anchors: warn
 

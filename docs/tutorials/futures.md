@@ -78,6 +78,8 @@ the plan and nothing else.
 The effect needs time to build up, because contact works through engagement. The truth of this simulated world
 lies inside the interval.
 
+<!-- check: all(l <= t <= h for l, t, h in zip(low["balance"], (ds.trajectory(plan, "balance") - ds.trajectory(cf.Scenario("as usual"), "balance")).mean(axis=1)[36:], high["balance"], strict=True)) -->
+
 ## 4. Would it have worked in the past?
 
 You cannot check a forecast before the future arrives. But you can go back to an earlier month, hide
@@ -95,8 +97,10 @@ backtest = cf.futures.rolling_origin(
 print(backtest.summary())
 ```
 
-The 90% intervals contained 88.8% of what happened. That is close, but the library points out that with this many
+The 90% intervals contained 88.8<!-- = 100 * backtest.coverage -->% of what happened. That is close, but the library points out that with this many
 observations it is a real, small shortfall.
+
+<!-- check: backtest.coverage < 0.9 and backtest.coverage_p_value() < 0.05 -->
 
 A good backtest says that the model describes the past. It does not prove that the plan will work: for that, the
 arrows have to be right, which is your knowledge and not the model's.

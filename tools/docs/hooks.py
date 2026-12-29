@@ -6,8 +6,12 @@
   ``DOCS_OUTPUT=off mkdocs serve`` skips this while writing.
 - The README of each package folder becomes a page under Components, and CHANGELOG.md a page under
   Resources, with their links pointing to the site.
+- Every public name of the package has to be on its Components page and in the API reference, or the build
+  fails.
 """
 
+import importlib
+import inspect
 import json
 import os
 import posixpath
@@ -90,6 +94,8 @@ def on_page_markdown(markdown, page, config, files):
 
     def show(match: re.Match) -> str:
         shown = next(results, None)
+        if match["number"]:
+            return match["number"]
         if match[0].startswith("<!--"):
             return shown or ""
         if not shown:
@@ -102,3 +108,30 @@ def on_page_markdown(markdown, page, config, files):
         return f'{match[0]}\n\n{marker} output "Output"\n\n{block}\n'
 
     return FILE_NAME.sub(r"[\1]", PART.sub(show, markdown))
+
+
+def on_post_build(config):
+    """Fail if a public name is missing from its Components page or from the API reference."""
+    missing = []
+    for init in sorted((ROOT / "causal_finder").glob("*/__init__.py")):
+        name = init.parent.name
+        readme = init.with_name("README.md").read_text(encoding="utf-8")
+        page = Path(config.site_dir, "api", name, "index.html")
+        api = page.read_text(encoding="utf-8") if page.exists() else ""
+        for path in _public(importlib.import_module(f"causal_finder.{name}")):
+            public = path.rpartition(".")[2]
+            if not re.search(rf"\b{public}\b", readme):
+                missing.append(f"{path}: say what it does in causal_finder/{name}/README.md")
+            if f'id="{path}"' not in api and f'id="{path}.{public}"' not in api:
+                missing.append(f"{path}: not in docs/api/{name}.md (does it have a docstring?)")
+    if missing:
+        raise PluginError("\n".join(["public names that are not on the site:", *missing]))
+
+
+def _public(module) -> list[str]:
+    """The names in ``__all__``, and those of the public modules among them, such as ``simulate.worlds``."""
+    out = []
+    for name in getattr(module, "__all__", []):
+        value = getattr(module, name)
+        out += _public(value) if inspect.ismodule(value) else [f"{module.__name__}.{name}"]
+    return out

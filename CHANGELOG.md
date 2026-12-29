@@ -6,6 +6,8 @@
 - A [documentation website](https://calvinnguyen8k.github.io/causal-finder/): an introduction in plain words, a page on how the parts fit
   together, eight tutorials, a glossary, questions and answers, and a page for every part of
   the package. Every example shows the output of the current code.
+  Its build fails if a number in a tutorial no longer matches the result, or if a public name has no
+  description or reference entry.
 
 ## 0.6.0 (2026-12-28)
 

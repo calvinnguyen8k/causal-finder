@@ -41,6 +41,8 @@ The good news: every connection is right (`adjacency_precision` and `adjacency_r
 arrows point the wrong way. Here churn seems to *cause* the offer, which is
 impossible, because the offer came first.
 
+<!-- check: cf.evaluate.graph_metrics(found.estimate, truth)["adjacency_precision"] == cf.evaluate.graph_metrics(found.estimate, truth)["adjacency_recall"] == 1 and "churned_6m" in found.estimate.parents("offer") -->
+
 ## 3. Add what you know
 
 You know the order of events. First come the customer's traits, then the offer, then churn. Say so
@@ -65,7 +67,9 @@ print(cf.evaluate.graph_metrics(better.estimate, truth))
 <!-- figure: dag(better.estimate) -->
 
 All arrows that are drawn are now right (`arrowhead_precision` is 1), and one line is left
-without a direction. `shd` counts the edges that differ from the truth: it fell from 6 to 1.
+without a direction. `shd` counts the edges that differ from the truth: it fell from 6<!-- = cf.evaluate.graph_metrics(found.estimate, truth)["shd"] --> to 1<!-- = cf.evaluate.graph_metrics(better.estimate, truth)["shd"] -->.
+
+<!-- check: cf.evaluate.graph_metrics(better.estimate, truth)["arrowhead_precision"] == 1 and len(better.estimate.undirected_edges()) == 1 -->
 
 ## 4. How stable is it?
 
@@ -77,7 +81,7 @@ import pandas as pd
 
 from causal_finder.discovery import PC, BootstrapEnsemble
 
-# a fifth of the customers, to see some uncertainty
+# fewer customers, to see some uncertainty
 sample = data.split(0.8, random_state=0)[1]
 stable = (
     BootstrapEnsemble(PC(alpha=0.01, tiers=tiers), n_bootstrap=20, random_state=0)
@@ -90,9 +94,11 @@ frequency = pd.Series(
 print(frequency.sort_values(ascending=False))
 ```
 
-With only 4,000 customers, most edges still appear in nearly every run, but the arrow from `segment` to
+With 16,000<!-- = len(sample.frame) --> customers, most edges still appear in nearly every run, but the arrow from `segment` to
 `churned_6m` often goes missing. An edge that appears in nearly every run is stable. That is not the same as true: a method can
 make the same mistake every time.
+
+<!-- check: frequency["segment -> churned_6m"] < 0.5 and (frequency > 0.8).sum() == 9 -->
 
 ## What to remember
 

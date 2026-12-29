@@ -3037,7 +3037,11 @@ tutorials, the guides in docs/, a page per subpackage made from its README, an
 API reference generated from the numpy-style docstrings, and this document.
 `tools/docs` runs every example during the build and shows its output. CI
 builds the site with `--strict`, and `docs.yml` publishes it to GitHub Pages
-after every merge.
+after every merge. The build, and so the pull request, fails if a result no
+longer matches the number or statement in the text of the introduction and
+tutorials (hidden comments, see `tools/docs/run_page.py`), or if a public name
+is missing from its README or the API reference. Benchmark numbers in the
+guides are not checked: they belong to the committed result files.
 
 ### Phase 8: test planning, variance reduction, public benchmarks
 

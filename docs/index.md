@@ -32,8 +32,10 @@ print(res.summary())  # the answer, its interval, checks and assumptions
 print(ds.truth.answer(question))  # the true effect in this simulated world
 ```
 
-The estimate is 3.6 percentage points less churn, with a 95% interval from 2.4
-to 4.8. The true answer in this world is 4.2 points, inside the interval.
+The estimate is 3.6<!-- = -100 * res.estimate --> percentage points less churn, with a 95% interval from 2.4<!-- = -100 * res.ci()[1] -->
+to 4.8<!-- = -100 * res.ci()[0] -->. The true answer in this world is 4.2<!-- = -100 * ds.truth.answer(question) --> points, inside the interval.
+
+<!-- check: res.ci()[0] < ds.truth.answer(question) < res.ci()[1] -->
 
 ## What do you want to know?
 

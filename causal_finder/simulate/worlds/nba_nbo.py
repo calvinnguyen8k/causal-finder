@@ -34,6 +34,7 @@ from ..mechanisms import Categorical, Custom, Deterministic, Gaussian, Linear, P
 from ..scm import SCM
 
 OFFERS = ("none", "credit_card", "personal_loan", "savings_plus")
+"""The offers of the ``nba_nbo`` world; ``"none"`` is the control."""
 #: Value of a conversion and cost of making each offer, in arbitrary currency units.
 VALUE = {"none": 0.0, "credit_card": 120.0, "personal_loan": 300.0, "savings_plus": 80.0}
 COST = {"none": 0.0, "credit_card": 15.0, "personal_loan": 25.0, "savings_plus": 5.0}
@@ -78,6 +79,7 @@ def expected_outcomes(
 
 
 def nba_scm(hidden_confounding: float = 0.0, randomized: bool = False, effect_scale: float = 1.0) -> SCM:
+    """The model behind :func:`nba_nbo`."""
     hc = float(hidden_confounding)
 
     def uplift_logit(pa):
