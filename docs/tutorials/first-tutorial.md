@@ -33,7 +33,7 @@ print(
 ```
 
 Customers with a fee waiver left a little less often: 11.9% against 13.2%, a
-difference of 1.4 points. But look at `engagement`: the customers with a waiver were
+difference of 1.4 points before rounding. But look at `engagement`: the customers with a waiver were
 much less active to begin with. The bank gave waivers to people it was worried
 about. Less active customers leave more often, so the waiver group started at a
 disadvantage, and the comparison hides part of the effect.
