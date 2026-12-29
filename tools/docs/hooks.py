@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BLOB = "https://github.com/calvinnguyen8k/causal-finder/blob/main/"
 LINK = re.compile(r"(?<=\]\()(?!https?://|#)([^)#\s]+)")
 FILE_NAME = re.compile(r"\[(?:docs/)?(\w+)(?:/README)?\.md\](?=\()")  # a file name as link text: name the page
+MARKER = re.compile(r"<!-- *(=|check:|figure:).*")
 OPEN = ("getting-started/", "tutorials/", "index.md")
 NOT_RUN = {"design.md", "resources/changelog.md"}  # a proposal and a history, not user documentation
 MAX_LINES = 60
@@ -107,6 +108,9 @@ def on_page_markdown(markdown, page, config, files):
         block = "\n".join(f"    {line}".rstrip() for line in ["``` {.text .no-copy}", *lines, "```"])
         return f'{match[0]}\n\n{marker} output "Output"\n\n{block}\n'
 
+    left = MARKER.search(PART.sub("", markdown))
+    if left:
+        raise PluginError(f"{uri}: '{left[0]}' is not read. See tools/docs/run_page.py for where it has to stand.")
     return FILE_NAME.sub(r"[\1]", PART.sub(show, markdown))
 
 
@@ -122,7 +126,8 @@ def on_post_build(config):
             public = path.rpartition(".")[2]
             if not re.search(rf"\b{public}\b", readme):
                 missing.append(f"{path}: say what it does in causal_finder/{name}/README.md")
-            if f'id="{path}"' not in api and f'id="{path}.{public}"' not in api:
+            # a function in a module of the same name, such as experiments.power, has its own ":::" block
+            if not re.search(rf'<h\d id="{path}(\.{public})?"', api):
                 missing.append(f"{path}: not in docs/api/{name}.md (does it have a docstring?)")
     if missing:
         raise PluginError("\n".join(["public names that are not on the site:", *missing]))

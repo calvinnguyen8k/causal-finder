@@ -97,7 +97,7 @@ backtest = cf.futures.rolling_origin(
 print(backtest.summary())
 ```
 
-The 90% intervals contained 88.8<!-- = 100 * backtest.coverage -->% of what happened. That is close, but the library points out that with this many
+The 90% intervals contained about 89<!-- = 100 * backtest.coverage -->% of what happened. That is close, but the library points out that with this many
 observations it is a real, small shortfall.
 
 <!-- check: backtest.coverage < 0.9 and backtest.coverage_p_value() < 0.05 -->

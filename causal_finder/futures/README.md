@@ -201,8 +201,8 @@ print(pushed.diagnostics["support"].status, pushed.diagnostics["support"].messag
 
 ### Structural rules
 
-`structural_rule(when, apply)` changes the graph, per draw, from the step a
-condition first holds. `StructuralIntervention` has `remove_edge(u, v)`,
+`structural_rule(when, apply)` changes the graph, per draw, in every step
+where a condition holds; the change ends when the condition does. `StructuralIntervention` has `remove_edge(u, v)`,
 `add_edge(u, v)` and `rewire(u, v, to)`.
 
 ```python

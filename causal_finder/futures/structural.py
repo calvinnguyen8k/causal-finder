@@ -82,7 +82,7 @@ class StructuralIntervention:
 
 @dataclass
 class StructuralRule:
-    """Change the graph, per draw, from the step at which a condition first holds.
+    """Change the graph, per draw, in every step where a condition holds. The change ends when the condition does.
 
     ``when`` is a condition such as ``"node > 0.55"``, or a function of the context; ``apply`` is the
     :class:`StructuralIntervention` to make.
