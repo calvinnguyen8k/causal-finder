@@ -1,30 +1,95 @@
 site_name: causal-finder
 site_description: "Find causes, measure effects, simulate what's next."
+site_url: https://calvinnguyen8k.github.io/causal-finder/
 repo_url: https://github.com/calvinnguyen8k/causal-finder
+repo_name: GitHub
+edit_uri: edit/main/docs/
 docs_dir: docs
 strict: true
 
 theme:
   name: material
+  font: false
+  favicon: assets/favicon.svg
+  icon:
+    logo: material/graph-outline
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
   features:
-    - navigation.sections
+    - navigation.path
+    - navigation.footer
+    - navigation.top
+    - toc.follow
     - content.code.copy
+    - content.action.edit
     - search.highlight
+    - search.suggest
+
+extra_css:
+  - assets/site.css
+
+hooks:
+  - tools/docs/hooks.py
 
 nav:
   - Home: index.md
-  - Guides:
-      - Discovery: discovery.md
+  - Introduction:
+      - What is causal-finder?: introduction/what-is-causal-finder.md
+      - Causal inference in plain words: introduction/causal-inference.md
+      - How it works: introduction/how-it-works.md
+      - The example worlds: introduction/example-worlds.md
+  - Getting started:
+      - Installation: getting-started/installation.md
+      - Your first analysis: getting-started/first-analysis.md
+      - Use your own data: getting-started/your-own-data.md
+  - Tutorials:
+      - Overview: tutorials/index.md
+      - 1. Does an offer reduce churn?: tutorials/first-tutorial.md
+      - 2. Campaign test: tutorials/campaign-test.md
+      - 3. A/B test: tutorials/ab-test.md
+      - 4. Next best offer: tutorials/next-best-offer.md
+      - 5. Find the causal graph: tutorials/find-the-graph.md
+      - "6. One customer: what if?": tutorials/what-if.md
+      - 7. Simulate the future: tutorials/futures.md
+      - 8. Spillover between customers: tutorials/spillover.md
+  - User guide:
       - Estimation: estimation.md
-      - Uplift: uplift.md
       - Experiments: experiments.md
+      - Uplift: uplift.md
+      - Policy: policy.md
       - Survival: survival.md
       - Sensitivity: sensitivity.md
+      - Discovery: discovery.md
       - Counterfactuals: counterfactuals.md
       - Futures: futures.md
-      - Policy: policy.md
-      - Agents: agents.md
+      - Agents and networks: agents.md
       - Scale and tracking: scale.md
+  - Components:
+      - Overview: components/index.md
+      - core: components/core.md
+      - simulate: components/simulate.md
+      - discovery: components/discovery.md
+      - estimation: components/estimation.md
+      - experiments: components/experiments.md
+      - counterfactual: components/counterfactual.md
+      - futures: components/futures.md
+      - agents: components/agents.md
+      - validate: components/validate.md
+      - evaluate: components/evaluate.md
+      - tracking: components/tracking.md
   - API reference:
       - Core: api/core.md
       - Simulation: api/simulate.md
@@ -37,15 +102,33 @@ nav:
       - Futures and policy: api/futures.md
       - Agents and networks: api/agents.md
       - Tracking: api/tracking.md
-  - Design: design.md
+  - Resources:
+      - Questions and answers: resources/faq.md
+      - Glossary: resources/glossary.md
+      - Benchmarks and evidence: resources/evidence.md
+      - Changelog: resources/changelog.md
+      - Design document: design.md
+
+validation:
+  links:
+    anchors: warn
 
 markdown_extensions:
   - admonition
+  - attr_list
+  - md_in_html
   - tables
   - toc:
       permalink: true
+  - pymdownx.details
   - pymdownx.highlight
-  - pymdownx.superfences
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
 
 plugins:
   - search

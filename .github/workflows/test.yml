@@ -26,7 +26,8 @@ jobs:
       - run: twine check --strict dist/*
 
   docs-site:
-    # Builds the documentation site (guides and API reference); --strict fails on broken links or references.
+    # Builds the documentation site; --strict fails on broken links or references, and an example that fails,
+    # fails the build.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

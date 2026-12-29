@@ -12,7 +12,7 @@ customer, the offer that raises their chance of taking up a product the
 most, or no offer. The treatment `offer` is `none`, `credit_card`,
 `personal_loan` or `savings_plus`, and `converted` is 1 if the customer took
 up a product. See
-[the banking examples](index.md#the-banking-examples-churn-next-best-offer-campaign-tests).
+[the banking examples](introduction/example-worlds.md#the-banking-examples-churn-next-best-offer-campaign-tests).
 
 ```python
 import causal_finder as cf
