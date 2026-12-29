@@ -109,11 +109,11 @@ watch = running.monitor(
 print(watch.decision())
 ```
 
-The offer could be declared a winner on the date under `look`, about four weeks before the planned
-end. The chart shows why it was safe to stop only then: the interval that allows for daily
+The offer could be declared a winner on the date under `look`. That is the 15th daily look, about four
+weeks before the planned end. The chart shows why it was safe to stop only then: the interval that allows for daily
 looks is wide at first, and narrows as customers come in.
 
-<!-- figure: (lambda p: lines(range(1, len(p) + 1), {"estimate": 100 * p["estimate"]}, "Effect on conversion, as seen on each day", "Percentage points, by number of looks. Shaded: the interval that allows for looking every day.", band=(100 * p["ci_low"], 100 * p["ci_high"])))(watch.path().xs("converted", level="metric").query("ci_low > -1 and ci_high < 1")) -->
+<!-- figure: (lambda p: lines(p["look_number"], {"estimate": 100 * p["estimate"]}, "Effect on conversion, as seen at each daily look", "Percentage points, by look (one per day). Shaded: the interval that allows for looking every day. The first few looks are not shown, because their interval has no limit yet.", band=(100 * p["ci_low"], 100 * p["ci_high"])))(watch.path().xs("converted", level="metric").assign(look_number=lambda t: range(1, len(t) + 1)).query("ci_low > -1 and ci_high < 1")) -->
 
 The estimate of a test that stopped early is usually somewhat too large, because tests
 stop when chance helps. For a business case, use the end of the interval that is closer to

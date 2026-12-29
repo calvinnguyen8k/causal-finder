@@ -1,6 +1,6 @@
 site_name: causal-finder
 site_description: "Find causes, measure effects, simulate what's next."
-site_url: !ENV [READTHEDOCS_CANONICAL_URL, ""]
+site_url: https://calvinnguyen8k.github.io/causal-finder/
 repo_url: https://github.com/calvinnguyen8k/causal-finder
 repo_name: GitHub
 edit_uri: edit/main/docs/

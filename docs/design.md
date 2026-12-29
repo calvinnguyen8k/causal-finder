@@ -3036,8 +3036,8 @@ with mkdocs-material and mkdocstrings (`docs` extra): an introduction,
 tutorials, the guides in docs/, a page per subpackage made from its README, an
 API reference generated from the numpy-style docstrings, and this document.
 `tools/docs` runs every example during the build and shows its output. CI
-builds the site with `--strict`, and `.readthedocs.yaml` is ready for hosting
-on Read the Docs.
+builds the site with `--strict`, and `docs.yml` publishes it to GitHub Pages
+after every merge.
 
 ### Phase 8: test planning, variance reduction, public benchmarks
 
