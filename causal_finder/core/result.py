@@ -25,6 +25,8 @@ from .query import Query
 
 
 class Status(StrEnum):
+    """The outcome of one :class:`Check`."""
+
     PASS = "pass"
     WARN = "warn"
     FAIL = "fail"

@@ -34,14 +34,14 @@ print(
 )
 ```
 
-The model's campaign group (B4) converted at 15.4%, the rule's (B2) at 15.5%. It
+The model's campaign group (B4) converted at 15.4<!-- = 100 * f.groupby(["selection_arm", "group"])["converted"].mean()["model", "campaign"] -->%, the rule's (B2) at 15.5<!-- = 100 * f.groupby(["selection_arm", "group"])["converted"].mean()["rule", "campaign"] -->%. It
 looks as if the model added nothing.
 
 Now look at the holdouts. The model's customers convert much less when left alone:
-9.0% against 13.1%. The model found people who do *not* buy by themselves, but do
+9.0<!-- = 100 * f.groupby(["selection_arm", "group"])["converted"].mean()["model", "holdout"] -->% against 13.1<!-- = 100 * f.groupby(["selection_arm", "group"])["converted"].mean()["rule", "holdout"] -->%. The model found people who do *not* buy by themselves, but do
 when contacted. The rule found many who would have bought anyway.
 
-The `contacted` column shows the leak: 5% of the rule's holdouts and 14% of the
+The `contacted` column shows the leak: 5<!-- = 100 * f.groupby(["selection_arm", "group"])["contacted"].mean()["rule", "holdout"] -->% of the rule's holdouts and 14<!-- = 100 * f.groupby(["selection_arm", "group"])["contacted"].mean()["model", "holdout"] -->% of the
 model's were contacted.
 
 ## 2. Estimate
@@ -58,6 +58,8 @@ print(res.verdict()[["verdict", "estimate", "ci_low", "ci_high"]].round(3))
 
 One line per question. The campaign adds conversions for both kinds of customers, and
 the model adds more than the rule.
+
+<!-- check: (res.verdict()["verdict"] == "adds").all() -->
 
 ## 3. Which number is which?
 

@@ -6,8 +6,12 @@
   ``DOCS_OUTPUT=off mkdocs serve`` skips this while writing.
 - The README of each package folder becomes a page under Components, and CHANGELOG.md a page under
   Resources, with their links pointing to the site.
+- Every public name of the package has to be on its Components page and in the API reference, or the build
+  fails.
 """
 
+import importlib
+import inspect
 import json
 import os
 import posixpath
@@ -27,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BLOB = "https://github.com/calvinnguyen8k/causal-finder/blob/main/"
 LINK = re.compile(r"(?<=\]\()(?!https?://|#)([^)#\s]+)")
 FILE_NAME = re.compile(r"\[(?:docs/)?(\w+)(?:/README)?\.md\](?=\()")  # a file name as link text: name the page
+MARKER = re.compile(r"<!-- *(=|check:|figure:).*")
 OPEN = ("getting-started/", "tutorials/", "index.md")
 NOT_RUN = {"design.md", "resources/changelog.md"}  # a proposal and a history, not user documentation
 MAX_LINES = 60
@@ -90,6 +95,8 @@ def on_page_markdown(markdown, page, config, files):
 
     def show(match: re.Match) -> str:
         shown = next(results, None)
+        if match["number"]:
+            return match["number"]
         if match[0].startswith("<!--"):
             return shown or ""
         if not shown:
@@ -101,4 +108,35 @@ def on_page_markdown(markdown, page, config, files):
         block = "\n".join(f"    {line}".rstrip() for line in ["``` {.text .no-copy}", *lines, "```"])
         return f'{match[0]}\n\n{marker} output "Output"\n\n{block}\n'
 
+    left = MARKER.search(PART.sub("", markdown))
+    if left:
+        raise PluginError(f"{uri}: '{left[0]}' is not read. See tools/docs/run_page.py for where it has to stand.")
     return FILE_NAME.sub(r"[\1]", PART.sub(show, markdown))
+
+
+def on_post_build(config):
+    """Fail if a public name is missing from its Components page or from the API reference."""
+    missing = []
+    for init in sorted((ROOT / "causal_finder").glob("*/__init__.py")):
+        name = init.parent.name
+        readme = init.with_name("README.md").read_text(encoding="utf-8")
+        page = Path(config.site_dir, "api", name, "index.html")
+        api = page.read_text(encoding="utf-8") if page.exists() else ""
+        for path in _public(importlib.import_module(f"causal_finder.{name}")):
+            public = path.rpartition(".")[2]
+            if not re.search(rf"\b{public}\b", readme):
+                missing.append(f"{path}: say what it does in causal_finder/{name}/README.md")
+            # a function in a module of the same name, such as experiments.power, has its own ":::" block
+            if not re.search(rf'<h\d id="{path}(\.{public})?"', api):
+                missing.append(f"{path}: not in docs/api/{name}.md (does it have a docstring?)")
+    if missing:
+        raise PluginError("\n".join(["public names that are not on the site:", *missing]))
+
+
+def _public(module) -> list[str]:
+    """The names in ``__all__``, and those of the public modules among them, such as ``simulate.worlds``."""
+    out = []
+    for name in getattr(module, "__all__", []):
+        value = getattr(module, name)
+        out += _public(value) if inspect.ismodule(value) else [f"{module.__name__}.{name}"]
+    return out

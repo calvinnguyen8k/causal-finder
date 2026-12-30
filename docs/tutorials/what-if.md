@@ -55,6 +55,8 @@ print(
 
 ## 3. Why the answer is a range
 
+<!-- check: high.mean() - low.mean() > 0.5 -->
+
 The range is wide, and that is the honest answer. The data shows how many customers leave with a waiver and
 without one. It never shows the *same* customer in both situations, so it cannot say
 how the two go together. Any number in the range fits the data equally well.
@@ -81,8 +83,10 @@ print(
 )
 ```
 
-This assumption picks the upper end of the range: a waiver would have kept about 3 in 10 of the customers
+This assumption picks the upper end of the range: a waiver would have kept about 3<!-- = 10 * (1 - chance.mean()) --> in 10 of the customers
 who left.
+
+<!-- check: abs(chance.mean() - high.mean()) < 0.01 -->
 
 ## 4. Compare with the truth
 
@@ -93,6 +97,8 @@ print(f"in truth, {truth['churned_6m'].mean():.2f} of them would still have left
 
 The answer is close, because this simulated world really works with tipping points. In
 real life you cannot check this, so say which assumption you made, or report the range.
+
+<!-- check: abs(chance.mean() - truth["churned_6m"].mean()) < 0.05 -->
 
 ## What to remember
 

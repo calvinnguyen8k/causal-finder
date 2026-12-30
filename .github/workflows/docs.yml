@@ -23,7 +23,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: pip install -e ".[docs]"
+      - run: pip install -e ".[docs]" -c tools/docs/constraints.txt
       - run: mkdocs build --strict
         env:
           NO_MKDOCS_2_WARNING: "1"

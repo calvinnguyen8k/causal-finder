@@ -1,0 +1,6 @@
+# The versions that the results on the documentation site come from, so that a new release of one of them does
+# not change a number in the text of an unrelated pull request. Raise them together, and correct the text.
+numpy==2.6.0
+pandas==3.1.2
+scikit-learn==1.10.0
+scipy==1.18.1

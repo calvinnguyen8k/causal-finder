@@ -48,8 +48,8 @@ from causal_finder.estimation import DifferenceInMeans
 print(DifferenceInMeans().fit_estimate(ds.data).estimate)
 ```
 
-The offers were given at random, so this looks like a clean test. It finds an effect of about 1. But giving half of the
-customers an offer raises the average by 1.5 compared with doing nothing, because everyone also gains from their contacts. The plain
+The offers were given at random, so this looks like a clean test. It finds an effect of about 1<!-- = DifferenceInMeans().fit_estimate(ds.data).estimate -->. But giving half of the
+customers an offer raises the average by 1.5<!-- = ds.truth.answer(cf.NetworkEffects("offer", "spending", saturation=0.5, baseline=0.0))["overall"] --> compared with doing nothing, because everyone also gains from their contacts. The plain
 comparison cannot see that: both groups have contacts with offers.
 
 ## 3. Design the test for it

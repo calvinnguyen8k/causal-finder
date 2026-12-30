@@ -17,6 +17,8 @@ import pandas as pd
 
 
 class VarKind(StrEnum):
+    """The kind of a variable, which decides the models and tests used for it."""
+
     CONTINUOUS = "continuous"
     BINARY = "binary"
     CATEGORICAL = "categorical"

@@ -24,6 +24,8 @@ train, test = ds.data.split(0.5, random_state=0)
 that product minus the cost of the offer. The credit card offer converts best on average,
 but the average hides that different customers respond to different offers.
 
+<!-- check: ds.data.frame.groupby("offer")["converted"].mean().idxmax() == "credit_card" -->
+
 ## 2. Learn the uplift of each offer
 
 ```python
@@ -61,10 +63,12 @@ print(uplift_report(uplift, test).round(3))
 ```
 
 `uplift_top_0.1` is the real uplift among the 10% of customers whom the model ranks highest. For the
-credit card it is about 24 points, against 10 points for customers on average: the model finds the right people.
+credit card it is about 24<!-- = 100 * uplift_report(uplift, test).loc["credit_card", "uplift_top_0.1"] --> points, against 10<!-- = 100 * (ds.data.frame.groupby("offer")["converted"].mean()["credit_card"] - ds.data.frame.groupby("offer")["converted"].mean()["none"]) --> points for customers on average: the model finds the right people.
 `qini` sums this up over all cut-offs, where 0 is as good as a random order. For the personal loan
 it is about 0, so the model cannot tell who responds to that offer. These scores are
 only valid when offers were given at random.
+
+<!-- check: abs(uplift_report(uplift, test).loc["personal_loan", "qini"]) < 0.003 -->
 
 ```python
 from causal_finder.estimation import cate_calibration
@@ -75,6 +79,8 @@ print(cate_calibration(uplift, test, arm="credit_card").summary())
 Calibration asks a different question: if the model says 10 points, is it 10 points? Here the
 order is right, but the differences between customers are smaller than predicted. The library
 warns about it. Use the ranking, and do not promise the exact numbers.
+
+<!-- check: cate_calibration(uplift, test, arm="credit_card").blp.loc["heterogeneity", "ci_high"] < 1 -->
 
 ## 4. Choose within the budget
 
@@ -128,6 +134,8 @@ print(ev.difference("learned policy", "savings offer for all"))
 `value` is the margin per customer, already net of the cost of the offers. The learned
 policy costs about as much as a savings offer for everyone, and earns far more. The row `observed` is what
 the random test itself earned.
+
+<!-- check: abs(ev.estimate["mean_cost"]["learned policy"] - ev.estimate["mean_cost"]["savings offer for all"]) < 1 and ev.estimate["value"]["learned policy"] > 1.5 * ev.estimate["value"]["savings offer for all"] -->
 
 ## What to remember
 

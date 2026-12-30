@@ -61,6 +61,7 @@ def check_undirected(adjacency) -> sparse.csr_matrix:
 
 
 def degrees(adjacency) -> np.ndarray:
+    """The number of links of each unit."""
     return np.asarray(sparse.csr_matrix(adjacency).sum(axis=1)).ravel().astype(np.int64)
 
 

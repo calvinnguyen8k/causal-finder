@@ -62,6 +62,8 @@ print(res.verdict())
 `offer_a` can go live. `offer_b` cannot: it converts just as well, but breaks the
 complaints guardrail.
 
+<!-- check: res.verdict()["verdict"].tolist() == ["go", "no go"] -->
+
 ## 4. Look behind it
 
 ```python
@@ -109,9 +111,11 @@ watch = running.monitor(
 print(watch.decision())
 ```
 
-The offer could be declared a winner on the date under `look`. That is the 15th daily look, about four
+The offer could be declared a winner on the date under `look`. That is the 15<!-- = watch.path().index.get_level_values("look").unique().get_loc(watch.decision()["look"].iloc[0]) + 1 -->th daily look, about four
 weeks before the planned end. The chart shows why it was safe to stop only then: the interval that allows for daily
 looks is wide at first, and narrows as customers come in.
+
+<!-- check: str(watch.decision()["look"].iloc[0])[:10] == "2027-02-01" -->
 
 <!-- figure: (lambda p: lines(p["look_number"], {"estimate": 100 * p["estimate"]}, "Effect on conversion, as seen at each daily look", "Percentage points, by look (one per day). Shaded: the interval that allows for looking every day. The first few looks are not shown, because their interval has no limit yet.", band=(100 * p["ci_low"], 100 * p["ci_high"])))(watch.path().xs("converted", level="metric").assign(look_number=lambda t: range(1, len(t) + 1)).query("ci_low > -1 and ci_high < 1")) -->
 

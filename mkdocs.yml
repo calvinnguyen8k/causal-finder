@@ -110,6 +110,8 @@ nav:
       - Design document: design.md
 
 validation:
+  nav:
+    omitted_files: warn
   links:
     anchors: warn
 
@@ -140,6 +142,7 @@ plugins:
             docstring_style: numpy
             show_source: false
             show_root_heading: false
+            show_root_full_path: false
             members_order: source
             filters: ["!^_"]
             show_if_no_docstring: false

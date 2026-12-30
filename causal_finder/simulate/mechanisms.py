@@ -42,6 +42,8 @@ class Noise:
 
 
 class Gaussian(Noise):
+    """Normal noise with mean 0 and standard deviation ``scale``."""
+
     def __init__(self, scale: float = 1.0) -> None:
         self.scale = float(scale)
 
@@ -50,6 +52,8 @@ class Gaussian(Noise):
 
 
 class Uniform(Noise):
+    """Uniform noise between ``low`` and ``high``."""
+
     def __init__(self, low: float = -1.0, high: float = 1.0) -> None:
         self.low, self.high = float(low), float(high)
 
@@ -58,6 +62,8 @@ class Uniform(Noise):
 
 
 class Laplace(Noise):
+    """Laplace noise around 0 with the given ``scale``: heavier tails than normal noise."""
+
     def __init__(self, scale: float = 1.0) -> None:
         self.scale = float(scale)
 
@@ -66,6 +72,8 @@ class Laplace(Noise):
 
 
 class Logistic(Noise):
+    """Logistic noise around 0 with the given ``scale``."""
+
     def __init__(self, scale: float = 1.0) -> None:
         self.scale = float(scale)
 
@@ -74,6 +82,8 @@ class Logistic(Noise):
 
 
 class StudentT(Noise):
+    """Student t noise with ``df`` degrees of freedom, times ``scale``: a small ``df`` gives extreme values."""
+
     def __init__(self, df: float = 3.0, scale: float = 1.0) -> None:
         self.df, self.scale = float(df), float(scale)
 

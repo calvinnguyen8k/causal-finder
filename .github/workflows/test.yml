@@ -27,14 +27,14 @@ jobs:
 
   docs-site:
     # Builds the documentation site; --strict fails on broken links or references, and an example that fails,
-    # fails the build.
+    # fails the build. So does text that no longer matches a result, or a public name without a page.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: pip install -e ".[docs]"
+      - run: pip install -e ".[docs]" -c tools/docs/constraints.txt
       - run: mkdocs build --strict
         env:
           NO_MKDOCS_2_WARNING: "1"

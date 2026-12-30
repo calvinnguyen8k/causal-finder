@@ -37,11 +37,18 @@ FORMS = {"logistic", "linear", "log_linear", "power", "saturating", "declared", 
 
 
 class OutOfSupport(RuntimeError):
-    pass
+    """A parent left the range declared in a :class:`MechanismPrior` with ``outside="error"``."""
 
 
 @dataclass
 class MechanismPrior:
+    """Where the mechanism ``child ~ parent`` is trusted, and what happens outside that range.
+
+    ``outside`` is ``"flag"`` (note it in the :class:`SupportReport`), ``"clip"`` (use the nearest
+    value in ``valid_range``) or ``"error"`` (raise :class:`OutOfSupport`). Values above
+    ``saturates_at`` count as ``saturates_at``.
+    """
+
     parent: str
     child: str
     form: str = "declared"

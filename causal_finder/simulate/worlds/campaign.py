@@ -190,6 +190,8 @@ def campaign_2x2(
         contacted: their contact has ``1 - late_contact`` of its effect.
         Customers in the campaign group are contacted on time.
 
+    Notes
+    -----
     With the last three, ``full`` keeps what really happened; the recorded
     versions are ``recorded_group`` and ``recorded_contact``.
     """
